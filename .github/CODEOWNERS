@@ -1,0 +1,15 @@
+# Humans own the loop's rules. Branch protection with "Require review from Code Owners"
+# makes these binding, so an agent's PR can't change them without an approver.
+/loopy.yml                    @techno-optimus @rohamgoudarz
+/.loopy/                      @techno-optimus @rohamgoudarz
+/.github/                     @techno-optimus @rohamgoudarz
+/bench/                       @techno-optimus @rohamgoudarz
+/baselines/                   @techno-optimus @rohamgoudarz
+/tests/                       @techno-optimus @rohamgoudarz
+/spec/                        @techno-optimus @rohamgoudarz
+/schema/                      @techno-optimus @rohamgoudarz
+/policy/                      @techno-optimus @rohamgoudarz
+/tools/                       @techno-optimus @rohamgoudarz
+/results/                     @techno-optimus @rohamgoudarz
+/smartware/rankers/           @techno-optimus @rohamgoudarz
+/packages/core/rankers/       @techno-optimus @rohamgoudarz

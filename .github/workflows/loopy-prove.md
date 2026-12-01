@@ -1,0 +1,48 @@
+---
+# Loopy stage 3: Prove. timeout-minutes = budget.per_experiment.minutes in loopy.yml.
+on:
+  workflow_dispatch:
+    inputs:
+      proposal:
+        description: "Proposal issue number"
+        required: true
+permissions:
+  contents: read
+  issues: read
+engine:
+  id: claude
+  model: claude-sonnet-5-5
+concurrency:
+  job-discriminator: ${{ github.event.inputs.proposal }}
+timeout-minutes: 25
+network:
+  allowed: [defaults, python, node]   # package registries only
+steps:                          # prepare the checkout for the evaluators before the agent starts
+  - uses: actions/setup-python@v5
+    with:
+      python-version: "3.12"
+  - uses: actions/setup-node@v4
+    with:
+      node-version: "22"
+  - run: "pip install --only-binary=:all: -r requirements-dev.txt"
+  - run: bash .loopy/setup.sh
+tools:
+  edit:
+  bash: ["python3 .loopy/evaluators/recall.py", "python3 .loopy/evaluators/parity.py", "npm run build", "npm test",
+         "npm run test:py", "node packages/server/bin/smartware.js doctor", "node tools/gen-schemas.mjs --check"]
+imports:
+  - shared/loopy-rules.md
+safe-outputs:
+  create-pull-request:
+    title-prefix: "[loopy] "
+    labels: ["loopy:experiment"]
+    draft: true
+  add-comment:
+    max: 3
+---
+
+Follow `.loopy/stages/prove.md` for proposal #${{ github.event.inputs.proposal }}.
+
+Name the branch `loopy/prop-${{ github.event.inputs.proposal }}`. Only edit paths under `targets.editable` in `loopy.yml`.
+
+Smartware has two engines: the Python reference engine in `smartware/`, which the benchmark scores, and the TypeScript product engine in `packages/core/src/`, which users run. Make every change in both, then `npm run build`. `python3 .loopy/evaluators/parity.py` must pass: the TypeScript engine has to return exactly what the Python one does. Measure with `python3 .loopy/evaluators/recall.py` (dev split only; stderr shows every benchmark and budget). Never read, run or tune against the test split. Run `npm test` and `npm run test:py` before you open the PR: a recall gain that breaks admissibility (M67) or any other conformance test is reverted. The decide workflow re-runs every evaluator itself and labels the PR.
