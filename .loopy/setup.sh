@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prepare a checkout for the Loopy evaluators. Run from the repo root.
 #   bash .loopy/setup.sh [--encoder-from <other checkout>]
-# 1. Benchmark data, pinned by commit and sha256, into ../vendor (where bench/data.py looks).
+# 1. Benchmark data, pinned by commit and sha256, into vendor/ inside the repo (gitignored). bench/data.py
+#    looks there first; the agent's sandbox can only see the workspace, not ../vendor.
 # 2. The TypeScript engine (npm ci, build), for the parity check and the repo tests.
 # 3. The shared encoder: rebuilt from bench/train_encoder.py (deterministic since the SVD
 #    start vector was seeded), or copied from another checkout so base and candidate share it.
@@ -9,7 +10,7 @@
 # This file is frozen. Only the approvers in loopy.yml can change it.
 set -euo pipefail
 
-VENDOR="$(cd .. && pwd)/vendor"
+VENDOR="$(pwd)/vendor"
 fetch() {  # repo commit path sha256
   local dst="$VENDOR/${1/\//_}/$3"
   if [ -f "$dst" ] && echo "$4  $dst" | shasum -a 256 -c --status; then return; fi
