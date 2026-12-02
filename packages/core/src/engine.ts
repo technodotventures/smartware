@@ -566,9 +566,12 @@ export class Engine {
     for (const [k, ids] of this.claims) {
       if (!ids.includes(memId)) continue;
       keys.push(k);
-      this.claims.set(k, ids.filter((i) => i !== memId));
+      const rest = ids.filter((i) => i !== memId);
+      // an emptied chain is dropped, not kept empty: storage holds one row per record, so an
+      // empty chain would not survive a reopen and the live and reopened engines would differ
+      if (rest.length) this.claims.set(k, rest); else this.claims.delete(k);
       this.journal.claims.add(k);
-      for (const i of this.claims.get(k)!) {
+      for (const i of rest) {
         const o = this.mem.get(i);
         const sb = o?.meta._supersedable_by as string[] | undefined;
         if (o && sb?.includes(memId)) { o.meta._supersedable_by = sb.filter((x) => x !== memId); this.dirty(i); }
