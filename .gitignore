@@ -6,3 +6,6 @@ node_modules/
 dist/
 *.tsbuildinfo
 dist-release/
+
+# benchmark data fetched by .loopy/setup.sh (dev machines keep it in ../vendor instead)
+/vendor/

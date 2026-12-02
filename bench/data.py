@@ -20,7 +20,10 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-VENDOR = os.path.join(os.path.dirname(__file__), "..", "..", "vendor")
+# Vendored data lives next to the repo (../vendor) on a dev machine. A checkout may instead keep
+# it inside the repo (vendor/, gitignored), for sandboxes that can only see the workspace.
+_IN_REPO = os.path.join(os.path.dirname(__file__), "..", "vendor")
+VENDOR = _IN_REPO if os.path.isdir(_IN_REPO) else os.path.join(os.path.dirname(__file__), "..", "..", "vendor")
 LOCOMO = os.path.join(VENDOR, "snap-research_locomo", "data", "locomo10.json")
 LME_ORACLE = os.path.join(VENDOR, "getzep_graphiti", "tests", "evals", "data", "longmemeval_data", "longmemeval_oracle.json")
 
