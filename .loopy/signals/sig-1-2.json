@@ -1,0 +1,13 @@
+{
+  "type": "signal",
+  "id": "sig-1-2",
+  "source": "audit",
+  "kind": "research",
+  "title": "Most recall is lost at small budgets: recall@500 trails recall@1000 by 8.3 points on LoCoMo-dev",
+  "body": "Dev split, rebuilt encoder, 2026-12-01. LoCoMo-dev recall@500 75.7, @1000 84.0, @2000 87.6. LME-dev 79.3, 84.3, 87.8. The drop from 1,000 to 500 tokens is far bigger than from 2,000 to 1,000, so packing (what goes in first, and how much of each item) is the likeliest place to win recall at small budgets. The guards in loopy.yml stop a change trading one budget or benchmark for another.",
+  "author": "recall.py, setup run",
+  "created": "2026-12-01T23:40:00+11:00",
+  "votes": 1,
+  "score": 0.6,
+  "cycle": 1
+}

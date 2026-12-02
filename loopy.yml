@@ -1,0 +1,143 @@
+# loopy.yml: Loopy improving Smartware's recall, without trading away permissions,
+# parity between the engines, or the sealed test split.
+# Humans own this file; agents can never edit it. Spec: https://github.com/technodotventures/loopy/blob/main/SPEC.md
+loopy: "0.1"
+project: smartware
+
+cadence:
+  mode: scheduled
+  every: 1w
+  start: 2026-12-07                     # a Monday; cycle 1 starts then
+  timezone: Australia/Sydney
+
+funding:
+  model: owner
+  approvers: ["@techno-optimus", "@rohamgoudarz"]   # TODO(human): confirm, or swap for a team
+  pools:
+    - id: core
+      cap: { usd_per_month: 40 }        # TODO(human): confirm
+
+budget:
+  per_experiment: { tokens: 300k, minutes: 25 }     # engine work needs more room than the website loop
+  per_cycle:      { tokens: 2M, usd: 10 }
+  per_day:        { usd: 5 }
+  per_user:       { requests_per_day: 3 }
+  on_exhausted: report
+
+sources:
+  - id: requests
+    adapter: github-issues
+    with: { labels: ["loopy:request", bug, enhancement] }
+  # Findings from a maintainer's or agent's audit, written as Signal files.
+  - id: audit
+    adapter: files
+    with: { path: .loopy/signals/ }
+
+targets:
+  # The engines and their rankers. A change to recall has to land in BOTH engines: the
+  # benchmark scores the Python reference engine, users run the TypeScript one, and the
+  # parity evaluator fails any difference between them.
+  editable:
+    - smartware/**                      # Python reference engine (the oracle)
+    - packages/core/src/**              # TypeScript product engine
+    - packages/core/rankers/**          # shipped ranker data
+    - results/smartware_params.json     # the benchmarked learned ranker's fitted values
+    - results/tuned_params.json         # the benchmarked hand-tuned ranker's values
+  frozen:
+    - bench/**                          # the benchmark, its data loading, metrics and splits
+    - baselines/**                      # the 15 competitors; weakening one is never a win
+    - tests/**                          # conformance, including admissibility (M67)
+    - packages/*/test/**
+    - spec/**
+    - schema/**
+    - policy/**
+    - tools/**                          # parity, fuzz, release checks
+    - results/**/*.md                   # audits and methodology
+    - results/TEST_RUNS.log
+    - results/raw/**
+    - results/summary.json
+
+evaluators:
+  # TODO(human): confirm the evaluators and gates below. They define "better" for Smartware.
+  # Every evaluator expects `bash .loopy/setup.sh` first (data, TypeScript build, encoder).
+  # Primary: evidence recall at a 1,000-token budget, mean of LoCoMo-dev and LME-dev, x100.
+  - id: recall
+    run: python3 .loopy/evaluators/recall.py
+    metric: dev_recall@1000
+    direction: up
+  # Guards: neither benchmark, and no budget, may be traded for another.
+  - id: locomo-r1000
+    run: python3 .loopy/evaluators/recall.py --metric locomo:recall@1000
+    metric: locomo_recall@1000
+    direction: up
+    tolerance: 0.3
+  - id: lme-r1000
+    run: python3 .loopy/evaluators/recall.py --metric lme:recall@1000
+    metric: lme_recall@1000
+    direction: up
+    tolerance: 0.3
+  - id: locomo-r500
+    run: python3 .loopy/evaluators/recall.py --metric locomo:recall@500
+    metric: locomo_recall@500
+    direction: up
+    tolerance: 0.5
+  - id: lme-r500
+    run: python3 .loopy/evaluators/recall.py --metric lme:recall@500
+    metric: lme_recall@500
+    direction: up
+    tolerance: 0.5
+  - id: locomo-r2000
+    run: python3 .loopy/evaluators/recall.py --metric locomo:recall@2000
+    metric: locomo_recall@2000
+    direction: up
+    tolerance: 0.5
+  - id: lme-r2000
+    run: python3 .loopy/evaluators/recall.py --metric lme:recall@2000
+    metric: lme_recall@2000
+    direction: up
+    tolerance: 0.5
+  # Guard: median recall latency on LME-dev, in ms (about 10 today). Generous, as CI timing is noisy.
+  - id: latency
+    run: python3 .loopy/evaluators/recall.py --metric lme:latency_p50_ms
+    metric: lme_latency_p50_ms
+    direction: down
+    tolerance: 5
+  # Required: the TypeScript engine returns exactly what the Python engine returns.
+  - id: parity
+    run: python3 .loopy/evaluators/parity.py
+    required: true
+  # Required: the repo's own CI. Includes admissibility (recall never leaks a record the
+  # reader can't see, M67), the TypeScript suites, the oracle suite against the TypeScript
+  # engine, generated schemas, the release gate, and the conformance doctor reaching L4.
+  - id: repo-ci
+    run: npm test && npm run test:py && node tools/gen-schemas.mjs --check && node tools/release-check.mjs && node packages/server/bin/smartware.js doctor --self
+    required: true
+  # Sealed: the same recall on the TEST split, once a cycle at report time, never shown to agents.
+  # TODO(human): the test split has already been scored many times (results/TEST_RUNS.log),
+  # so under the 10-scoring rule it is due for retirement. Pick a fresh reserve, e.g. the
+  # official LongMemEval_S haystack, before relying on this number.
+  - id: recall-sealed
+    run: python3 .loopy/evaluators/sealed.py
+    metric: test_recall@1000
+    sealed: true
+
+gates:
+  primary: recall
+  keep_if: required_pass and primary_improves
+  min_improvement: 0.1                  # recall is deterministic, so a tenth of a point is real
+  review_above: 2                       # a jump of more than 2 points goes to a person first
+  human_signoff:
+    - smartware/rankers/**              # rankers are declared, versioned data (spec M53)
+    - packages/core/rankers/**
+    - results/smartware_params.json
+    - results/tuned_params.json
+  max_prs_per_cycle: 2
+  auto_merge: false
+
+runner:
+  adapter: gh-aw
+  engine: claude                        # Haiku for listen and report, Sonnet for propose and prove (set in each workflow)
+
+sinks:
+  - adapter: files
+    with: { path: .loopy/cycles/ }
