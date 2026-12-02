@@ -25,7 +25,7 @@ steps:                          # prepare the checkout for the evaluators before
   - run: bash .loopy/setup.sh
 tools:
   edit:
-  bash: ["python3 .loopy/evaluators/sealed.py", "python3 .loopy/evaluators/recall.py"]
+  bash: ["python3 .loopy/evaluators/sealed.py:*", "python3 .loopy/evaluators/recall.py:*"]
   github:
     toolsets: [issues, pull_requests]
 imports:
