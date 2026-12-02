@@ -383,8 +383,12 @@ class Engine:
         """Remove a record from every claim chain (an upsert that changed or dropped its claim) and re-resolve them."""
         keys = [k for k, ids in self._claims.items() if mem_id in ids]
         for k in keys:
-            self._claims[k] = [i for i in self._claims[k] if i != mem_id]
-            for i in self._claims[k]:
+            rest = [i for i in self._claims[k] if i != mem_id]
+            if rest:
+                self._claims[k] = rest
+            else:  # dropped, not kept empty: storage holds one row per record, so it would not survive a reopen
+                del self._claims[k]
+            for i in rest:
                 o = self.mem.get(i)
                 if o is not None and mem_id in o.meta.get("_supersedable_by", []):
                     o.meta["_supersedable_by"] = [x for x in o.meta["_supersedable_by"] if x != mem_id]
