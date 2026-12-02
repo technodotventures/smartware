@@ -28,8 +28,8 @@ steps:                          # prepare the checkout for the evaluators before
   - run: bash .loopy/setup.sh
 tools:
   edit:
-  bash: ["python3 .loopy/evaluators/recall.py", "python3 .loopy/evaluators/parity.py", "npm run build", "npm test",
-         "npm run test:py", "node packages/server/bin/smartware.js doctor", "node tools/gen-schemas.mjs --check"]
+  bash: ["python3 .loopy/evaluators/recall.py:*", "python3 .loopy/evaluators/parity.py:*", "npm run build:*", "npm test:*",
+         "npm run test:py:*", "node packages/server/bin/smartware.js doctor:*", "node tools/gen-schemas.mjs --check:*"]
 imports:
   - shared/loopy-rules.md
 safe-outputs:
