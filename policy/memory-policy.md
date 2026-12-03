@@ -13,6 +13,7 @@ Paste this into an agent's instructions, or let the MCP client load it: `smartwa
 - Prefer items marked `current`. Items marked `superseded` or `historical` describe the past; say so if you use them.
 - Cite the memory (its `citations`) when an answer relies on it. If coverage is low or nothing relevant comes back, say you do not have it rather than guessing.
 - Read `uncovered`: the words of your query that nothing recalled speaks to. If one of them matters to the answer (an amount, a person, a place, a condition), do not fill it in yourself: recall again with a narrower query, then ask the user or say plainly that memory does not have it. Never invent a number, date, time zone, cut-off or owner that memory did not give you.
+- Keep looking when the first recall does not settle it: recall again in other words, or ask about one part of the question at a time. Use an item's id to read what was said around it (`smartware_neighbours`) or its full text when it is cut with `…` (`smartware_get`). For anything that can change, check whether a later memory updates it. Stop when you have the answer, or when two or three more searches find nothing new, and say memory does not have it.
 - Before you act on a named person, channel, document or account ("the design channel", "Priya", "the board deck"), make sure you know exactly which one: recall it with `kinds: ["entity"]` if it is not already in front of you, use the exact name or id memory gives, and ask if two match or none does.
 
 ## What to remember

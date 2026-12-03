@@ -51,10 +51,11 @@ The tools mirror the gateway's `safe` MCP toolset:
 
 There are no identity, audience or provenance fields (principal, tenant, readers, writers, actor, origin, scope,
 labels, sources). Any unknown argument is rejected with `unsupported_parameter`, not ignored, so a prompt injection
-cannot ask for someone else's memory or widen who sees a write. Two deliberate differences from the MCP safe set:
+cannot ask for someone else's memory or widen who sees a write. Deliberate differences from the MCP safe set:
 
 - `kind: "event"` is not offered. What a model says is not observed evidence. The hooks record real conversation
   turns as events instead.
+- `get` and `neighbours` are not offered yet. Use the gateway's MCP endpoint if the model should read around a result.
 - `actor` and `thread` are not offered. The thread is configuration (`thread` option).
 
 What the developer sets in options: `scope` (for example a host user id as a scope segment, which narrows recall

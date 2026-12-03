@@ -8,7 +8,7 @@
     "safe",
     "full"
    ],
-   "description": "Get budgeted, cited context from memory for a question.",
+   "description": "Get budgeted, cited context from memory for a question. Each item ends with its [id: ...]. Call it again with other words when the first answer is incomplete.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -409,9 +409,10 @@
    "name": "smartware_get",
    "title": "Get",
    "set": [
+    "safe",
     "full"
    ],
-   "description": "Read memories by id.",
+   "description": "Read memories in full by id (the ids recall gives), e.g. when recall cut one short with ….",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -436,9 +437,10 @@
    "name": "smartware_neighbours",
    "title": "Neighbours",
    "set": [
+    "safe",
     "full"
    ],
-   "description": "Units before/after a unit in its thread.",
+   "description": "Read what was said just before and after a memory in its thread. Takes an id recall gave; 2 each side by default, at most 50.",
    "inputSchema": {
     "type": "object",
     "properties": {
