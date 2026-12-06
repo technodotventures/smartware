@@ -3,6 +3,9 @@
 What this loop has learned, newest first. Every stage reads this file before it starts.
 Only the report stage adds to it, one short line per lesson, with the cycle it came from.
 
+- (cycle 1) The sealed test split has been logged 24 times in `results/TEST_RUNS.log`, past the 10-scoring retirement rule. Retire it and pick a fresh reserve before relying on `recall-sealed`.
+- (cycle 1) Dev recall@1000 is 84.1 and sealed test recall@1000 is 80.4 on the same commit. Only compare a candidate's sealed number with this loop's own baseline, never with dev.
+- (cycle 1) On LME-dev the learned ranker trails the hand-tuned RRF ranker at 1,000 tokens (84.3 vs 85.3, audit sig-1-1). A testable proposal: close that gap without losing LoCoMo-dev R@1000 (84.0), guards held.
 - (setup) Recall numbers come from an encoder rebuilt by bench/train_encoder.py, not the shipped results/cache/dense.pkl, so they differ slightly from results/RESULTS.md. Compare only against this loop's own baseline.
 
 <!-- Example:
