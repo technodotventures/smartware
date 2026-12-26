@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import json
 import os
+from pathlib import Path
 
 import numpy as np
+
+from .files import read_json
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RES = os.path.join(ROOT, "results")
@@ -46,7 +49,7 @@ def f(x):
 
 def load(name):
     p = os.path.join(RES, name)
-    return json.load(open(p)) if os.path.exists(p) else {}
+    return read_json(p) if os.path.exists(p) else {}
 
 
 def load_tuned():
@@ -54,7 +57,7 @@ def load_tuned():
     import glob
     out = {}
     for fn in sorted(glob.glob(os.path.join(RES, "summary_tuned*.json"))):
-        for b, d in json.load(open(fn)).items():
+        for b, d in read_json(fn).items():
             for split, systems in d.items():
                 out.setdefault(b, {}).setdefault(split, {}).update(systems)
     return out
@@ -64,7 +67,8 @@ def rows(bench, name):
     p = os.path.join(RES, f"raw_{bench}" if bench in ("lmem", "lmes", "lmemd", "lmesd") else "raw_v012", bench, f"{name}.test.jsonl")
     if not os.path.exists(p):
         return None
-    return {json.loads(l)["qid"]: json.loads(l) for l in open(p)}
+    with open(p, encoding="utf-8") as source:
+        return {row["qid"]: row for row in map(json.loads, source)}
 
 
 def paired(bench, a, b, metric, exclude=()):
@@ -456,7 +460,7 @@ def main():
         for n, v in sorted(L.items(), key=lambda kv: kv[1]["p50"]):
             md.append(f"| {label(n)} | {v['p50']:.1f} | {v['p95']:.1f} | {v['build']:.0f} |")
         md.append("")
-    open(os.path.join(RES, "RESULTS.md"), "w").write("\n".join(md))
+    Path(RES, "RESULTS.md").write_text("\n".join(md), encoding="utf-8")
     print("\n".join(md))
 
 

@@ -3,8 +3,20 @@ from __future__ import annotations
 
 import html
 import os
+from pathlib import Path
 
-from .report import BASE, HEAD, METRICS, RES, label, load, load_tuned, mean_excl, paired, verdict
+from .report import (
+    BASE,
+    HEAD,
+    METRICS,
+    RES,
+    label,
+    load,
+    load_tuned,
+    mean_excl,
+    paired,
+    verdict,
+)
 
 OUT = os.path.join(RES, "site")
 SPEC_URL = "https://claude.ai/code/artifact/85592f49-799b-4a21-b16b-f5f433fcbd8b"
@@ -352,7 +364,7 @@ def main():
     page = TEMPLATE.format(tw=tw, tt=tt, tl=tl, n=tw + tt + tl, strip=strip, sections="".join(sections),
                            spec=SPEC_URL)
     os.makedirs(OUT, exist_ok=True)
-    open(os.path.join(OUT, "index.html"), "w").write(page)
+    Path(OUT, "index.html").write_text(page, encoding="utf-8")
     print("wrote", os.path.join(OUT, "index.html"), f"{tw}/{tt}/{tl}")
 
 

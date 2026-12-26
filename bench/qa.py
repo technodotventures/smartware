@@ -17,6 +17,7 @@ import urllib.request
 
 from .data import load_lme, load_locomo
 from .encoders import Encoders
+from .files import write_json
 from .metrics import pack
 from .run import make
 
@@ -87,7 +88,7 @@ def main():
         res[name] = {"accuracy": ok / max(1, n), "n": n, "budget": a.budget, "answer_model": ANSWER_MODEL,
                      "judge_model": JUDGE_MODEL}
         print(name, res[name], flush=True)
-    json.dump(res, open(a.out, "w"), indent=1)
+    write_json(a.out, res, indent=1)
 
 
 if __name__ == "__main__":

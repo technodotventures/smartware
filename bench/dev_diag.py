@@ -11,6 +11,7 @@ import sys
 import numpy as np
 
 from .encoders import Encoders
+from .files import read_json, write_json
 from .metrics import score_query
 from .run import get_tasks, make
 
@@ -44,13 +45,13 @@ def main():
     benches = (sys.argv[3] if len(sys.argv) > 3 else "locomo,lme,lmes").split(",")
     system = sys.argv[4] if len(sys.argv) > 4 else "smartware"
     out = os.path.join(ROOT, "results", "dev_diag", f"{name}.json")
-    res = json.load(open(out)) if os.path.exists(out) else {"system": system, "kw": kw, "rows": {}}
+    res = read_json(out) if os.path.exists(out) else {"system": system, "kw": kw, "rows": {}}
     for b in benches:
         rows = run(system, kw, b)
         res["rows"][b] = rows
         print(name, b, " ".join(f"{k.replace('recall', 'R')}={np.mean([r[k] for r in rows if k in r]) * 100:.1f}"
                                 for k in KEYS), flush=True)
-    json.dump(res, open(out, "w"))
+    write_json(out, res)
 
 
 if __name__ == "__main__":

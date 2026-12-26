@@ -19,6 +19,9 @@ import random
 import re
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
+from functools import cache
+
+from .files import read_json
 
 # Vendored data lives next to the repo (../vendor) on a dev machine. A checkout may instead keep
 # it inside the repo (vendor/, gitignored), for sandboxes that can only see the workspace.
@@ -84,7 +87,7 @@ def _parse_locomo_dt(s: str) -> datetime:
 
 
 def load_locomo(include_adversarial: bool = False, dev_convs: int = 3) -> list[Task]:
-    data = json.load(open(LOCOMO))
+    data = read_json(LOCOMO)
     tasks = []
     for ci, c in enumerate(data):
         conv = c["conversation"]
@@ -138,7 +141,7 @@ def _is_dev(qid: str) -> bool:
 
 
 def load_lme(n_sessions: int = 40, seed: int = 7, limit: int | None = None) -> list[Task]:
-    data = json.load(open(LME_ORACLE))
+    data = read_json(LME_ORACLE)
     pool: dict[str, tuple[datetime, list[dict]]] = {}
     split_of_session: dict[str, set[str]] = {}
     for q in data:
@@ -188,24 +191,25 @@ def load_lme(n_sessions: int = 40, seed: int = 7, limit: int | None = None) -> l
 
 LME_M = os.path.join(os.path.dirname(__file__), "..", "..", "data", "lme_m")
 LME_S = os.path.join(os.path.dirname(__file__), "..", "..", "data", "lme_s")
-_SESS: dict = {}
 
 
+@cache
 def _lme_m_sessions(d: str = LME_M) -> dict:
-    if d not in _SESS:
-        import gzip
-        out = _SESS[d] = {}
-        for fn in sorted(os.listdir(d)):
-            if fn.startswith("sessions_"):
-                for line in gzip.open(os.path.join(d, fn), "rt", encoding="utf-8"):
+    import gzip
+    out = {}
+    for fn in sorted(os.listdir(d)):
+        if fn.startswith("sessions_"):
+            with gzip.open(os.path.join(d, fn), "rt", encoding="utf-8") as source:
+                for line in source:
                     s = json.loads(line)
                     out[s["sid"]] = [(t["role"], t["content"], bool(t.get("has_answer"))) for t in s["turns"]]
-    return _SESS[d]
+    return out
 
 
 def lme_m_questions(d: str = LME_M) -> list[dict]:
     import gzip
-    return [json.loads(l) for l in gzip.open(os.path.join(d, "questions.jsonl.gz"), "rt", encoding="utf-8")]
+    with gzip.open(os.path.join(d, "questions.jsonl.gz"), "rt", encoding="utf-8") as source:
+        return list(map(json.loads, source))
 
 
 def _day_end(t: datetime) -> datetime:
@@ -269,7 +273,7 @@ def all_texts() -> list[str]:
     for t in load_locomo(include_adversarial=True):
         out += [x.text for x in t.corpus.turns]
         out += [q.text for q in t.queries]
-    data = json.load(open(LME_ORACLE))
+    data = read_json(LME_ORACLE)
     seen = set()
     for q in data:
         out.append(q["question"])
@@ -289,8 +293,8 @@ def load_hotpot() -> list[Task]:
     """Cognee's HotpotQA-50 evaluation set (vendored): 500 Wikipedia paragraphs shared by 50 multi-hop questions.
     Each paragraph is its own one-unit document thread. There are no evidence labels, only answers, so only Ans@B is
     scored. Added after the v0.1.1 freeze as a held-out, out-of-domain check: no system was tuned on it."""
-    corpus = json.load(open(os.path.join(HOTPOT, "hotpot_50_corpus.json")))
-    qa = json.load(open(os.path.join(HOTPOT, "hotpot_50_qa_pairs.json")))
+    corpus = read_json(os.path.join(HOTPOT, "hotpot_50_corpus.json"))
+    qa = read_json(os.path.join(HOTPOT, "hotpot_50_qa_pairs.json"))
     t0 = datetime(2024, 1, 1)
     turns, order, sts = [], [], {}
     for i, para in enumerate(corpus):

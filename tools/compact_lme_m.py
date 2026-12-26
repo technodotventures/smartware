@@ -6,72 +6,102 @@ Streams the top-level array (works in 3 GB of RAM). Writes questions.jsonl.gz (e
 each session's content hash) and sessions_NN.jsonl.gz (one record per unique session id). Reports any session id that
 appears with two different contents (there are none in the cleaned file).
 """
-import gzip, hashlib, json, os, sys
-
-src, out = sys.argv[1], sys.argv[2]
-os.makedirs(out, exist_ok=True)
-dec = json.JSONDecoder()
-f = open(src, "r", encoding="utf-8")
-buf, pos, eof = "", 0, False
-
-
-def more():
-    global buf, pos, eof
-    c = f.read(16 << 20)
-    if not c:
-        eof = True
-    buf, pos = buf[pos:] + c, 0
+import gzip
+import hashlib
+import json
+import sys
+from collections.abc import Iterator
+from contextlib import ExitStack
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from typing import TextIO
 
 
-qf = gzip.open(os.path.join(out, "questions.jsonl.gz"), "wt", compresslevel=6)
-part, sf, written = 0, None, 0
+def questions(source: TextIO, chunk_size: int = 16 << 20) -> Iterator[dict]:
+    """Decode one object at a time and reject truncated arrays."""
+    decoder = json.JSONDecoder()
+    buf = ""
+    pos = 0
 
+    def next_char() -> str:
+        nonlocal buf, pos
+        while True:
+            while pos < len(buf) and buf[pos] in " \n\r\t":
+                pos += 1
+            if pos < len(buf):
+                return buf[pos]
+            buf, pos = source.read(chunk_size), 0
+            if not buf:
+                return ""
 
-def newpart():
-    global sf, part, written
-    if sf:
-        sf.close()
-    sf = gzip.open(os.path.join(out, f"sessions_{part:02d}.jsonl.gz"), "wt", compresslevel=9)
-    part, written = part + 1, 0
-
-
-newpart()
-seen, conflicts, nq, refs = {}, 0, 0, 0
-more()
-while True:
-    while True:
-        while pos < len(buf) and buf[pos] in " \n\r\t,[":
+    if next_char() != "[":
+        raise ValueError("expected a JSON array")
+    pos += 1
+    if next_char() != "]":
+        while True:
+            if next_char() != "{":
+                raise ValueError("expected a question object")
+            while True:
+                try:
+                    item, pos = decoder.raw_decode(buf, pos)
+                    break
+                except json.JSONDecodeError:
+                    chunk = source.read(chunk_size)
+                    if not chunk:
+                        raise
+                    buf, pos = buf[pos:] + chunk, 0
+            yield item
+            separator = next_char()
+            if separator == "]":
+                break
+            if separator != ",":
+                raise ValueError("unterminated array or missing comma")
             pos += 1
-        if pos < len(buf) or eof:
-            break
-        more()
-    if pos >= len(buf) or buf[pos] == "]":
-        break
-    while True:
-        try:
-            obj, end = dec.raw_decode(buf, pos)
-            break
-        except json.JSONDecodeError:
-            if eof:
-                raise
-            more()
-    pos = end
-    sids, sess = obj.pop("haystack_session_ids"), obj.pop("haystack_sessions")
-    for sid, s in zip(sids, sess):
-        refs += 1
-        h = hashlib.sha1(json.dumps(s, sort_keys=True).encode()).hexdigest()
-        if sid in seen:
-            conflicts += seen[sid] != h
-            continue
-        seen[sid] = h
-        line = json.dumps({"sid": sid, "h": h, "turns": s}) + "\n"
-        sf.write(line)
-        written += len(line)
-        if written > 900 << 20:
-            newpart()
-    obj["haystack_session_ids"], obj["haystack_hashes"] = sids, [seen[s] for s in sids]
-    qf.write(json.dumps(obj) + "\n")
-    nq += 1
-qf.close()
-sf.close()
-print("questions", nq, "unique sessions", len(seen), "session references", refs, "id conflicts", conflicts)
+    pos += 1
+    if next_char():
+        raise ValueError("unexpected data after array")
+
+
+def compact(src: Path, out: Path) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    seen = {}
+    part = written = conflicts = nq = refs = 0
+    with TemporaryDirectory(dir=out) as tmp:
+        target = Path(tmp)
+        with (src.open(encoding="utf-8") as source,
+              gzip.open(target / "questions.jsonl.gz", "wt", encoding="utf-8", compresslevel=6) as output,
+              ExitStack() as session_files):
+            for obj in questions(source):
+                ids = obj["haystack_session_ids"]
+                for sid, turns in zip(ids, obj.pop("haystack_sessions"), strict=True):
+                    refs += 1
+                    digest = hashlib.sha1(json.dumps(turns, sort_keys=True).encode()).hexdigest()
+                    if sid in seen:
+                        conflicts += seen[sid] != digest
+                        continue
+                    seen[sid] = digest
+                    if not part or written >= 900 << 20:
+                        session_files.close()
+                        sessions = session_files.enter_context(
+                            gzip.open(target / f"sessions_{part:02d}.jsonl.gz", "wt", encoding="utf-8"))
+                        part, written = part + 1, 0
+                    line = json.dumps({"sid": sid, "h": digest, "turns": turns}) + "\n"
+                    sessions.write(line)
+                    written += len(line)
+                obj["haystack_hashes"] = [seen[sid] for sid in ids]
+                output.write(json.dumps(obj) + "\n")
+                nq += 1
+        if conflicts:
+            raise ValueError(f"{conflicts} session id conflicts")
+        stale = set(out.glob("sessions_[0-9]*.jsonl.gz"))
+        for path in target.iterdir():
+            destination = out / path.name
+            stale.discard(destination)
+            path.replace(destination)
+        for path in stale:
+            path.unlink()
+    print("questions", nq, "unique sessions", len(seen), "session references", refs)
+
+
+if __name__ == "__main__":
+    compact(Path(sys.argv[1]), Path(sys.argv[2]))

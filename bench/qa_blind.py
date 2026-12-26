@@ -11,13 +11,14 @@ The system key lives in results/qa/_key.json and is read only by `score`.
 from __future__ import annotations
 
 import glob
-import json
 import os
 import random
 import sys
 from collections import defaultdict
 
 import numpy as np
+
+from .files import read_json, write_json
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 QA = os.path.join(ROOT, "results", "qa")
@@ -26,8 +27,8 @@ QA = os.path.join(ROOT, "results", "qa")
 def batches(size: int = 15):
     items = []
     for f in sorted(glob.glob(os.path.join(QA, "batch_*.json"))):
-        items += json.load(open(f))
-    key = json.load(open(os.path.join(QA, "_key.json")))
+        items += read_json(f)
+    key = read_json(os.path.join(QA, "_key.json"))
     random.Random(11).shuffle(items)
     out, pending = [], list(items)
     while pending:
@@ -43,15 +44,15 @@ def batches(size: int = 15):
         pending = rest
     os.makedirs(os.path.join(QA, "batches"), exist_ok=True)
     for i, b in enumerate(out):
-        json.dump(b, open(os.path.join(QA, "batches", f"b{i:03d}.json"), "w"), indent=0)
+        write_json(os.path.join(QA, "batches", f"b{i:03d}.json"), b, indent=0)
     print(len(items), "items,", len(out), "batches")
 
 
 def judge(size: int = 150):
-    key = json.load(open(os.path.join(QA, "_key.json")))
+    key = read_json(os.path.join(QA, "_key.json"))
     ans = {}
     for f in glob.glob(os.path.join(QA, "answers", "a*.json")):
-        ans.update(json.load(open(f)))
+        ans.update(read_json(f))
     missing = set(key) - set(ans)
     if missing:
         sys.exit(f"{len(missing)} answers missing")
@@ -59,15 +60,15 @@ def judge(size: int = 150):
     random.Random(7).shuffle(items)
     os.makedirs(os.path.join(QA, "judge"), exist_ok=True)
     for i in range(0, len(items), size):
-        json.dump(items[i:i + size], open(os.path.join(QA, "judge", f"j{i // size:02d}.json"), "w"), indent=0)
+        write_json(os.path.join(QA, "judge", f"j{i // size:02d}.json"), items[i:i + size], indent=0)
     print((len(items) + size - 1) // size, "judge batches")
 
 
 def score():
-    key = json.load(open(os.path.join(QA, "_key.json")))
+    key = read_json(os.path.join(QA, "_key.json"))
     v = {}
     for f in glob.glob(os.path.join(QA, "judge", "v*.json")):
-        v.update(json.load(open(f)))
+        v.update(read_json(f))
     if set(key) - set(v):
         sys.exit("missing verdicts")
     systems = sorted({k["system"] for k in key.values()})
@@ -92,7 +93,7 @@ def score():
                                                                                       float(np.percentile(bs, 97.5))]}
     for (b, c, s), xs in cat.items():
         out["by_category"].setdefault(f"{b}:{c}", {})[s] = {"acc": float(np.mean(xs)), "n": len(xs)}
-    json.dump(out, open(os.path.join(ROOT, "results", "qa_blind.json"), "w"), indent=1)
+    write_json(os.path.join(ROOT, "results", "qa_blind.json"), out, indent=1)
     for b in ("locomo", "lme"):
         print(b, {s: round(x["acc"] * 100, 1) for s, x in out["accuracy"][b].items()})
 

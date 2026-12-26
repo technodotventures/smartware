@@ -47,6 +47,7 @@ from smartware.model import Principal, RecallRequest
 
 from .data import load_locomo
 from .encoders import Encoders
+from .files import write_json
 from .metrics import chars4, pack
 from .system import Item
 
@@ -237,4 +238,4 @@ if __name__ == "__main__":
     smoke = int(sys.argv[3]) if len(sys.argv) > 3 else 0
     r = run(final_params(), vis, max_tasks=smoke or None, max_queries=int(sys.argv[4]) if len(sys.argv) > 4 else (12 if smoke else None))
     print(json.dumps(r, indent=1))
-    json.dump(r, open(sys.argv[1] if len(sys.argv) > 1 else "results/governance.json", "w"), indent=1)
+    write_json(sys.argv[1] if len(sys.argv) > 1 else "results/governance.json", r, indent=1)
