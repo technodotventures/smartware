@@ -60,8 +60,10 @@ class _Http:
 
     def call(self, method: str, path: str, body=None, timeout: float = 120):
         data = None if body is None else json.dumps(body).encode()
-        req = urllib.request.Request(self.url + path, data=data, method=method, headers={
-            "authorization": f"Bearer {self.token}", **({"content-type": "application/json"} if data else {})})
+        req = urllib.request.Request(self.url + path, data=data, method=method)
+        req.add_unredirected_header("Authorization", f"Bearer {self.token}")
+        if data is not None:
+            req.add_header("Content-Type", "application/json")
         try:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.loads(r.read() or b"{}")
@@ -93,7 +95,8 @@ class _Chat:
                 body["tool_choice"] = tool_choice
         data = json.dumps(body).encode()
         req = urllib.request.Request(f"{self.base}/chat/completions", data=data, method="POST",
-                                     headers={"authorization": f"Bearer {key}", "content-type": "application/json"})
+                                     headers={"content-type": "application/json"})
+        req.add_unredirected_header("Authorization", f"Bearer {key}")
         with urllib.request.urlopen(req, timeout=300) as response:
             result = json.load(response)
         if not result.get("choices"):
