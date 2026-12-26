@@ -1,4 +1,4 @@
-// A small PostgreSQL client (protocol 3.0) with no dependencies: TLS, SCRAM-SHA-256 / MD5 / cleartext password
+// A small PostgreSQL client (protocol 3.0) with no dependencies: TLS, SCRAM-SHA-256 / TLS-protected password
 // authentication, parameterised queries, and pipelined batches that commit or roll back as one transaction.
 // Values travel as text; results come back as strings, numbers (int2/4/8, float4/8, numeric when safe), booleans,
 // Buffers (bytea) and null. It is what the Postgres store needs and no more.
@@ -226,7 +226,6 @@ export class PgConnection {
   }
 
   private async authenticate() {
-    const cfg = this.cfg;
     let scram: { nonce: string; bare: string; salted?: Buffer; auth?: string; verified?: boolean } | null = null;
     for (;;) {
       const m = await this.next();
@@ -240,13 +239,6 @@ export class PgConnection {
         if (code === 3) {
           if (!this.tls) throw new Error("the server asks for the password in clear text over an unencrypted connection; use sslmode=require or better");
           this.send(new Writer().str(this.password()).msg("p"));
-          continue;
-        }
-        if (code === 5) {
-          const salt = m.body.subarray(4, 8);
-          const inner = createHash("md5").update(this.password() + cfg.user).digest("hex");
-          const outer = "md5" + createHash("md5").update(Buffer.concat([Buffer.from(inner), salt])).digest("hex");
-          this.send(new Writer().str(outer).msg("p"));
           continue;
         }
         if (code === 10) {
