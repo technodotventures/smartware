@@ -477,13 +477,14 @@ export async function doctor(pos: string[], f: Record<string, any>): Promise<num
  * equal recall over a clean engine holding only the records that principal can read (M67), and every returned
  * record must be readable by that principal. Needs an admin token (for the full records) and the server's encoder. */
 async function integration(url: string, f: Record<string, any>): Promise<number> {
-  const { Engine, Principal, loadEncoder, chooseRanker, memoryFromJson, recallRequest, parseTime } = await import("@technodotventures/smartware-core");
+  const { Service, Principal, loadEncoder, chooseRanker, memoryFromJson } = await import("@technodotventures/smartware-core");
   const spec = JSON.parse(readFileSync(String(f.principals), "utf8")) as { tenant: string; principals: Array<{ name: string; token_env: string; id: string; groups: string[] }>; queries: string[] };
   const adminTok = process.env[String(f.admin).split("=").pop()!];
   if (!adminTok) { process.stderr.write("--admin <ENV> with an admin token is required\n"); return 2; }
   const asOf = typeof f["as-of"] === "string" ? f["as-of"] : new Date().toISOString();
   const get = async (tok: string, path: string, body?: unknown) => {
     const r = await fetch(url.replace(/\/$/, "") + path, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    if (!r.ok) throw new Error(`doctor: ${path} returned HTTP ${r.status}`);
     return r.json() as Promise<any>;
   };
   const caps = await get(adminTok, `/v1/${spec.tenant}/capabilities`);
@@ -499,8 +500,8 @@ async function integration(url: string, f: Record<string, any>): Promise<number>
     const tok = process.env[p.token_env];
     if (!tok) { process.stderr.write(`${p.token_env} not set\n`); return 2; }
     const pr = new Principal(p.id, p.groups, spec.tenant);
-    const clean = new Engine(enc, params);
-    const visible = all.filter((d) => clean.readable(memoryFromJson(d), pr, ["secret"]));
+    const clean = new Service(enc, { params });
+    const visible = all.filter((d) => clean.engine.readable(memoryFromJson(d), pr, ["secret"]));
     // the export must hold everything this principal can see, or the comparison is meaningless
     let seen = 0, cursor: number | null = 0;
     while (cursor !== null) {
@@ -514,15 +515,16 @@ async function integration(url: string, f: Record<string, any>): Promise<number>
       process.stderr.write(`the admin export holds fewer records than ${p.name} can read (${visibleNow} < ${seen}): use a token in the "*" group\n`);
       return 2;
     }
-    clean.remember(visible.map((d) => { const m = memoryFromJson(d); m.id = d.id.includes("~") || d.id.startsWith("mem_") ? d.id : `${d.id}~${spec.tenant}`; return m; }), pr, true);
+    clean.engine.remember(visible.map((d) => { const m = memoryFromJson(d); m.id = d.id.includes("~") || d.id.startsWith("mem_") ? d.id : `${d.id}~${spec.tenant}`; return m; }), pr, true);
     for (const q of spec.queries) {
       const server = await get(tok, `/v1/${spec.tenant}/recall`, { query: q, as_of: asOf, budget: { tokens: 2000 } });
-      const local = clean.recall(recallRequest({ query: q, principal: pr, tenant: spec.tenant, as_of: parseTime(asOf), budget_tokens: 2000 }));
-      const a = (server.items as any[]).map((i) => i.text), b = local.items.map((i) => i.text);
+      const local = await clean.recall({ query: q, as_of: asOf, budget: { tokens: 2000 } }, pr);
+      const a = (server.items as any[]).map((i) => i.text), b = local.items.map((i: Json) => i.text);
       const ok = JSON.stringify(a) === JSON.stringify(b);
       if (!ok) fails++;
       process.stdout.write(`  ${ok ? "PASS" : "FAIL"}  ${p.name.padEnd(12)} ${q.slice(0, 60)}${ok ? "" : `  (server ${a.length} items vs clean ${b.length})`}\n`);
     }
+    await clean.close();
   }
   process.stdout.write(fails ? `removal equivalence violated in ${fails} case(s): check how principals and readers are mapped\n` : "removal equivalence holds for every principal and query\n");
   return fails ? 1 : 0;
