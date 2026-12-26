@@ -94,7 +94,9 @@ class Audit3(unittest.TestCase):
 
     def test_timestamps(self):
         s = svc()
-        for v in (5, True, "20240101", "2024-01-01T10:00:00+05:30:15", "2024-W01-1", "2024-001", "2024-01-01T24:00:00"):
+        for v in (5, True, "20240101", "2024-01-01T10:00:00+05:30:15", "2024-W01-1", "2024-001",
+                  "2024-01-01T24:00:00", "2024-01-01T24Z", "2024-01-01T20:00+10:60", "2024-01-01T00:00-24",
+                  "0001-01-01T00:00+01", "9999-12-31T23:59-01"):
             self.assertEqual(err(s.remember, {"memories": [{"content": "p", "event_time": v}]}, A), "invalid_parameter", v)
         for v in ("2024-01-01T10", "2024-01-01T10:00:00.1234567", "2024-01-01 10:00Z"):
             self.assertEqual(err(s.remember, {"memories": [{"content": "p " + v, "event_time": v}]}, A), "ok", v)
@@ -113,6 +115,16 @@ class Audit3(unittest.TestCase):
         self.assertEqual(s.get(["n1"], b)["memories"], [])
         self.assertEqual(err(s.import_, {"memories.jsonl": "", "edges.jsonl": "{bad"}, b), "invalid_parameter")
         self.assertEqual(err(s.import_, {"memories.jsonl": "[1]"}, b), "invalid_parameter")
+
+    def test_import_invalid_records_are_rejected_before_mutation(self):
+        s = svc()
+        valid = {"id": "first", "content": "first", "tenant": ROOT.tenant}
+        for row in [None, valid, dict(valid, id=""), dict(valid, id="b", readers="all"),
+                    dict(valid, id="b", derived_from=[3]), dict(valid, id="b", meta={"_supersedable_by": 1})]:
+            data = json.dumps(valid) + "\n" + json.dumps(row)
+            self.assertEqual(err(s.import_, {"memories.jsonl": data}, ROOT), "invalid_parameter")
+            self.assertFalse(s.get(["first"], ROOT)["memories"])
+        self.assertEqual(err(s.import_, {"memories.jsonl": "", "manifest": None}, ROOT), "invalid_parameter")
 
     def test_export_sorted(self):
         s = svc()

@@ -1,12 +1,12 @@
 """Production hardening of the reference build (v0.1.4): SQLite store, safe encoder files, UTC clock, rankers."""
-import json
 import os
 import pickle
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from smartware import embedders, rankers, store
-from smartware.api import SmartwareError, Service
+from smartware.api import Service
 from smartware.embedders import HashingEmbedder
 from smartware.model import Principal
 
@@ -49,12 +49,11 @@ class StoreTest(unittest.TestCase):
         self.assertEqual(s.audit_log(Principal("aud", frozenset({"auditor"}), tenant="acme"))["entries"],
                          t.audit_log(Principal("aud", frozenset({"auditor"}), tenant="acme"))["entries"])
 
-    def test_legacy_pickle_refused_without_opt_in(self):
+    def test_pickle_store_always_refused(self):
         p = os.path.join(tempfile.mkdtemp(), "old.bin")
         with open(p, "wb") as f:
             pickle.dump({"service": {}, "engine": {}}, f)
-        os.environ.pop("SMARTWARE_ALLOW_PICKLE", None)
-        with self.assertRaises(ValueError):
+        with patch.dict(os.environ, SMARTWARE_ALLOW_PICKLE="1"), self.assertRaises(ValueError):
             Service(HashingEmbedder()).load(p)
 
 
@@ -63,15 +62,14 @@ class EncoderTest(unittest.TestCase):
         p = os.path.join(tempfile.mkdtemp(), "enc.pkl")
         with open(p, "wb") as f:
             pickle.dump(({}, None, None, None, 0.001), f)
-        os.environ.pop("SMARTWARE_ALLOW_PICKLE", None)
-        with self.assertRaises(ValueError):
+        with patch.dict(os.environ, SMARTWARE_ALLOW_PICKLE="1"), self.assertRaises(ValueError):
             embedders.load("sif:" + p)
 
     def test_swenc_round_trip(self):
         import numpy as np
         from smartware import encfile
         p = os.path.join(tempfile.mkdtemp(), "e.swenc")
-        vecs = np.random.RandomState(0).rand(3, 4).astype("float32")
+        vecs = np.random.default_rng(0).random((3, 4)).astype("float32")
         encfile.write(p, {"a": 0, "b": 1, "c": 2}, vecs, np.array([.5, .3, .2], "float32"), np.zeros(4, "float32"), 1e-3)
         e = embedders.load("sif:" + p)
         self.assertEqual(e.embed("a b").shape, (4,))

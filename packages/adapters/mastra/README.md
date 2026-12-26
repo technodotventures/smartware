@@ -4,19 +4,12 @@ Smartware memory for Mastra agents (what Coffee and the Studio OS run on): memor
 and an input/output processor pair that recalls before the model call and records the turn after. Mastra is never
 imported: you pass its functions in.
 
-## Host interface targeted
+## Host interface
 
-Written from my knowledge of `@mastra/core` 0.x as of mid to late 2025. **Check it against the release you run
-before relying on it.** The parts this adapter touches:
-
-- `createTool({ id, description, inputSchema, execute })`, where `inputSchema` is a Zod schema, and `execute` is
-  called as `execute({ context, runtimeContext, ... })` (0.x) or `execute(inputData, context)` (later releases).
-  The adapter accepts both call shapes.
-- `new Agent({ ..., inputProcessors, outputProcessors })`, where a processor is
-  `{ name, processInput({ messages, abort }) }` or `{ name, processOutputResult({ messages, abort }) }` and messages
-  are `MastraMessageV2` (`{ id, role, content: { format: 2, parts }, threadId, resourceId, createdAt }`).
-- Whether a `system` role message is accepted from an input processor. If your release does not accept it, pass
-  `toMessage` to build the message your release expects, or use the hook pair with `agent.generate(..., { context })`.
+Mastra 1 tools receive `execute(inputData, context)`. The adapter validates the input and ignores host identity
+fields in the execution context. Pass `z` from Zod 4 for a strict schema or omit it for JSON Schema.
+The `memory-recall` and `memory-record` processors implement `processInput` and `processOutputResult`.
+Use `toMessage` to customize the system message that carries recalled context.
 
 ## Setup
 
@@ -31,6 +24,7 @@ const memory = new SmartwareClient({ url: process.env.SMARTWARE_URL, token: proc
 const { input, output } = memoryProcessors(memory, { resourceScope: "users", profileBudget: 300 });
 
 export const agent = new Agent({
+  id: "assistant",
   name: "assistant",
   instructions: "Use memory_recall before answering anything that may depend on the past.",
   model,
@@ -56,7 +50,7 @@ await hooks.after(messages, { role: "assistant", content: res.text });
 
 ## Smartware level
 
-L3. Identity is the client's credentials. Mastra's `resourceId` and `runtimeContext` are never used as a principal:
+L3. Identity is the client's credentials. Mastra's `resourceId` and `requestContext` are never used as a principal:
 with `resourceScope: "users"`, resourceId `u_1` becomes the scope `users/u_1`, which narrows recall and labels
 writes but grants nothing. The tools are `@technodotventures/smartware-tools`, so the model cannot set identity, audience or provenance.
 

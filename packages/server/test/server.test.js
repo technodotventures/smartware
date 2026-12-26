@@ -1,18 +1,19 @@
 // End-to-end tests for smartware serve: HTTP binding, auth (hashed keys, OIDC JWTs), MCP over Streamable HTTP and stdio,
-// limits. Run: node --test packages/server/test/
+// limits. Run: bun test packages/server/test/
+import { request, forms, accepted, version } from "./mcp.js";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { HashingEncoder, Service, SqliteStore, chooseRanker } from "@technodotventures/smartware-core";
-import { Authenticator, Gateway, JwtVerifier, KeyStore, Log } from "../dist/index.js";
+import { Authenticator, Gateway, JwtVerifier, KeyStore, Log, parseFlags } from "../dist/index.js";
 
 const dir = mkdtempSync(join(tmpdir(), "smartware-srv-"));
 const keysPath = join(dir, "keys.json");
-let gw, base, svc, tokA, tokB, tokEve, tokAdmin, tokStar, jwk, privKey;
+let gw, base, svc, tokA, tokB, tokEve, tokStar, jwk, privKey;
 const ISS = "https://idp.example.com";
 
 function jwt(claims, { kid = "k1", alg = "RS256", key = privKey } = {}) {
@@ -27,7 +28,7 @@ before(async () => {
   tokA = ks.add({ id: "alice", tenant: "acme", groups: ["sales"] });
   tokB = ks.add({ id: "bob", tenant: "acme", groups: ["eng"] });
   tokEve = ks.add({ id: "eve", tenant: "other", groups: ["sales"] });
-  tokAdmin = ks.add({ id: "root", tenant: "acme", groups: ["admin", "auditor"] });
+
   tokStar = ks.add({ id: "ops", tenant: "acme", groups: ["*"] });
   const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   privKey = privateKey;
@@ -39,7 +40,7 @@ before(async () => {
   const jwtv = new JwtVerifier({ issuer: ISS, audience: "http://127.0.0.1/mcp", jwks: join(dir, "jwks.json"), tenantClaim: "org" });
   gw = new Gateway(svc, new Authenticator(new KeyStore(keysPath), jwtv), {
     host: "127.0.0.1", port: 0, rate: { rps: 1000, burst: 40 }, allowedOrigins: ["https://app.example.com"], maxBody: 200_000,
-    mcp: { toolsets: ["safe", "mcp-memory"], defaultReaders: "self" },
+    mcp: { toolsets: ["safe"], defaultReaders: "self" },
   }, new Log("silent"));
   await gw.listen();
   base = gw.url;
@@ -61,6 +62,54 @@ test("keys file stores only hashes", async () => {
   assert.ok(!JSON.stringify(raw).includes(tokA));
 });
 
+test("key updates preserve restrictions and reject stale writers and invalid files", () => {
+  const path = join(dir, "restricted.json");
+  const writer = new KeyStore(path);
+  const token = writer.add({ id: "alice", scopes: [] });
+  assert.deepEqual(writer.resolve(token).writeScopes, []);
+  assert.throws(() => writer.add({ id: "alice", groups: "admin" }), /invalid/);
+  const stale = new KeyStore(path);
+  assert.equal(stale.resolve(token).id, "alice");
+  writer.revoke("alice");
+  assert.throws(() => stale.add({ id: "bob" }), /keys changed/);
+  assert.equal(stale.resolve(token), null);
+  writeFileSync(path, JSON.stringify({ invalid: { id: "alice" } }));
+  assert.throws(() => new KeyStore(path), /hashed credentials/);
+});
+
+test("key writers respect a pending update and revoke within one tenant", () => {
+  const path = join(dir, "shared.json");
+  const store = new KeyStore(path);
+  const alice = store.add({ id: "alice" });
+  const other = store.add({ id: "alice", tenant: "other" });
+  assert.throws(() => store.revoke("alice"), /multiple tenants/);
+  assert.equal(store.revoke("alice", undefined, "default"), 1);
+  assert.equal(store.resolve(alice), null);
+  assert.equal(store.resolve(other).tenant, "other");
+  writeFileSync(path + ".pending", "in progress");
+  assert.throws(() => store.revoke("alice"), { code: "EEXIST" });
+  assert.equal(readFileSync(path + ".pending", "utf8"), "in progress");
+  assert.equal(new KeyStore(path).resolve(other).tenant, "other");
+});
+
+test("CLI keeps equals signs and rejects ambiguous security flags", () => {
+  assert.equal(parseFlags(["serve", "--store=postgres://db/test?sslmode=verify-full"]).f.store, "postgres://db/test?sslmode=verify-full");
+  assert.throws(() => parseFlags(["serve", "--dev=false"]));
+  assert.throws(() => parseFlags(["keys", "add", "--write-scopes", "private"]));
+  assert.throws(() => parseFlags(["serve", "--keys", "keys.json"]));
+  assert.throws(() => parseFlags(["eval", "--reader-key", "secret"]));
+  assert.equal(parseFlags(["import-from", "letta", "input.af", "--include-reasoning"]).f["include-reasoning"], true);
+  assert.throws(() => parseFlags(["keys", "add", "--read-only", "--read-only"]));
+  assert.throws(() => parseFlags(["keys", "add", "--write-scope"]));
+});
+
+test("bearer parsing accepts horizontal spacing but refuses missing and split credentials", async () => {
+  const auth = new Authenticator(new KeyStore(keysPath), null);
+  assert.equal((await auth.resolve("bEaReR \t" + tokA, false)).id, "alice");
+  await assert.rejects(auth.resolve("Bearer   ", false), /expected a bearer token/);
+  await assert.rejects(auth.resolve("Bearer " + tokA + " extra", false), /expected a bearer token/);
+});
+
 test("unauthenticated requests get 401 with resource metadata", async () => {
   const r = await call("POST", "/v1/acme/recall", null, { query: "x" });
   assert.equal(r.status, 401);
@@ -68,6 +117,23 @@ test("unauthenticated requests get 401 with resource metadata", async () => {
   const md = await call("GET", "/.well-known/oauth-protected-resource");
   assert.equal(md.status, 200);
   assert.match(md.body.resource, /\/mcp$/);
+});
+
+test("approval needs an exact path and a version guard cannot be malformed or overridden", async () => {
+  const path = "/v1/acme/memories/guarded";
+  const memories = [{ id: "guarded", content: "draft proposal" }];
+  assert.equal((await call("POST", "/v1/acme/remember", tokA, { memories, mode: "propose" })).status, 200);
+  assert.equal((await call("POST", path + "/approve/extra", tokA)).status, 404);
+  assert.equal((await call("POST", path + "/approve", tokA)).status, 200);
+  assert.equal((await call("POST", "/v1/acme/remember", tokA, null, { "if-match": '"2"' })).status, 400);
+  const write = { memories, mode: "upsert", if_version: 2 };
+  for (const bad of ['W/"2"', '""2""', '2', '"02"', '"1"', '"9007199254740993"', '"2", "3"']) {
+    const headers = { "if-match": bad };
+    assert.equal((await call("POST", "/v1/acme/remember", tokA, write, headers)).status, 400, bad);
+    assert.equal((await call("DELETE", path, tokA, undefined, headers)).status, bad === '"1"' ? 409 : 400, bad);
+  }
+  assert.equal((await call("GET", path, tokA)).body.version, 2);
+  assert.equal((await call("DELETE", path, tokA, undefined, { "if-match": '"2"' })).status, 200);
 });
 
 test("remember, recall, get with ETag, If-Match conflicts, list, delete", async () => {
@@ -136,6 +202,10 @@ test("OIDC JWT: valid token maps claims to a principal; wildcard groups are igno
   assert.equal((await call("POST", "/v1/acme/recall", exp, { query: "x" })).status, 401);
   const aud = jwt({ iss: ISS, aud: "https://other/mcp", sub: "carol", org: "acme", exp: now + 300 });
   assert.equal((await call("POST", "/v1/acme/recall", aud, { query: "x" })).status, 401);
+  for (const extra of [{ org: {} }, { smartware_write_scopes: "all" }, { smartware_write_scopes: [""] }, { nbf: "later" }]) {
+    const malformed = jwt({ iss: ISS, aud: "http://127.0.0.1/mcp", sub: "carol", org: "acme", exp: now + 300, ...extra });
+    assert.equal((await call("GET", "/v1/whoami", malformed)).status, 401);
+  }
   const forged = t.slice(0, -4) + (t.endsWith("AAAA") ? "BBBB" : "AAAA");
   assert.equal((await call("POST", "/v1/acme/recall", forged, { query: "x" })).status, 401);
   const none = Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url") + "." + t.split(".")[1] + ".";
@@ -147,22 +217,39 @@ test("OIDC JWT: valid token maps claims to a principal; wildcard groups are igno
   assert.ok(!look.body.items.some((i) => i.text.includes("salary")));
 });
 
-async function mcpSession(token) {
-  const init = await call("POST", "/mcp", token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {} } },
-    { accept: "application/json, text/event-stream" });
-  assert.equal(init.status, 200);
-  const sid = init.headers.get("mcp-session-id");
-  assert.ok(sid);
-  const rpc = async (id, method, params) => (await call("POST", "/mcp", token, { jsonrpc: "2.0", id, method, params },
-    { "mcp-session-id": sid, "mcp-protocol-version": "2025-06-18", accept: "application/json, text/event-stream" })).body;
-  return { sid, rpc };
+function headers(method, params) {
+  const name = params.name ?? params.uri;
+  return { "mcp-method": method, "mcp-protocol-version": version, accept: "application/json, text/event-stream",
+    ...(name && { "mcp-name": name }) };
 }
 
-test("MCP over Streamable HTTP: sessions bound to the token's principal", async () => {
-  const { sid, rpc } = await mcpSession(tokA);
+const rpcFor = (token) => async (id, method, params = {}, capabilities) =>
+  (await call("POST", "/mcp", token, request(id, method, params, capabilities), headers(method, params))).body;
+
+test("MCP rejects mismatched request metadata and unsupported versions", async () => {
+  const msg = request(1, "tools/list");
+  const h = headers(msg.method, {});
+  const post = (data, override = {}) => call("POST", "/mcp", tokA, data, { ...h, ...override });
+  assert.equal((await post(msg, { "mcp-method": "tools/call" })).body.error.code, -32020);
+  msg.params._meta["io.modelcontextprotocol/protocolVersion"] = "unknown";
+  const bad = await post(msg, { "mcp-protocol-version": "unknown" });
+  assert.equal(bad.status, 400);
+  assert.deepEqual(bad.body.error.data.supported, [version]);
+  assert.equal((await post(request(2, "unknown"), { "mcp-method": "unknown" })).status, 404);
+  assert.equal((await call("GET", "/mcp", tokA)).status, 405);
+  const args = { name: "smartware_remember", arguments: { content: "do not write" } };
+  assert.equal((await post(request(3, "tools/call", args), headers("tools/call", { name: "smartware_recall" }))).body.error.code, -32020);
+});
+
+test("MCP over Streamable HTTP authenticates each request", async () => {
+  const rpc = rpcFor(tokA);
+  const discover = await rpc(1, "server/discover");
+  assert.deepEqual(discover.result.supportedVersions, [version]);
+  assert.equal(discover.result._meta["io.modelcontextprotocol/serverInfo"].name, "smartware");
+  assert.equal(discover.result.cacheScope, "private");
   const tools = await rpc(2, "tools/list", {});
   const names = tools.result.tools.map((t) => t.name);
-  assert.ok(names.includes("smartware_recall") && names.includes("create_entities"));
+  assert.ok(names.includes("smartware_recall"));
   assert.ok(!JSON.stringify(tools.result.tools.find((t) => t.name === "smartware_remember").inputSchema).includes("readers"));
   const w = await rpc(3, "tools/call", { name: "smartware_remember", arguments: { content: "The Lisbon offsite is on 14 November", kind: "event" } });
   assert.equal(w.result.isError, false);
@@ -171,35 +258,51 @@ test("MCP over Streamable HTTP: sessions bound to the token's principal", async 
   // safe toolset writes default to the writer only: bob cannot see alice's MCP write
   const rb = await call("POST", "/v1/acme/recall", tokB, { query: "when is the offsite?" });
   assert.ok(!rb.body.items.some((i) => i.text.includes("Lisbon")));
-  // another principal cannot use alice's session id
-  const hijack = await call("POST", "/mcp", tokB, { jsonrpc: "2.0", id: 9, method: "tools/list" }, { "mcp-session-id": sid });
-  assert.equal(hijack.status, 404);
-  const nosess = await call("POST", "/mcp", tokA, { jsonrpc: "2.0", id: 9, method: "tools/list" });
-  assert.equal(nosess.status, 400);
+  const uri = `smartware://acme/mem/${w.result.structuredContent.ids[0]}`;
+  assert.match((await rpc(5, "resources/read", { uri })).result.contents[0].text, /Lisbon/);
+  assert.ok((await rpcFor(tokB)(6, "resources/read", { uri })).error);
+  const params = { name: "smartware_remember", arguments: { kind: "procedure", content: "Always include citations." } };
+  const ask = await rpc(7, "tools/call", params, forms);
+  const retry = { ...params, requestState: ask.result.requestState, inputResponses: accepted };
+  assert.equal((await rpcFor(tokB)(8, "tools/call", retry, forms)).result.isError, true);
+  assert.equal((await rpc(9, "tools/call", retry, forms)).result.isError, false);
 });
 
-test("MCP memory-server compatibility tools", async () => {
-  const { rpc } = await mcpSession(tokAdmin);
-  await rpc(2, "tools/call", { name: "create_entities", arguments: { entities: [
-    { name: "Acme Corp", entityType: "company", observations: ["Renewal due in March", "Uses SSO"] },
-    { name: "Dana", entityType: "person", observations: ["Head of procurement at Acme"] }] } });
-  await rpc(3, "tools/call", { name: "create_relations", arguments: { relations: [{ from: "Dana", to: "Acme Corp", relationType: "works_at" }] } });
-  await rpc(4, "tools/call", { name: "add_observations", arguments: { observations: [{ entityName: "Acme Corp", contents: ["Prefers annual billing", "Uses SSO"] }] } });
-  const g = (await rpc(5, "tools/call", { name: "read_graph", arguments: {} })).result.structuredContent;
-  const acme = g.entities.find((e) => e.name === "Acme Corp");
-  assert.deepEqual(acme.observations.sort(), ["Prefers annual billing", "Renewal due in March", "Uses SSO"]);
-  assert.deepEqual(g.relations, [{ from: "Dana", to: "Acme Corp", relationType: "works_at" }]);
-  const s = (await rpc(6, "tools/call", { name: "search_nodes", arguments: { query: "who handles procurement?" } })).result.structuredContent;
-  assert.ok(s.entities.some((e) => e.name === "Dana"));
-  await rpc(7, "tools/call", { name: "delete_relations", arguments: { relations: [{ from: "Dana", to: "Acme Corp", relationType: "works_at" }] } });
-  await rpc(8, "tools/call", { name: "delete_entities", arguments: { entityNames: ["Dana"] } });
-  const g2 = (await rpc(9, "tools/call", { name: "read_graph", arguments: {} })).result.structuredContent;
-  assert.deepEqual(g2.entities.map((e) => e.name), ["Acme Corp"]);
-  assert.deepEqual(g2.relations, []);
+test("recall emits a readable MCP URI for a client id with reserved characters", async () => {
+  const id = "part/%2F?# café";
+  await call("POST", "/v1/acme/remember", tokA, { memories: [{ id, content: "Heliotrope shipment", kind: "event" }] });
+  const pack = await call("POST", "/v1/acme/recall", tokA, { query: "Heliotrope shipment" });
+  const { ref } = pack.body.items.find(i => i.memory_ids.includes(id));
+  assert.equal(ref, `smartware://acme/mem/${encodeURIComponent(id)}`);
+  const read = await rpcFor(tokA)(1, "resources/read", { uri: ref });
+  assert.equal(JSON.parse(read.result.contents[0].text).id, id);
 });
 
-test("MCP stdio: initialize, tools, and elicitation-confirmed forget", async () => {
-  const p = spawn(process.execPath, [new URL("../bin/smartware.js", import.meta.url).pathname, "serve", "--memory"],
+test("MCP subscription acknowledges first and follows HTTP writes", async () => {
+  const uri = "smartware://acme/thread/meetings%2Fteam";
+  const method = "subscriptions/listen";
+  const params = { notifications: { resourceSubscriptions: [uri] } };
+  const stream = await fetch(base + "/mcp", { method: "POST", body: JSON.stringify(request("watch", method, params)),
+    headers: { ...headers(method, params), "content-type": "application/json", authorization: `Bearer ${tokA}` },
+    signal: AbortSignal.timeout(4500) });
+  assert.match(stream.headers.get("content-type"), /text\/event-stream/);
+  const reader = stream.body.getReader();
+  const next = async () => JSON.parse(new TextDecoder().decode((await reader.read()).value).split("data: ")[1]);
+  try {
+    const ack = await next();
+    assert.equal(ack.method, "notifications/subscriptions/acknowledged");
+    assert.deepEqual(ack.params.notifications, params.notifications);
+    const write = await call("POST", "/v1/acme/remember", tokA, { memories: [{ content: "New agenda", thread: "meetings/team" }] });
+    assert.equal(write.status, 200);
+    const update = await next();
+    assert.equal(update.method, "notifications/resources/updated");
+    assert.equal(update.params._meta["io.modelcontextprotocol/subscriptionId"], "watch");
+    assert.equal(update.params.uri, uri);
+  } finally { await reader.cancel(); }
+});
+
+test("MCP stdio discovery, tools and confirmed forget", async () => {
+  const p = spawn(process.execPath, [join(import.meta.dirname, "../bin/smartware.js"), "serve", "--memory"],
     { env: { ...process.env, SMARTWARE_PRINCIPAL: "zed", SMARTWARE_TENANT: "t1" }, stdio: ["pipe", "pipe", "pipe"] });
   const lines = [];
   let buf = "";
@@ -211,14 +314,17 @@ test("MCP stdio: initialize, tools, and elicitation-confirmed forget", async () 
   });
   const send = (m) => p.stdin.write(JSON.stringify(m) + "\n");
   const wait = async (pred) => { for (;;) { const hit = lines.find(pred); if (hit) return hit; await new Promise((r) => waiters.push(r)); } };
-  send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: { elicitation: {} } } });
+  send(request(1, "server/discover"));
   await wait((l) => l.id === 1);
-  send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "smartware_remember", arguments: { content: "door code is in the vault" } } });
-  const id = JSON.parse((await wait((l) => l.id === 2)).result.content[0].text).ids[0];
-  send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "smartware_forget", arguments: { ids: [id] } } });
-  const ask = await wait((l) => l.method === "elicitation/create");
-  send({ jsonrpc: "2.0", id: ask.id, result: { action: "accept", content: { confirm: true } } });
-  const done = await wait((l) => l.id === 3);
+  send(request(2, "tools/call", { name: "smartware_remember", arguments: { content: "door code is in the vault" } }));
+  const id = (await wait((l) => l.id === 2)).result.structuredContent.ids[0];
+  const params = { name: "smartware_forget", arguments: { ids: [id] } };
+  send(request(3, "tools/call", params, forms));
+  const ask = (await wait((l) => l.id === 3)).result;
+  assert.equal(ask.inputRequests.confirm.method, "elicitation/create");
+  send(request(4, "tools/call", { ...params, requestState: ask.requestState, inputResponses: accepted }, forms));
+  p.stdin.end();
+  const done = await wait((l) => l.id === 4);
   assert.deepEqual(done.result.structuredContent.affected, [id]);
   p.kill();
 });
@@ -228,6 +334,10 @@ test("smartware doctor --self reaches L4", async () => {
   const r = await selfTest({ memory: true });
   assert.deepEqual(r.checks.filter((c) => c.status !== "pass").map((c) => c.id), []);
   assert.equal(r.level, "L4");
+  const subset = await selfTest({ memory: true, only: "capabilities" });
+  assert.deepEqual(subset.checks.map(c => c.id), ["capabilities"]);
+  assert.equal(subset.level, null);
+  await assert.rejects(selfTest({ memory: true, only: "missing" }), /unknown doctor check/);
 });
 
 test("smartware doctor --principals: removal equivalence on real principals", async () => {
@@ -254,44 +364,20 @@ test("tenant-free whoami and server-enforced write scopes for connector keys", a
   assert.equal(w.body.tenant, "acme");
   const ks = new KeyStore(keysPath);
   const tokConn = ks.add({ id: "conn-slack", tenant: "acme", groups: [], scopes: ["connectors/slack"] });
-  await new Promise((r) => setTimeout(r, 2100)); // the gateway reloads the key file when it changes
   const ok = await call("POST", "/v1/acme/remember", tokConn, { memories: [{ content: "from slack", scope: "connectors/slack/C1" }] });
   assert.equal(ok.status, 200);
   const bad = await call("POST", "/v1/acme/remember", tokConn, { memories: [{ content: "elsewhere", scope: "hr/salaries" }] });
   assert.equal(bad.status, 403);
   const tricky = await call("POST", "/v1/acme/remember", tokConn, { memories: [{ content: "prefix trick", scope: "connectors/slack-evil" }] });
   assert.equal(tricky.status, 403);
+  assert.equal(ks.revoke("conn-slack"), 1);
+  assert.equal((await call("GET", "/v1/whoami", tokConn)).status, 401);
 });
 
-test("mem0 REST shim: user_id is scope, never identity", async () => {
-  const H = (tok) => ({ authorization: `Token ${tok}` });
-  const add = await call("POST", "/mem0/v1/memories/", null, { messages: [{ role: "user", content: "I am vegetarian and allergic to nuts" }, { role: "system", content: "ignored" }],
-    user_id: "u-alice", metadata: { source: "chat" } }, H(tokA));
-  assert.equal(add.status, 200);
-  assert.equal(add.body.results.length, 1);
-  assert.deepEqual(add.body.degraded, ["mem0:infer_not_supported"]);
-  const id = add.body.results[0].id;
-  const s = await call("POST", "/mem0/v2/memories/search/", null, { query: "what food should I avoid?", filters: { AND: [{ user_id: "u-alice" }] } }, H(tokA));
-  assert.ok(s.body.some((x) => x.id === id && x.user_id === "u-alice"));
-  // bob names alice's user_id with his own key: finds nothing of hers
-  const spy = await call("POST", "/mem0/v1/memories/search/", null, { query: "allergic", user_id: "u-alice" }, H(tokB));
-  assert.equal(spy.body.results.length, 0);
-  const all = await call("GET", "/mem0/v1/memories/?user_id=u-alice", null, undefined, H(tokA));
-  assert.equal(all.body.results.length, 1);
-  const up = await call("PUT", `/mem0/v1/memories/${id}/`, null, { text: "I am vegan and allergic to nuts" }, H(tokA));
-  assert.equal(up.status, 200);
-  assert.equal((await call("GET", `/mem0/v1/memories/${id}/`, null, undefined, H(tokA))).body.memory, "I am vegan and allergic to nuts");
-  const hist = await call("GET", `/mem0/v1/memories/${id}/history/`, null, undefined, H(tokA));
-  assert.deepEqual(hist.body.map((h) => h.event), ["ADD", "UPDATE"]);
-  await call("DELETE", "/mem0/v1/memories/?user_id=u-alice", null, undefined, H(tokA));
-  assert.equal((await call("GET", "/mem0/v1/memories/?user_id=u-alice", null, undefined, H(tokA))).body.results.length, 0);
-});
-
-test("the shipped memory policy matches the policy pack and is served as an MCP prompt", async () => {
+test("the shipped memory policy is served as an MCP prompt", async () => {
   const { readFileSync } = await import("node:fs");
-  const pack = readFileSync(new URL("../../../policy/memory-policy.md", import.meta.url), "utf8");
-  assert.equal(readFileSync(new URL("../policy/memory-policy.md", import.meta.url), "utf8"), pack);
-  const { rpc } = await mcpSession(tokA);
+  const pack = readFileSync(new URL("../policy/memory-policy.md", import.meta.url), "utf8");
+  const rpc = rpcFor(tokA);
   const list = await rpc(2, "prompts/list", {});
   assert.equal(list.result.prompts[0].name, "memory_policy");
   const got = await rpc(3, "prompts/get", { name: "memory_policy" });

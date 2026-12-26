@@ -5,8 +5,7 @@ request ids, wall-clock timestamps and snapshot tokens.
 
     python3 diff_fuzz.py [seeds=20] [steps=120] [seed0=1] [--reopen]
 
---reopen: every 25 steps the TS service is saved to a SQLite file and reopened from it (tests saveTo + lazy load);
-note the reopened service is store-backed, whose failed batches roll back (a known divergence), so expect that.
+--reopen: every 25 steps, reopen a new SQLite snapshot or reconnect to the same Postgres schema.
 """
 import json
 import os
@@ -42,8 +41,11 @@ VERBOSE = "--verbose" in sys.argv
 ATOMIC = "--atomic-oracle" in sys.argv
 DUMP = next((int(a.split("=")[1]) for a in sys.argv if a.startswith("--dump=")), None)
 
-proc = subprocess.Popen(["node", os.path.join(HERE, "diff_server.mjs")], stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+env = os.environ.copy()
+env["SMARTWARE_BRIDGE_PG"] = env.get("SMARTWARE_FUZZ_PG", "")
+scratch = tempfile.TemporaryDirectory(prefix="smartware-fuzz-")
+proc = subprocess.Popen(["bun", os.path.join(ROOT, "tools", "bridge", "server.mjs")], stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE, text=True, bufsize=1, env=env)
 _n = [0]
 
 
@@ -52,7 +54,10 @@ def rpc(**msg):
     msg["id"] = _n[0]
     proc.stdin.write(json.dumps(msg) + "\n")
     proc.stdin.flush()
-    return json.loads(proc.stdout.readline())
+    result = json.loads(proc.stdout.readline())
+    if result["id"] != msg["id"] or "crash" in result or (msg["op"] != "call" and "ok" not in result):
+        raise RuntimeError(f"bridge {msg['op']} failed: {result!r}")
+    return result
 
 
 PARAMS = rankers.params("smartware-rrf-1")
@@ -140,8 +145,6 @@ def ts_call(h, verb, p, a):
     out = rpc(op="call", h=h, verb=TS_VERB.get(verb, verb), args=a, principal={"id": p["id"], "groups": sorted(p["groups"]), "tenant": p["tenant"]})
     if "err" in out:
         return {"err": out["err"]["code"]}
-    if "crash" in out:
-        return {"crash": out["crash"].split("\n")[0][:200]}
     return {"ok": out["ok"]}
 
 
@@ -163,7 +166,8 @@ def canon_lists(verb, v):
     if verb == "forget" and isinstance(v.get("affected"), list):
         v["affected"] = sorted(v["affected"])
     if verb == "export":
-        v["memories.jsonl"] = sorted(json.dumps(json.loads(l), sort_keys=True) for l in v["memories.jsonl"].split("\n") if l.strip()) if isinstance(v["memories.jsonl"], str) else v["memories.jsonl"]
+        v["manifest"]["tombstones"].sort(key=lambda row: row["id"])
+        v["memories.jsonl"] = [json.loads(line) for line in v["memories.jsonl"].splitlines() if line.strip()]
         v["edges.jsonl"] = sorted(json.dumps(json.loads(l), sort_keys=True) for l in v["edges.jsonl"].split("\n") if l.strip()) if isinstance(v["edges.jsonl"], str) else v["edges.jsonl"]
     return v
 
@@ -192,12 +196,11 @@ def first_diff(a, b, path=""):
 seen = {}
 total = 0
 for seed in range(SEED0, SEED0 + N_SEEDS):
-    ops = json.loads(subprocess.run(["node", os.path.join(HERE, "dump_ops.mjs"), str(seed), str(N_STEPS), ID_PROB], capture_output=True, text=True).stdout)
+    ops = json.loads(subprocess.run(["bun", os.path.join(HERE, "dump_ops.mjs"), str(seed), str(N_STEPS), ID_PROB], capture_output=True, text=True).stdout)
     py = Service(HashingEmbedder(), replace(PARAMS, exact_dot=True))
-    h = rpc(op="new", params=PD)["ok"]["handle"]
+    h = rpc(op="new", encoder="hashing", params=PD)["ok"]["handle"]
     PY, TS = Side(), Side()
     hist = []
-    py_edges, ts_edges = [], []
     for step, op in enumerate(ops):
         verb, p, a = op["verb"], op["pr"], json.loads(json.dumps(op["args"]))
         if verb in ("list", "unlink"):
@@ -231,6 +234,14 @@ for seed in range(SEED0, SEED0 + N_SEEDS):
         register(TS, verb, r_ts.get("ok"))
         total += 1
         hist.append((step, verb, json.dumps(a)[:300], list(r_py)[0], list(r_ts)[0]))
+        # Each engine orders tombstones by its own random IDs. Check that order before mapping
+        # IDs to shared labels, then compare every field in the shared order.
+        if verb == "export":
+            for result in (r_py, r_ts):
+                if "ok" in result:
+                    ids = [row["id"] for row in result["ok"]["manifest"]["tombstones"]]
+                    if ids != sorted(ids):
+                        raise AssertionError(f"unordered tombstones at seed={seed} step={step}")
         A = canon_lists(verb, PY.norm(r_py.get("ok"))) if "ok" in r_py else r_py
         B = canon_lists(verb, TS.norm(r_ts.get("ok"))) if "ok" in r_ts else r_ts
         d = first_diff(A, B)
@@ -251,9 +262,11 @@ for seed in range(SEED0, SEED0 + N_SEEDS):
             if verb in ("remember", "forget", "feedback", "approve", "reflect", "link", "import"):
                 break
         if REOPEN and step % 25 == 24:
-            path = os.path.join(tempfile.mkdtemp(prefix="smartware-fuzz-"), "reopen.sqlite")
-            rpc(op="save", h=h, path=path)
-            rpc(op="reopen", h=h, store=path)
+            path = os.path.join(scratch.name, f"{seed}-{step}.sqlite")
+            rpc(op="reopen", h=h, path=path)
+    rpc(op="close", h=h)
 print(f"\ndone: seeds={N_SEEDS} steps={N_STEPS} calls={total} distinct divergences={len(seen)}")
 proc.stdin.close()
-sys.exit(1 if seen else 0)
+status = proc.wait()
+scratch.cleanup()
+sys.exit(1 if seen or status else 0)

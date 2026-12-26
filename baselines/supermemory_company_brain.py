@@ -103,7 +103,7 @@ import re
 import numpy as np
 
 from bench.system import Item, System
-from bench.text import sentences
+from smartware.text import sentences
 
 _B62 = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 

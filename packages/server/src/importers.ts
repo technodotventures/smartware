@@ -1,25 +1,11 @@
-// Importers from other memory projects' formats (the "migration in" half of bundles). Each reads a file as data,
-// maps it onto Smartware records exactly as the matching compatibility adapter would have written them, and writes through
-// the ordinary verbs (validation, secret scan, de-duplication, closure). Writes carry idempotency keys derived from
-// their content, so importing the same file twice writes nothing new.
-//
-//   mcp-memory  the reference MCP memory server's memory.json (JSON lines of entities and relations, or the older
-//               single object with entities[] and relations[]); entities, observations and relations land exactly
-//               as the mcp-memory toolset writes them
-//   mem0        a mem0 export: a list of memories, or {results: [...]} / {memories: [...]}, as returned by get_all;
-//               user_id / agent_id / run_id become the same scopes the mem0 shim uses
-//   letta       a Letta agent file (.af): core memory blocks become always-loaded profile records, messages become
-//               events in order, archival passages become documents (same mapping as the Python client's importer)
+// Offline imports use the same validation, secret scanning and access controls as ordinary writes.
+// Content-based idempotency keys make repeating an import safe.
 import { createHash } from "node:crypto";
 import { SmartwareError, type Principal, type Service } from "@technodotventures/smartware-core";
-import { McpSession } from "./mcp.js";
-import { scopeOf } from "./mem0.js";
-
 type Json = Record<string, any>;
-export const IMPORT_FORMATS = ["mcp-memory", "mem0", "letta"] as const;
-export type ImportFormat = (typeof IMPORT_FORMATS)[number];
+const IMPORT_FORMATS = ["mcp-memory", "mem0", "letta"] as const;
 
-export interface ImportOptions {
+interface ImportOptions {
   /** Readers for every record: a token list, or null for everyone in the tenant. Default: the importing principal. */
   readers?: string[] | null;
   batchSize?: number;
@@ -31,6 +17,7 @@ const digest = (x: unknown) => createHash("sha256").update(JSON.stringify(x)).di
 const enc = (s: unknown) => encodeURIComponent(String(s)).replace(/~/g, "%7E");
 
 async function writeBatches(svc: Service, pr: Principal, mems: Json[], keyPrefix: string, batch: number): Promise<{ ids: string[]; deduplicated: number }> {
+  if (!Number.isSafeInteger(batch) || batch <= 0) throw new SmartwareError("invalid_parameter", "batchSize must be positive");
   const ids: string[] = [];
   let deduplicated = 0;
   for (let i = 0; i < mems.length; i += batch) {
@@ -73,22 +60,22 @@ export async function importMcpMemory(svc: Service, pr: Principal, text: string,
   } else {
     trimmed.split("\n").forEach((l, i) => { if (l.trim()) add(parseJson(l, `memory.json line ${i + 1}`), i + 1); });
   }
-  const readers = opts.readers === undefined ? "self" : opts.readers === null ? "tenant" : opts.readers;
-  const session = new McpSession(svc, pr, { toolsets: ["mcp-memory"], defaultReaders: readers });
+  const readers = opts.readers === undefined ? [`principal:${pr.id}`] : opts.readers;
+  const entityId = (name: string) => `entity:${enc(name)}`;
   let createdEntities = 0, createdRelations = 0, addedObservations = 0;
   const skipped: Json[] = [];
-  const batch = opts.batchSize ?? 100;
-  const created = new Set<string>();
-  for (let i = 0; i < entities.length; i += batch) {
-    const r = await session.call("create_entities", { entities: entities.slice(i, i + batch) });
-    for (const e of r.structuredContent.entities as Json[]) created.add(e.name);
-    createdEntities += r.structuredContent.entities.length;
-  }
-  // an entity that already existed (a re-import of a grown file) gets the observations it lacks; one that was
-  // forgotten on purpose stays forgotten (the re-ingest block applies, unlike the add_observations tool)
-  const obsReaders = readers === "self" ? [`principal:${pr.id}`] : readers === "tenant" ? null : readers;
   for (const e of entities) {
-    if (created.has(e.name) || !e.observations.length) continue;
+    const id = entityId(e.name), thread = `entity:${e.name}`;
+    if (!(await svc.get([id], pr)).memories.length) {
+      await svc.remember({ memories: [
+        { id, kind: "entity", content: `${e.name} (${e.entityType})`, readers, thread,
+          meta: { name: e.name, entityType: e.entityType, via: "mcp-memory" } },
+        ...[...new Set<string>(e.observations)].map((content) => ({ kind: "observation", content, readers, thread, meta: { entity: e.name } })),
+      ] }, pr);
+      createdEntities++;
+      continue;
+    }
+    if (!e.observations.length) continue;
     const have = new Set<string>();
     let cursor: number | null = 0;
     while (cursor !== null) {
@@ -99,7 +86,7 @@ export async function importMcpMemory(svc: Service, pr: Principal, text: string,
     for (const o of new Set<string>(e.observations)) {
       if (have.has(o)) continue;
       try {
-        await svc.remember({ memories: [{ kind: "observation", content: o, readers: obsReaders, thread: `entity:${e.name}`, meta: { entity: e.name } }] }, pr);
+        await svc.remember({ memories: [{ kind: "observation", content: o, readers, thread, meta: { entity: e.name } }] }, pr);
         addedObservations++;
       } catch (err) {
         if (err instanceof SmartwareError && err.code === "forbidden") skipped.push({ entity: e.name, observation: o, reason: "previously forgotten" });
@@ -109,8 +96,10 @@ export async function importMcpMemory(svc: Service, pr: Principal, text: string,
   }
   for (const rel of relations) {
     try {
-      const r = await session.call("create_relations", { relations: [rel] });
-      createdRelations += r.structuredContent.relations.length;
+      const from = entityId(rel.from), to = entityId(rel.to), type = "x-" + rel.relationType;
+      if ((await svc.edges(from, pr)).some((edge) => edge.type === type && edge.from === from && edge.to === to)) continue;
+      await svc.link({ from, to, type }, pr);
+      createdRelations++;
     } catch (e) {
       if (e instanceof SmartwareError && e.code === "not_found") skipped.push({ relation: rel, reason: "endpoint entity not found" });
       else throw e;
@@ -133,7 +122,8 @@ export async function importMem0(svc: Service, pr: Principal, text: string, opts
     if (typeof content !== "string" || !content.trim()) { skipped.push({ index: n, reason: "no memory text" }); continue; }
     const ids = { user: r.user_id ?? undefined, agent: r.agent_id ?? undefined, run: r.run_id ?? undefined };
     if (ids.user === undefined && ids.agent === undefined && ids.run === undefined) { skipped.push({ index: n, reason: "no user_id, agent_id or run_id" }); continue; }
-    const m: Json = { kind: "fact", origin: "imported", content, scope: scopeOf(ids).full, readers, actor: String(ids.user ?? ids.agent ?? "mem0"),
+    const scope = ["mem0", ...Object.entries(ids).flatMap(([k, v]) => v === undefined ? [] : [k, enc(v)])].join("/");
+    const m: Json = { kind: "fact", origin: "imported", content, scope, readers, actor: String(ids.user ?? ids.agent ?? "mem0"),
       sources: [{ uri: `mem0://memories/${enc(r.id ?? n)}` }],
       meta: { via: "mem0", ...(r.metadata && typeof r.metadata === "object" ? { mem0: r.metadata } : {}), ...(r.hash ? { mem0_hash: String(r.hash) } : {}),
         ...(r.id ? { mem0_id: String(r.id) } : {}) } };

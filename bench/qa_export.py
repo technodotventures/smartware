@@ -14,7 +14,7 @@ import random
 from collections import defaultdict
 
 from .data import load_lme, load_locomo
-from .encoders import DenseEncoder, Encoders
+from .encoders import Encoders
 from .metrics import chars4, pack
 from .run import make
 
@@ -46,7 +46,7 @@ def main():
     ap.add_argument("--batch", type=int, default=60)
     a = ap.parse_args()
     os.makedirs(OUT, exist_ok=True)
-    enc = Encoders(DenseEncoder.load())
+    enc = Encoders.load()
     pairs = [("locomo", t, q) for t, q in sample(load_locomo(), a.locomo, 1)] + \
             [("lme", t, q) for t, q in sample(load_lme(), a.lme, 2)]
     items, key = [], {}

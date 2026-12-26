@@ -9,14 +9,14 @@ import { aliasesOf, Engine, newJournal } from "./engine.js";
 import type { Encoder } from "./encoders.js";
 import { EXTRACTION_KINDS, extractFrom, type ExtractionKind } from "./extract.js";
 import type { ChatModel } from "./llm.js";
-import { claimKey, contentHash, type ContextPack, KINDS, makeMemory, memoryFromJson, memoryToJson, newId, ORIGINS, Principal,
+import { claimKey, contentHash, dedupKey, type ContextPack, KINDS, makeMemory, memoryFromJson, memoryToJson, ORIGINS, Principal,
   pyCmp, recallRequest, type Claim, type Memory, type RecallRequest, type Source } from "./model.js";
 import type { Params } from "./params.js";
 import { FEATURES } from "./params.js";
 import { pyDumps } from "./pyjson.js";
 import { scanSecrets } from "./secrets.js";
 import { emptyDelta, SqliteStore, type Store, type StoreDelta } from "./store.js";
-import { countTokens, sentences, stem, STOPWORDS, terms, words } from "./text.js";
+import { countTokens, sentences, stem, STOPWORDS, stripTrailingSlashes, terms, words } from "./text.js";
 import { epochSeconds, isoformat, MIN_TIME, nowMicros, parseTime, type Micros } from "./time.js";
 
 export const SPEC_VERSION = "0.1";
@@ -60,6 +60,15 @@ function remapId(tenant: string, old: string): string {
   return "mem_" + createHash("sha256").update(`${tenant}\0${old}`).digest("hex").slice(0, 24);
 }
 
+// Match the index's stable thread order. Equal keys retain insertion order across stores.
+function compareThread(a: Memory, b: Memory): number {
+  return a.seq - b.seq || (a.observed_at ?? MIN_TIME) - (b.observed_at ?? MIN_TIME);
+}
+
+function resourceUri(tenant: string, kind: string, id: string): string {
+  return `smartware://${encodeURIComponent(tenant)}/${kind}/${encodeURIComponent(id)}`;
+}
+
 function hasNul(v: unknown, depth = 0): boolean {
   if (typeof v === "string") return v.includes("\0");
   if (depth > 64 || v === null || typeof v !== "object") return false;
@@ -100,16 +109,14 @@ function enumv<T extends string>(v: unknown, allowed: readonly T[], name: string
 
 const pyRepr = (v: unknown) => (typeof v === "string" ? `'${v}'` : v === undefined || v === null ? "None" : String(v));
 
-const TS_RX = /^\d{4}-\d{2}-\d{2}([T ]\d{2}(:\d{2}(:\d{2}([.,]\d{1,9})?)?)?)?\s*(Z|[+-]\d{2}(:?\d{2})?)?$/;
-
 /** ISO 8601 / RFC 3339 timestamps only; numbers are rejected rather than guessed at (M18). */
 function ts(v: unknown): Micros | null {
   if (v === undefined || v === null) return null;
-  if (typeof v !== "string" || !TS_RX.test(v.trim())) {
+  if (typeof v !== "string") {
     throw new SmartwareError("invalid_parameter", `bad timestamp ${pyRepr(v)}: use ISO 8601, e.g. 2026-05-12T09:30:00Z`);
   }
   try {
-    return parseTime(String(v));
+    return parseTime(v);
   } catch {
     throw new SmartwareError("invalid_parameter", `bad timestamp ${pyRepr(v)}`);
   }
@@ -123,8 +130,15 @@ function strs(v: unknown, name: string, nullable = false): string[] | null {
   return [...v];
 }
 
+function checkWriteOptions(body: Json, flags: string[], text: string) {
+  for (const name of flags) {
+    if (body[name] !== undefined && typeof body[name] !== "boolean") throw new SmartwareError("invalid_parameter", `${name} must be a boolean`);
+  }
+  if (body[text] !== undefined && typeof body[text] !== "string") throw new SmartwareError("invalid_parameter", `${text} must be a string`);
+}
+
 function int(v: unknown, name: string, lo?: number, hi?: number): number {
-  if (typeof v !== "number" || !Number.isFinite(v) || !Number.isInteger(v)) {
+  if (typeof v !== "number" || !Number.isSafeInteger(v)) {
     throw new SmartwareError("invalid_parameter", `${name} must be an integer`);
   }
   if ((lo !== undefined && v < lo) || (hi !== undefined && v > hi)) {
@@ -203,6 +217,7 @@ export class Service {
   notes: string[];
   keys = new Map<string, string[]>();
   jobs = new Map<string, Json>();
+  private extractions = new Map<string, Promise<void>>();
   /** Per tenant: whether any entity record has aliases, as of a mutation count (recall skips alias lookup if not). */
   private aliasGate = new Map<string, [string, boolean]>();
   feedbackLog: Json[] = [];
@@ -212,6 +227,7 @@ export class Service {
   changeFeed = new Map<string, ChangeEntry[]>();
   changeCount = new Map<string, number>();
   private loaded = new Set<string>();
+  private indexRepairs = new Map<string, { claims: Set<string>; hashes: Set<string> }>();
   private lock = new Mutex();
   // per-verb persistence journal (service side; the engine keeps its own)
   private jIdem = new Set<string>();
@@ -222,7 +238,6 @@ export class Service {
   private jChanges: ChangeEntry[] = [];
   private jFeedback: Json[] = [];
   private jEdgeDel = new Set<string>();
-  private jVecDel: Array<{ encoder: string; sha: string }> = [];
   private initP: Promise<void> | null = null;
   /** Lease epochs of the tenants this process holds (shared stores only). */
   private held = new Map<string, { epoch: number; until: number }>();
@@ -249,10 +264,7 @@ export class Service {
     this.model = opts.model ?? null;
     if (this.store && opts.cacheVectors !== false && "persist" in enc) {
       const st = this.store;
-      // reads and writes of cached vectors go straight to the store; deletions (purge, redact) join the verb's
-      // transaction, so an erased text's vector is gone exactly when the record is
-      (enc as any).persist = { get: (e: string, h: string) => st.getVector(e, h), put: (e: string, h: string, v: Float32Array) => st.putVector(e, h, v),
-        delete: (e: string, h: string) => { this.jVecDel.push({ encoder: e, sha: h }); } };
+      enc.persist = { get: (e, h) => st.getVector(e, h), put: (e, h, v) => st.putVector(e, h, v) };
     }
     if (this.store instanceof SqliteStore) this.applyMeta(this.store.metaSync(), (d) => (this.store as SqliteStore).flushSync(d));
   }
@@ -399,13 +411,27 @@ export class Service {
       E.ord.set(r.iid, r.ord);
       if (m.expires_at !== null) E.hasExpiry = true;
     }
+    // Records are authoritative. Repair stale secondary keys on this tenant's next fenced write.
+    const repairs = { claims: new Set<string>(), hashes: new Set<string>() };
     for (const c of rows.claims) {
-      const k = t + "\0" + c.key;
+      const claim = E.mem.get(c.iid)?.claim;
+      const stored = t + "\0" + c.key;
+      if (!claim) { repairs.claims.add(stored); continue; }
+      const k = t + "\0" + claimKey(claim);
+      if (k !== stored) repairs.claims.add(stored).add(k);
       let a = E.claims.get(k);
       if (!a) E.claims.set(k, (a = []));
       a.push(c.iid);
     }
-    for (const d of rows.dedup) E.loadHash(d.hkey, d.iid);
+    for (const d of rows.dedup) {
+      const m = E.mem.get(d.iid);
+      if (!m || m.status === "retracted") { repairs.hashes.add(d.hkey); continue; }
+      const [type, , writer] = JSON.parse(d.hkey);
+      const key = type === "content" ? dedupKey(m, writer) : d.hkey;
+      if (key !== d.hkey) repairs.hashes.add(d.hkey).add(key);
+      E.loadHash(key, d.iid);
+    }
+    if (repairs.claims.size || repairs.hashes.size) this.indexRepairs.set(t, repairs);
     for (const x of rows.idem) this.keys.set(`${t}\0${x.principal}\0${x.key}`, JSON.parse(x.ids));
     for (const b of rows.blocked) {
       const k = `${t}\0${b.chash}`;
@@ -443,7 +469,7 @@ export class Service {
   private clearJournal() {
     this.engine.journal = newJournal();
     this.jIdem.clear(); this.jJobs.clear(); this.jEdges.clear(); this.jTomb.clear(); this.jBlocked.clear(); this.jEdgeDel.clear();
-    this.jChanges = []; this.jFeedback = []; this.jVecDel = [];
+    this.jChanges = []; this.jFeedback = [];
   }
 
   /** Write everything the last verb changed, in one transaction. */
@@ -456,7 +482,8 @@ export class Service {
     const d = emptyDelta();
     d.meta = { epoch: String(E.epoch), wseq: String(E.wseq), mutations: String(E.mutations) };
     d.edgesDel = [...this.jEdgeDel];
-    d.vectorsDel = [...this.jVecDel];
+    // A purge removes embeddings from previous encoders too, in the same transaction as the record.
+    d.vectorsDel = [...J.forgottenTexts].map((text) => createHash("sha256").update(text).digest("hex"));
     if (this.store.leases) { // fence: the write commits only while this process still holds every tenant it touches
       const ts = new Set<string>([tenant, ...J.tenants]);
       for (const i of J.mem) { const m = E.mem.get(i); if (m) ts.add(m.tenant); }
@@ -473,6 +500,15 @@ export class Service {
       d.memories.push({ iid: i, tenant: m.tenant, ord: E.ord.get(i) ?? 0, record: pyDumps(memoryToJson(m), { sortKeys: true, floatKeys: FLOATS }) });
     }
     d.deleted = [...J.deleted];
+    const repairs = this.indexRepairs.get(tenant);
+    if (repairs) {
+      for (const k of repairs.claims) J.claims.add(k);
+      for (const h of repairs.hashes) {
+        const id = E.hash.get(h);
+        if (id === undefined) J.dedupDel.add(h);
+        else J.dedupAdd.set(h, id);
+      }
+    }
     for (const k of J.claims) {
       const [tenant, key] = k.split("\0") as [string, string];
       d.claims.push({ tenant, key, iids: [...(E.claims.get(k) ?? [])] });
@@ -496,6 +532,7 @@ export class Service {
     for (const t of J.tenants) d.counters.push({ tenant: t, tmut: E.tmut.get(t) ?? 0, tcount: E.tcount.get(t) ?? 0 });
     try {
       await this.store.flush(d);
+      this.indexRepairs.delete(tenant);
     } catch (e) {
       if ((e as any)?.leaseLost) { // another node took the tenant over: let go of it here; the caller retries there
         for (const f of d.fence ?? []) { this.held.delete(f.tenant); if (this.loaded.has(f.tenant)) this.unloadTenant(f.tenant); }
@@ -543,6 +580,8 @@ export class Service {
       } catch (e) {
         if (!(e instanceof SmartwareError) && (e as any)?.unavailable) throw new SmartwareError("unavailable", "the store could not be reached; retry");
         throw e;
+      } finally {
+        this.enc.trim?.();
       }
     });
   }
@@ -554,7 +593,7 @@ export class Service {
     const E = this.engine, J = E.journal;
     const dirty = J.mem.size + J.deleted.size + J.claims.size + J.dedupAdd.size + J.dedupDel.size + J.tenants.size +
       this.jIdem.size + this.jJobs.size + this.jEdges.size + this.jTomb.size + this.jBlocked.size +
-      this.jChanges.length + this.jFeedback.length + this.jEdgeDel.size + this.jVecDel.length > 0;
+      this.jChanges.length + this.jFeedback.length + this.jEdgeDel.size > 0;
     const touched = new Set<string>([tenant, ...J.tenants]);
     for (const i of J.mem) { const m = E.mem.get(i); if (m) touched.add(m.tenant); }
     this.clearJournal();
@@ -576,16 +615,17 @@ export class Service {
     E.dropTenant(t, ids);
     for (const i of ids) { E.mem.delete(i); E.ord.delete(i); }
     E.order.delete(t);
-    for (const k of [...E.claims.keys()]) if (k.startsWith(t + "\0")) E.claims.delete(k);
-    for (const [h, i] of [...E.hash]) if (!E.mem.has(i)) E.hash.delete(h);
-    for (const k of [...this.keys.keys()]) if (k.startsWith(t + "\0")) this.keys.delete(k);
-    for (const k of [...this.blocked.keys()]) if (k.startsWith(t + "\0")) this.blocked.delete(k);
-    for (const [k, e] of [...this.edgesMap]) if (e.tenant === t) this.edgesMap.delete(k);
-    for (const [k, x] of [...this.tombstones]) if (x.tenant === t) this.tombstones.delete(k);
-    for (const [k, j] of [...this.jobs]) if (j.tenant === t) this.jobs.delete(k);
+    for (const k of E.claims.keys()) if (k.startsWith(t + "\0")) E.claims.delete(k);
+    for (const [h, i] of E.hash) if (!E.mem.has(i)) E.hash.delete(h);
+    for (const k of this.keys.keys()) if (k.startsWith(t + "\0")) this.keys.delete(k);
+    for (const k of this.blocked.keys()) if (k.startsWith(t + "\0")) this.blocked.delete(k);
+    for (const [k, e] of this.edgesMap) if (e.tenant === t) this.edgesMap.delete(k);
+    for (const [k, x] of this.tombstones) if (x.tenant === t) this.tombstones.delete(k);
+    for (const [k, j] of this.jobs) if (j.tenant === t) this.jobs.delete(k);
     E.tmut.delete(t);
     E.tcount.delete(t);
     this.changeCount.delete(t);
+    this.indexRepairs.delete(t);
     this.loaded.delete(t);
     E.invalidate(t);
   }
@@ -664,7 +704,7 @@ export class Service {
   }
 
   // ------------------------------------------------------------ capabilities
-  async capabilities(pr: Principal): Promise<Json> {
+  async capabilities(_pr: Principal): Promise<Json> {
     const p = this.engine.p;
     const learned = p.ranker === "linear" || p.ranker === "gbdt";
     const inactive = new Set([...p.drop_features, "rr_qexp", ...(p.w_sub <= 0 ? ["rr_sub"] : [])]);
@@ -766,10 +806,10 @@ export class Service {
       sources.push({ uri: String(s.uri), span: s.span !== undefined ? String(s.span) : "", hash: s.hash !== undefined ? String(s.hash) : "",
         observed_at: s.observed_at !== undefined ? String(s.observed_at) : "" });
     }
-    const meta: Json = { ...(raw.meta ?? {}) };
+    const meta: Json = { ...raw.meta };
     const eventTime = this.parseTimeField(raw, meta);
     if (origin !== "observed" && !sources.length) {
-      sources = derived.length ? derived.map((s) => src(`smartware://${t}/mem/${this.out(t, s)}`)) : [src(`smartware://${t}/principal/${pr.id}`)];
+      sources = derived.length ? derived.map((s) => src(resourceUri(t, "mem", this.out(t, s)))) : [src(resourceUri(t, "principal", pr.id))];
     }
     if (this.secretScan) {
       const hits = scanSecrets(raw.content);
@@ -811,13 +851,15 @@ export class Service {
 
   async remember(body: unknown, pr: Principal): Promise<Json> {
     checkKeys(body, REMEMBER_KEYS, "remember");
-    const mode = enumv(body.mode ?? "append", ["append", "upsert", "supersede", "propose"], "mode");
-    enumv(body.wait ?? "indexed", WAITS, "wait");
-    if (!Array.isArray(body.memories ?? [])) throw new SmartwareError("invalid_parameter", "memories must be a list");
+    checkWriteOptions(body, ["allow_reingest"], "idempotency_key");
+    const mode = enumv(body.mode === undefined ? "append" : body.mode, ["append", "upsert", "supersede", "propose"], "mode");
+    if (body.if_version != null) int(body.if_version, "if_version", 1);
+    enumv(body.wait === undefined ? "indexed" : body.wait, WAITS, "wait");
+    if (!Array.isArray(body.memories)) throw new SmartwareError("invalid_parameter", "memories must be a list");
     return this.verb(pr, true, async () => {
       const replay = this.replayed(body, pr); // a retry returns the original ids before anything is re-validated (M17)
       if (replay) return env(replay);
-      const raws = (body.memories ?? []) as Json[];
+      const raws = body.memories as Json[];
       const mems = raws.map((raw) => this.buildMemory(raw, pr, mode)); // validate all first
       await this.warm(mems.flatMap((m) => this.engine.textsFor(m)));
       return env(this.rememberSync(body, pr, mode, mems));
@@ -827,7 +869,7 @@ export class Service {
   private replayed(body: Json, pr: Principal): Json | null {
     const key = body.idempotency_key;
     const kk = `${pr.tenant}\0${pr.id}\0${key}`;
-    return key && this.keys.has(kk) ? { ids: this.outl(pr.tenant, this.keys.get(kk)!), replayed: true, stage: "indexed" } : null;
+    return key !== undefined && this.keys.has(kk) ? { ids: this.outl(pr.tenant, this.keys.get(kk)!), replayed: true, stage: "indexed" } : null;
   }
 
   private rememberSync(body: Json, pr: Principal, mode: string, prebuilt?: Memory[]): Json {
@@ -836,7 +878,7 @@ export class Service {
     const kk = `${t}\0${pr.id}\0${key}`;
     const replay = this.replayed(body, pr);
     if (replay) return replay;
-    const raws = (body.memories ?? []) as Json[];
+    const raws = body.memories as Json[];
     const mems = prebuilt ?? raws.map((raw) => this.buildMemory(raw, pr, mode)); // validate all first
     const E = this.engine;
     // every check runs before any change, so a batch is all-or-nothing (in every mode, and in the oracle)
@@ -847,16 +889,17 @@ export class Service {
     }
     const plan = raws.map((raw, idx) => {
       const m = mems[idx]!;
-      if (!(body.allow_reingest || m.meta.allow_reingest)) {
+      if (!body.allow_reingest) {
         // blocked only if the writer could read the retracted record: never reveals others' content
         for (const bid of this.blocked.get(`${t}\0${contentHash(m)}`) ?? []) {
           const bm = E.mem.get(bid);
-          if (bm && (this.canRead(bm, pr, ["secret"]) || bm.meta._creator === pr.id)) {
+          if (bm && bm.thread === m.thread && bm.actor === m.actor && (this.canRead(bm, pr, ["secret"]) || bm.meta._creator === pr.id)) {
             throw new SmartwareError("forbidden", "content was retracted; re-ingest blocked");
           }
         }
       }
       const existing = E.mem.get(m.id);
+      if (!existing && body.if_version != null) throw new SmartwareError("version_conflict", "record does not exist", { current: 0 });
       if (existing) {
         if (mode !== "upsert") throw new SmartwareError("version_conflict", `${this.out(t, m.id)} exists; use mode=upsert with if_version`);
         if (!this.canWrite(existing, pr)) throw new SmartwareError("forbidden", `no write access to ${this.out(t, m.id)}`);
@@ -866,7 +909,7 @@ export class Service {
         if (existing.status === "retracted" && !body.allow_reingest) {
           throw new SmartwareError("forbidden", "record was retracted; upsert would restore it (set allow_reingest)");
         }
-        if (int(body.if_version, "if_version") !== existing.version) {
+        if (body.if_version !== existing.version) {
           throw new SmartwareError("version_conflict", "version mismatch", { current: existing.version });
         }
       }
@@ -893,7 +936,7 @@ export class Service {
         m.meta._creator = existing.meta._creator ?? pr.id;
         for (const k of ["_supersedable_by", "_wseq"]) if (k in existing.meta) m.meta[k] = existing.meta[k];
         E.dropHashes(m.id);
-        stale = E.unchain(m.id); // the new version may state another claim, or none
+        stale = E.unchain(new Set([m.id])); // the new version may state another claim, or none
         E.mem.delete(m.id);
         E.removeOrder(m.id, existing.tenant);
         E.tcount.set(existing.tenant, (E.tcount.get(existing.tenant) ?? 0) - 1);
@@ -913,12 +956,12 @@ export class Service {
       if (existing && (ids.length !== 1 || ids[0] !== m.id)) throw new Error("upsert must store the record under its own id");
       if (existing) {
         for (const k of stale) E.resolveChain(k);
-        E.reclose(m.id);
+        E.reclose(t, [m.id]);
       }
       out.push(...ids);
       this.log("remember", ids[0]!, pr);
     }
-    if (key) {
+    if (key !== undefined) {
       this.keys.set(kk, out);
       this.jIdem.add(kk);
     }
@@ -994,7 +1037,7 @@ export class Service {
             if (nxt && this.readableId(nxt, pr)) sup.push(this.out(t, nxt));
           }
           items.push({
-            ref: `smartware://${t}/mem/${this.out(t, it.memory_ids[0]!)}`, memory_ids: this.outl(t, it.memory_ids),
+            ref: resourceUri(t, "mem", this.out(t, it.memory_ids[0]!)), memory_ids: this.outl(t, it.memory_ids),
             kind: m0 ? m0.kind : "event", scope: m0 ? m0.scope : "", text: it.text, tokens: it.tokens, score: it.score,
             why: (inc.explain ?? true) ? it.why : {}, validity: it.valid,
             citations: it.citations.map((c) => this.out(t, c)), superseded: sup, ...(isStanding ? { standing: true } : {}),
@@ -1082,7 +1125,7 @@ export class Service {
       let cands = [...view].map((i) => this.engine.mem.get(i)!).filter((m) => m.load === "always");
       cands = cands.filter((m) => !(subj && m.claim && m.claim.subject.toLowerCase() !== subj.toLowerCase() && m.actor !== subj));
       const key = (m: Memory) => [prio[m.kind] ?? 9, -epochSeconds(m.valid_from ?? m.observed_at ?? 0)] as const;
-      cands.sort((a, c) => key(a)[0] - key(c)[0] || key(a)[1] - key(c)[1] || pyCmp(a.id, c.id));
+      cands.sort((a, c) => key(a)[0] - key(c)[0] || key(a)[1] - key(c)[1]);
       const lines: Json[] = [];
       let used = 0;
       for (const m of cands) {
@@ -1125,7 +1168,7 @@ export class Service {
 
   private threadSorted(view: Set<string>, thread: string, tenant: string): Memory[] {
     return [...view].map((i) => this.engine.mem.get(i)!).filter((x) => x.thread === thread && x.tenant === tenant)
-      .sort((x, y) => x.seq - y.seq || (x.observed_at ?? MIN_TIME) - (y.observed_at ?? MIN_TIME) || pyCmp(x.id, y.id));
+      .sort(compareThread);
   }
 
   /** Admissible units of one thread in order (spec §8.2 /threads/{thread}/neighbours). */
@@ -1234,9 +1277,9 @@ export class Service {
   // ------------------------------------------------------------ forget
   async forget(body: unknown, pr: Principal, opts: { ifVersion?: number } = {}): Promise<Json> {
     checkKeys(body, FORGET_KEYS, "forget");
-    const mode = enumv(body.mode ?? "retract", ["retract", "redact", "purge"], "mode");
+    checkWriteOptions(body, ["cascade", "dry_run", "allow_reingest"], "reason");
+    const mode = enumv(body.mode === undefined ? "retract" : body.mode, ["retract", "redact", "purge"], "mode");
     const cascade = body.cascade ?? true;
-    if (typeof cascade !== "boolean") throw new SmartwareError("invalid_parameter", "cascade must be a boolean");
     const list = strs(body.ids, "ids")!;
     return this.verb(pr, !body.dry_run, () => {
       const t = pr.tenant;
@@ -1267,9 +1310,8 @@ export class Service {
           this.jBlocked.add(k);
         }
       }
-      const done: string[] = [];
-      for (const i of ids) if (E.mem.has(i)) done.push(...E.forget(i, mode, cascade, pr, String(body.reason ?? "")));
-      for (const i of new Set(done)) {
+      E.applyForget(affected, mode, pr, body.reason ?? "");
+      for (const i of affected) {
         if (mode === "purge") {
           this.tombstones.set(i, { id: this.out(t, i), _iid: i, tenant: t, at: isoformat(nowMicros()) });
           this.jTomb.add(i);
@@ -1277,8 +1319,8 @@ export class Service {
         this.log(`forget:${mode}`, i, pr, { reason: String(body.reason ?? "") });
       }
       if (mode === "purge") { // a purged record takes its edges with it (a re-used id must not inherit them)
-        const gone = new Set(done);
-        for (const [eid, e] of [...this.edgesMap]) {
+        const gone = new Set(affected);
+        for (const [eid, e] of this.edgesMap) {
           if (gone.has(e.from) || gone.has(e.to)) { this.edgesMap.delete(eid); this.jEdges.delete(eid); this.jEdgeDel.add(eid); }
         }
       }
@@ -1357,7 +1399,7 @@ export class Service {
     }
     if ("ids" in body) throw new SmartwareError("invalid_parameter", "ids selects the messages to extract from (extraction kinds only)");
     if (body.scope !== undefined && typeof body.scope !== "string") throw new SmartwareError("invalid_parameter", "scope must be a string");
-    const sc = String(body.scope ?? "").replace(/\/+$/, "");
+    const sc = stripTrailingSlashes(String(body.scope ?? ""));
     return this.verb(pr, true, () => {
       const job = "job_" + randomBytes(6).toString("hex");
       const made: string[] = [];
@@ -1373,7 +1415,7 @@ export class Service {
       }
       const sysp = new Principal("system", ["*"], pr.tenant);
       for (const th of [...threads.keys()].sort(pyCmp)) {
-        const ms = threads.get(th)!.sort((a, b) => a.seq - b.seq || pyCmp(a.id, b.id));
+        const ms = threads.get(th)!.sort(compareThread);
         const key = "reflect:" + createHash("sha1").update(th + "|" + ms.map((m) => m.id).join(",")).digest("hex").slice(0, 16);
         if (this.keys.has(`${pr.tenant}\0system\0${key}`)) continue;
         let acl: Set<string> | null = null;
@@ -1385,12 +1427,12 @@ export class Service {
           x.tenant === pr.tenant && sameReaders(x.readers, acl)).map((x) => x.id);
         const last = ms[ms.length - 1]!;
         const r = this.rememberSync({ memories: [{ kind: "summary", content: extractiveSummary(ms), origin: "extracted",
-          derived_from: ms.map((m) => m.id), thread: th, supersedes: prev, sources: [{ uri: `smartware://${pr.tenant}/thread/${th}` }],
+          derived_from: ms.map((m) => m.id), thread: th, supersedes: prev, sources: [{ uri: resourceUri(pr.tenant, "thread", th) }],
           event_time: isoformat((last.event_time ?? last.observed_at)!) }], mode: prev.length ? "supersede" : "append",
           idempotency_key: key }, sysp, prev.length ? "supersede" : "append");
         made.push(...r.ids);
       }
-      this.jobs.set(job, { status: "completed", created: made, tenant: pr.tenant });
+      this.jobs.set(job, { status: "completed", created: [...made], tenant: pr.tenant, owner: pr.id });
       this.jJobs.add(job);
       return env({ job, status: "completed", created: made });
     });
@@ -1405,10 +1447,10 @@ export class Service {
       throw new SmartwareError("invalid_parameter", "extraction takes ids, not threads or scope");
     }
     const job = "job_" + randomBytes(6).toString("hex");
-    const rec: Json = { status: "running", kinds, sources: ids.length, created: [], replaced: [], proposed: [], skipped: 0, model: model.name,
+    const rec: Json = { status: "running", owner: pr.id, kinds, sources: ids.length, created: [], replaced: [], proposed: [], skipped: 0, model: model.name,
       usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, cost_usd: 0, calls: 0, unpriced_calls: 0 }, tenant: pr.tenant };
     await this.verb(pr, true, () => { this.jobs.set(job, rec); this.jJobs.add(job); });
-    void (async () => {
+    const work = (async () => {
       try {
         for (const id of ids) {
           const r = await extractFrom(this, pr, id, model, kinds);
@@ -1431,17 +1473,33 @@ export class Service {
         rec.error = String(e instanceof Error ? e.message : e);
       }
       try {
-        await this.verb(pr, true, () => { this.jJobs.add(job); });
-      } catch { /* the job record stays in memory; a later write persists it */ }
+        // An idle lease release or rollback may have reloaded the persisted running record.
+        await this.verb(pr, true, () => { this.jobs.set(job, rec); this.jJobs.add(job); });
+      } catch {
+        // A remaining running record is reported as interrupted once this worker exits.
+      } finally {
+        this.extractions.delete(job);
+      }
     })();
+    this.extractions.set(job, work);
     return env({ job, status: "running", created: [] });
   }
 
   async job(jobId: unknown, pr: Principal): Promise<Json> {
     return this.verb(pr, false, () => {
-      const j = this.jobs.get(String(jobId));
-      if (!j || j.tenant !== pr.tenant) throw new SmartwareError("not_found", String(jobId));
-      return env({ ...j });
+      const id = String(jobId);
+      const j = this.jobs.get(id);
+      if (!j || j.tenant !== pr.tenant || j.owner !== pr.id) throw new SmartwareError("not_found", id);
+      const result = structuredClone(j);
+      delete result.owner;
+      if (result.status === "running" && !this.extractions.has(id)) {
+        result.status = "failed";
+        result.error = "extraction interrupted before completion";
+      }
+      for (const key of ["created", "replaced", "proposed"]) {
+        if (result[key]) result[key] = result[key].filter((cid: string) => this.readableId(this.in_(pr.tenant, cid), pr));
+      }
+      return env(result);
     });
   }
 
@@ -1480,14 +1538,18 @@ export class Service {
   async export(pr: Principal): Promise<Json> {
     return this.verb(pr, false, () => {
       const t = pr.tenant;
-      const mems = [...this.engine.mem.values()].filter((m) => m.tenant === t && this.canRead(m, pr, ["secret"]));
-      mems.sort((a, b) => pyCmp(this.out(t, a.id), this.out(t, b.id)));
-      const lines = mems.map((m) => pyDumps(this.record(m, pr, true), { sortKeys: true, floatKeys: FLOATS }));
+      // Ranking uses insertion order for ties. Preserve that order through an export/import cycle.
+      const internal = isAdmin(pr);
+      const lines: string[] = [];
+      for (const id of this.engine.order.get(t) ?? []) {
+        const m = this.engine.mem.get(id)!;
+        if (this.canRead(m, pr, ["secret"])) lines.push(pyDumps(this.record(m, pr, internal), { sortKeys: true, floatKeys: FLOATS }));
+      }
       const edges = [...this.edgesMap.values()].sort((x, y) => pyCmp(x.id, y.id)).filter((e) => this.edgeVisible(e, pr, ["secret"]))
         .map((e) => pyDumps({ ...stripUnderscore(e), from: this.out(t, e.from), to: this.out(t, e.to) }, { sortKeys: true }));
       const manifest = { spec: SPEC_VERSION, tenant: t, count: lines.length,
         sha256: createHash("sha256").update(lines.join("\n")).digest("hex"),
-        tombstones: [...this.tombstones.values()].filter((x) => x.tenant === t).sort((x, y) => pyCmp(x.id, y.id))
+        tombstones: [...this.tombstones.values()].filter((x) => internal && x.tenant === t).sort((x, y) => pyCmp(x.id, y.id))
           .map((x) => sortedKeys(stripUnderscore(x))) };
       return env({ manifest, "memories.jsonl": lines.join("\n"), "edges.jsonl": edges.join("\n") });
     });
@@ -1499,11 +1561,12 @@ export class Service {
   async import(bundle: unknown, pr: Principal): Promise<Json> {
     if (!isAdmin(pr)) throw new SmartwareError("forbidden", "import requires the tenant admin role");
     const t = pr.tenant;
-    if (bundle === null || typeof bundle !== "object" || typeof ((bundle as Json)["memories.jsonl"] ?? "") !== "string") {
+    if (bundle === null || typeof bundle !== "object" || typeof (bundle as Json)["memories.jsonl"] !== "string") {
       throw new SmartwareError("invalid_parameter", "bundle needs memories.jsonl");
     }
     const b = bundle as Json;
-    const man = (b.manifest ?? {}) as Json;
+    const man = b.manifest === undefined ? {} : b.manifest;
+    if (!man || typeof man !== "object" || Array.isArray(man)) throw new SmartwareError("invalid_parameter", "manifest must be an object");
     if ((man.tenant ?? t) !== t) throw new SmartwareError("forbidden", "bundle tenant mismatch");
     let rows: Json[];
     try {
@@ -1511,11 +1574,19 @@ export class Service {
     } catch (e) {
       throw new SmartwareError("invalid_parameter", `bad bundle line: ${(e as Error).message}`);
     }
-    for (const d of rows) if ((d.tenant ?? t) !== t) throw new SmartwareError("forbidden", "bundle tenant mismatch");
+    const ids = new Set<string>();
     for (const d of rows) {
-      if (d === null || typeof d !== "object" || Array.isArray(d) || typeof d.id !== "string") {
-        throw new SmartwareError("invalid_parameter", "every memories.jsonl line is a record with a string id");
+      if (!d || typeof d.id !== "string" || !d.id || d.id.includes("~") || ids.has(d.id) || hasNul(d) ||
+          typeof d.content !== "string" || (d.meta !== undefined && (!d.meta || typeof d.meta !== "object" || Array.isArray(d.meta))) ||
+          (d.superseded_by != null && typeof d.superseded_by !== "string")) {
+        throw new SmartwareError("invalid_parameter", "invalid or duplicate memories.jsonl record");
       }
+      if ((d.tenant ?? t) !== t) throw new SmartwareError("forbidden", "bundle tenant mismatch");
+      ids.add(d.id);
+      for (const key of ["supersedes", "derived_from", "labels"]) if (key in d) strs(d[key], key);
+      for (const key of ["readers", "writers"]) if (key in d) strs(d[key], key, true);
+      if (d.meta?._supersedable_by !== undefined) strs(d.meta._supersedable_by, "_supersedable_by");
+      if (d.meta?._wseq !== undefined) int(d.meta._wseq, "_wseq", 0, Number.MAX_SAFE_INTEGER - 1);
     }
     let edgeRows: Json[];
     try {
@@ -1573,7 +1644,7 @@ export class Service {
         d.supersedes = (d.supersedes ?? []).map(conv);
         d.superseded_by = d.superseded_by ? conv(d.superseded_by) : null;
         d.derived_from = (d.derived_from ?? []).map(conv);
-        const meta = { ...(d.meta ?? {}) };
+        const meta = { ...d.meta };
         if ("_supersedable_by" in meta) meta._supersedable_by = meta._supersedable_by.map(conv);
         d.meta = meta;
         try {
@@ -1593,12 +1664,14 @@ export class Service {
       }
       for (const m of mems) {
         if (E.mem.has(m.id)) continue;
-        const got = E.remember(m, new Principal((m.meta._creator as string) ?? "system", [], t), true);
+        E.wseq = Math.max(E.wseq, (m.meta._wseq as number | undefined) ?? 0);
+        const got = E.remember(m, new Principal((m.meta._creator as string) ?? "system", [], t), true, ENGINE_ID.test(m.id));
         if (got.length && got[0] === m.id) {
           n++;
           if (m.claim) keys.add(t + "\0" + claimKey(m.claim));
         }
       }
+      E.reclose(t, [...incoming]);
       for (const k of keys) E.resolveChain(k);
       for (const e0 of edgeRows) {
         const e: Json = { ...e0, from: conv(e0.from), to: conv(e0.to) };
@@ -1649,8 +1722,15 @@ export class Service {
       } catch {
         continue; // a tenant that cannot load (or is taken meanwhile) is left for its first request to report
       }
-      if (this.enc.warm) await this.enc.warm(this.engine.pendingTexts(tenant));
-      if (await this.engine.warmPartition(tenant)) n++;
+      if (this.enc.warm) {
+        // A concurrent purge must not race a remote cache fill and restore an erased vector.
+        await this.lock.run(async () => {
+          try {
+            await this.warm(this.engine.pendingTexts(tenant));
+            if (await this.engine.warmPartition(tenant)) n++;
+          } finally { this.enc.trim?.(); }
+        });
+      } else if (await this.engine.warmPartition(tenant)) n++;
       onTenant?.(tenant, Math.round(performance.now() - t0));
     }
     return n;
@@ -1689,6 +1769,7 @@ export class Service {
 
   /** Stop lease renewal, release this process's tenants and close the store. */
   async close(): Promise<void> {
+    await Promise.all(this.extractions.values());
     this.closing = true;
     if (this.leaseTimer) { clearInterval(this.leaseTimer); this.leaseTimer = null; }
     const L = this.store?.leases;

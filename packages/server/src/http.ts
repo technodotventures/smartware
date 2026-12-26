@@ -2,12 +2,11 @@
 // server, health and metrics. Every request authenticates first; the principal comes from the token only.
 import { createServer, request as httpRequest, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
-import { randomBytes, randomUUID } from "node:crypto";
+import { randomBytes } from "node:crypto";
 import { SmartwareError, type Principal, type Service } from "@technodotventures/smartware-core";
 import { AuthError, type PrincipalSource } from "./auth.js";
-import { McpSession, PROTOCOLS, type SessionOptions } from "./mcp.js";
+import { McpServer, TOOLS, VERSION_META_KEY, type McpOptions, type Subscription } from "./mcp.js";
 import { Log } from "./log.js";
-import { mem0Route } from "./mem0.js";
 
 type Json = Record<string, any>;
 
@@ -20,9 +19,8 @@ export interface HttpOptions {
   rate?: { rps: number; burst: number }; // per principal
   authFailRate?: { rps: number; burst: number }; // per client address, for failed authentication (default 1/s, burst 20)
   allowedOrigins?: string[]; // for browser callers and MCP DNS-rebinding protection
-  mcp: Omit<SessionOptions, "notify" | "elicit">;
+  mcp: McpOptions;
   metricsToken?: string;
-  sessionTtlMs?: number;
 }
 
 const ERR_STATUS: Record<string, number> = { unauthorized: 401, forbidden: 403, not_found: 404, version_conflict: 409,
@@ -47,7 +45,6 @@ export function routeTemplate(method: string, parts: string[]): string {
     return `${method} /v1/:tenant/${[verb, ...rest].join("/")}`;
   }
   if (p0 === "mcp" && parts.length === 1) return `${method} /mcp`;
-  if (p0 === "mem0") return `${method} /mem0`;
   if (p0 === ".well-known") return `${method} /.well-known`;
   if (["healthz", "readyz", "metrics"].includes(p0 ?? "") && parts.length === 1) return `${method} /${p0}`;
   return `${method} other`;
@@ -89,13 +86,40 @@ class Metrics {
   }
 }
 
-interface HttpSession { session: McpSession; principalKey: string; streams: Set<ServerResponse>; seen: number }
+function mcpName(req: IncomingMessage): string | undefined {
+  const name = req.headers["mcp-name"];
+  if (typeof name !== "string") return;
+  if (!name.startsWith("=?base64?")) return /^[\x20-\x7e]+$/.test(name) ? name : undefined;
+  if (!name.endsWith("?=")) return;
+  const base64 = name.slice("=?base64?".length, -2);
+  const decoded = Buffer.from(base64, "base64").toString("utf8");
+  if (Buffer.from(decoded).toString("base64") === base64) return decoded;
+}
+
+function ifMatch(req: IncomingMessage): number | undefined {
+  const value = req.headers["if-match"];
+  if (value === undefined) return;
+  const version = Number(/^"([1-9][0-9]*)"$/.exec(value)?.[1]);
+  if (!Number.isSafeInteger(version)) throw new SmartwareError("invalid_parameter", "If-Match must be a single strong version ETag");
+  return version;
+}
+
+function isWrite(req: IncomingMessage, parts: string[]): boolean {
+  if (req.method !== "POST") return req.method === "DELETE" || req.method === "PUT";
+  if (parts[0] === "mcp") {
+    // The gateway verifies both headers against the body before dispatch.
+    return req.headers["mcp-method"] === "tools/call" &&
+      !TOOLS.some((tool) => tool.name === mcpName(req) && tool.annotations.readOnlyHint);
+  }
+  return !["recall", "profile"].includes(parts[2] ?? "");
+}
 
 export class Gateway {
   readonly server: Server;
   private buckets = new Map<string, Bucket>();
   private failBuckets = new Map<string, Bucket>();
-  private sessions = new Map<string, HttpSession>();
+  private streams = new Set<() => void>();
+  private approvals = new Map<string, { expires: number; digest: string }>();
   readonly metrics = new Metrics();
   private inflight = 0;
   private closing = false;
@@ -104,30 +128,31 @@ export class Gateway {
     this.server = createServer((req, res) => void this.handle(req, res));
     this.server.headersTimeout = 30_000;
     this.server.requestTimeout = 120_000;
-    setInterval(() => this.reapSessions(), 60_000).unref();
   }
 
   listen(): Promise<void> {
-    return new Promise((ok) => this.server.listen(this.opt.port, this.opt.host, () => ok()));
+    return new Promise((ok, fail) => {
+      this.server.once("error", fail);
+      this.server.listen(this.opt.port, this.opt.host, () => {
+        this.server.off("error", fail);
+        ok();
+      });
+    });
   }
 
   get url(): string {
     const a = this.server.address();
     const port = typeof a === "object" && a ? a.port : this.opt.port;
-    return this.opt.publicUrl ?? `http://${this.opt.host === "0.0.0.0" ? "127.0.0.1" : this.opt.host}:${port}`;
+    const host = this.opt.host === "0.0.0.0" ? "127.0.0.1" : this.opt.host;
+    return this.opt.publicUrl ?? `http://${host.includes(":") ? `[${host}]` : host}:${port}`;
   }
 
   async close(): Promise<void> {
     this.closing = true;
-    for (const s of this.sessions.values()) for (const r of s.streams) r.end();
+    for (const end of this.streams) end();
     await new Promise<void>((ok) => this.server.close(() => ok()));
     const t0 = Date.now();
     while (this.inflight > 0 && Date.now() - t0 < 10_000) await new Promise((r) => setTimeout(r, 50));
-  }
-
-  private reapSessions() {
-    const ttl = this.opt.sessionTtlMs ?? 30 * 60_000;
-    for (const [id, s] of this.sessions) if (Date.now() - s.seen > ttl && !s.streams.size) this.sessions.delete(id);
   }
 
   private send(res: ServerResponse, status: number, body: unknown, headers: Record<string, string> = {}) {
@@ -144,8 +169,8 @@ export class Gateway {
     if (!allowed.includes(origin) && !allowed.includes("*")) return false; // also blocks DNS rebinding against MCP
     res.setHeader("access-control-allow-origin", origin);
     res.setHeader("vary", "origin");
-    res.setHeader("access-control-allow-headers", "authorization, content-type, if-match, mcp-session-id, mcp-protocol-version");
-    res.setHeader("access-control-expose-headers", "etag, mcp-session-id");
+    res.setHeader("access-control-allow-headers", "authorization, content-type, if-match, mcp-method, mcp-name, mcp-protocol-version");
+    res.setHeader("access-control-expose-headers", "etag");
     res.setHeader("access-control-allow-methods", "GET, POST, PUT, DELETE, OPTIONS");
     return true;
   }
@@ -240,9 +265,8 @@ export class Gateway {
         return this.send(res, 200, { resource: `${this.url}/mcp`, authorization_servers: this.opt.authorizationServers ?? [],
           bearer_methods_supported: ["header"], scopes_supported: ["smartware:read", "smartware:write"], resource_name: "Smartware memory" });
       }
-      const write = req.method === "POST" || req.method === "DELETE" || req.method === "PUT";
-      let authz = req.headers.authorization;
-      if (parts[0] === "mem0" && authz && /^Token\s+/i.test(authz)) authz = authz.replace(/^Token\s+/i, "Bearer "); // mem0 clients send "Token <key>"
+      const write = isWrite(req, parts);
+      const authz = req.headers.authorization;
       try {
         pr = await this.auth.resolve(authz, write);
       } catch (e) {
@@ -260,16 +284,12 @@ export class Gateway {
       }
       if (!this.rateOk(pr)) { status = 429; return this.send(res, 429, { error: { code: "rate_limited", message: "slow down", details: {} } }, { "retry-after": "1" }); }
       // several nodes on one shared store: each tenant is served by the node holding its lease
-      if (this.svc.store?.leases && (parts[0] === "mcp" || parts[0] === "mem0" || (parts[0] === "v1" && parts.length >= 3))) {
+      if (this.svc.store?.leases && (parts[0] === "mcp" || (parts[0] === "v1" && parts.length >= 3))) {
         const r = await this.svc.route(pr.tenant);
         if (!r.mine) { status = await this.forward(req, res, r.url, rid); return; }
       }
       if (parts[0] === "mcp" && parts.length === 1) { status = await this.mcp(req, res, pr); return; }
       if (parts[0] === "v1") { const r = await this.v1(req, res, url, parts, pr); status = r; return; }
-      if (parts[0] === "mem0" && (parts[1] === "v1" || parts[1] === "v2")) {
-        status = await mem0Route(this.svc, pr, req, res, parts, url, () => this.body(req, this.opt.maxBody ?? 1 << 20), (st, b) => this.send(res, st, b));
-        return;
-      }
       status = 404;
       this.send(res, 404, { error: { code: "not_found", message: url.pathname, details: {} } });
     } catch (e) {
@@ -362,10 +382,11 @@ export class Gateway {
     }
     if (m === "POST" && parts.length === 3 && ["recall", "remember", "forget", "feedback", "reflect", "profile", "link", "import"].includes(verb)) {
       const body = await this.body(req, verb === "import" ? 64 << 20 : this.opt.maxBody ?? 1 << 20);
-      if (req.headers["if-match"] !== undefined && verb === "remember" && body.if_version === undefined) {
-        const v = String(req.headers["if-match"]).replace(/^W\//, "").replace(/"/g, "");
-        if (!/^\d+$/.test(v)) throw new SmartwareError("invalid_parameter", "If-Match must carry a version number");
-        body.if_version = parseInt(v, 10);
+      if (body === null || typeof body !== "object" || Array.isArray(body)) throw new SmartwareError("invalid_parameter", "body must be an object");
+      const version = verb === "remember" ? ifMatch(req) : undefined;
+      if (version !== undefined) {
+        if (body.if_version != null && body.if_version !== version) throw new SmartwareError("invalid_parameter", "If-Match disagrees with if_version");
+        body.if_version = version;
       }
       const out = verb === "import" ? await s.import(body, pr) : await (s as any)[verb](body, pr);
       return ok(out);
@@ -382,21 +403,16 @@ export class Gateway {
         if (!r.memories.length) throw new SmartwareError("not_found", id);
         return ok(r.memories[0], { etag: `"${r.memories[0].version}"` });
       }
-      if (m === "GET" && parts[4] === "neighbours") return ok(await s.neighbours(id, intQ("before", 2), intQ("after", 2), pr));
-      if (m === "GET" && parts[4] === "edges") return ok({ edges: await s.edges(id, pr) });
-      if (m === "GET" && parts[4] === "history") {
+      if (m === "GET" && parts.length === 5 && parts[4] === "neighbours") return ok(await s.neighbours(id, intQ("before", 2), intQ("after", 2), pr));
+      if (m === "GET" && parts.length === 5 && parts[4] === "edges") return ok({ edges: await s.edges(id, pr) });
+      if (m === "GET" && parts.length === 5 && parts[4] === "history") {
         const r = await s.get([id], pr);
         if (!r.memories.length || !r.memories[0].claim) throw new SmartwareError("not_found", id);
         return ok(await s.history(r.memories[0].claim.subject, r.memories[0].claim.predicate, pr));
       }
-      if (m === "POST" && parts[4] === "approve") return ok(await s.approve(id, pr));
+      if (m === "POST" && parts.length === 5 && parts[4] === "approve") return ok(await s.approve(id, pr));
       if (m === "DELETE" && parts.length === 4) { // REST-style forget: retract, with If-Match guarding the version
-        let ifVersion: number | undefined;
-        if (req.headers["if-match"] !== undefined) {
-          const v = String(req.headers["if-match"]).replace(/^W\//, "").replace(/"/g, "");
-          if (!/^\d+$/.test(v)) throw new SmartwareError("invalid_parameter", "If-Match must carry a version number");
-          ifVersion = parseInt(v, 10);
-        }
+        const ifVersion = ifMatch(req);
         // the version check and the forget run under one lock, so nothing can change the record in between
         return ok(await s.forget({ ids: [id], mode: q.mode ?? "retract" }, pr, ifVersion === undefined ? {} : { ifVersion }));
       }
@@ -416,57 +432,72 @@ export class Gateway {
 
   // ------------------------------------------------------------ MCP Streamable HTTP
   private async mcp(req: IncomingMessage, res: ServerResponse, pr: Principal): Promise<number> {
-    const pv = req.headers["mcp-protocol-version"];
-    if (pv !== undefined && !PROTOCOLS.includes(String(pv))) {
-      this.send(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32600, message: `unsupported MCP-Protocol-Version ${pv}` } });
+    if (req.method !== "POST") { this.send(res, 405, "method not allowed", { allow: "POST" }); return 405; }
+    const accept = req.headers.accept?.toLowerCase().split(",").map((v) => v.split(";")[0]!.trim());
+    if (!accept?.includes("application/json") || !accept.includes("text/event-stream")) {
+      this.send(res, 406, "accept application/json and text/event-stream");
+      return 406;
+    }
+    if (req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") {
+      this.send(res, 415, "expected application/json");
+      return 415;
+    }
+    const bad = (code: number, message: string, id: unknown = null) => {
+      this.send(res, 400, { jsonrpc: "2.0", id, error: { code, message } });
       return 400;
+    };
+    let msg: Json;
+    try { msg = await this.body(req, this.opt.maxBody ?? 1 << 20); }
+    catch (e) {
+      if (e instanceof SmartwareError && e.code === "invalid_parameter") return bad(-32700, "Parse error");
+      throw e;
     }
-    const pkey = `${pr.tenant}\0${pr.id}\0${[...pr.groups].sort().join(",")}`;
-    const sid = req.headers["mcp-session-id"] as string | undefined;
-    const existing = sid ? this.sessions.get(sid) : undefined;
-    if (sid && (!existing || existing.principalKey !== pkey)) { // unknown, expired, or someone else's session
-      this.send(res, 404, { jsonrpc: "2.0", id: null, error: { code: -32001, message: "session not found" } });
-      return 404;
+    if (msg?.jsonrpc !== "2.0" || typeof msg.method !== "string") return bad(-32600, "Invalid request");
+    const version = req.headers["mcp-protocol-version"];
+    const field = msg.method === "resources/read" ? "uri" : ["prompts/get", "tools/call"].includes(msg.method) ? "name" : null;
+    if (!version || version !== msg.params?._meta?.[VERSION_META_KEY] || req.headers["mcp-method"] !== msg.method ||
+        (field && (typeof msg.params[field] !== "string" || mcpName(req) !== msg.params[field]))) {
+      return bad(-32020, "Missing or mismatched MCP headers", msg.id);
     }
-    if (req.method === "DELETE") {
-      if (existing) { for (const r of existing.streams) r.end(); this.sessions.delete(sid!); }
-      res.writeHead(204); res.end();
-      return 204;
-    }
-    if (req.method === "GET") {
-      if (!existing || !String(req.headers.accept ?? "").includes("text/event-stream")) { this.send(res, 405, "method not allowed"); return 405; }
-      res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", connection: "keep-alive" });
-      res.write(": ok\n\n");
-      existing.streams.add(res);
-      const ping = setInterval(() => res.write(": ping\n\n"), 25_000);
-      req.on("close", () => { clearInterval(ping); existing.streams.delete(res); });
-      return 200;
-    }
-    if (req.method !== "POST") { this.send(res, 405, "method not allowed"); return 405; }
-    const msg = await this.body(req, this.opt.maxBody ?? 1 << 20);
-    if (Array.isArray(msg)) {
-      this.send(res, 400, { jsonrpc: "2.0", id: null, error: { code: -32600, message: "batching is not supported" } });
-      return 400;
-    }
-    let hs = existing;
-    if (msg.method === "initialize") {
-      const newId = randomUUID();
-      const holder: { s?: HttpSession } = {};
-      const session = new McpSession(this.svc, pr, { ...this.opt.mcp,
-        notify: (n) => { for (const r of holder.s?.streams ?? []) r.write(`event: message\ndata: ${JSON.stringify(n)}\n\n`); } });
-      await session.primeCursor();
-      hs = { session, principalKey: pkey, streams: new Set(), seen: Date.now() };
-      holder.s = hs;
-      this.sessions.set(newId, hs);
-      res.setHeader("mcp-session-id", newId);
-    } else if (!hs) {
-      this.send(res, 400, { jsonrpc: "2.0", id: msg.id ?? null, error: { code: -32000, message: "missing Mcp-Session-Id; initialize first" } });
-      return 400;
-    }
-    hs.seen = Date.now();
-    const out = await hs.session.handle(msg);
+    const server = new McpServer(this.svc, pr, this.opt.mcp, this.approvals);
+    const out = await server.handle(msg, (sub) => this.stream(req, res, pr, sub));
+    if (res.headersSent) return 200;
     if (out === null) { res.writeHead(202); res.end(); return 202; }
-    this.send(res, 200, out);
-    return 200;
+    const status = out.error?.code === -32601 ? 404 : out.error?.code === -32603 ? 500 : out.error ? 400 : 200;
+    this.send(res, status, out);
+    return status;
+  }
+
+  private stream(req: IncomingMessage, res: ServerResponse, pr: Principal, sub: Subscription) {
+    if (res.destroyed || this.closing) { res.end(); return; }
+    const write = (data: Json) => res.write(`data: ${JSON.stringify(data)}\n\n`);
+    const end = () => {
+      this.streams.delete(end);
+      clearInterval(timer);
+      if (!res.destroyed && !res.writableEnded) { write(sub.complete); res.end(); }
+    };
+    let polling = false;
+    let last = Date.now();
+    const timer = setInterval(async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        const current = await this.auth.resolve(req.headers.authorization, false);
+        if (current.tenant !== pr.tenant || current.id !== pr.id || !current.groups.isSupersetOf(pr.groups)) return end();
+        for (const update of await sub.poll()) {
+          if (res.destroyed || res.writableEnded || !write(update)) return end();
+          last = Date.now();
+        }
+        if (Date.now() - last >= 25_000) {
+          if (!res.write(": keepalive\n\n")) return end();
+          last = Date.now();
+        }
+      } catch { end(); }
+      finally { polling = false; }
+    }, 1000);
+    res.once("close", end);
+    this.streams.add(end);
+    res.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store" });
+    write(sub.acknowledged);
   }
 }

@@ -6,4 +6,4 @@ Hermes runs tools through MCP. Point it at `smartware serve` (stdio for a local 
 
 Research agents read untrusted pages. Two settings matter:
 - Use the `safe` toolset (the default). It cannot widen a memory's audience, so an injected instruction cannot publish what Hermes knows.
-- Give Hermes its own principal and key (`smartware keys add --id hermes --tenant studio --write-scope agents/hermes`) so everything it writes is attributable and confined to its scope.
+- Give Hermes its own principal and key (`smartware keys add --keys keys.json --id hermes --tenant studio --write-scope agents/hermes`) so everything it writes is attributable and confined to its scope.

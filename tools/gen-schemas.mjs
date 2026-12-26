@@ -1,9 +1,9 @@
 // Generate the schema pack from packages/core/src/schema.ts (the single source) and the MCP tool definitions.
-//   node tools/gen-schemas.mjs        writes schema/smartware-0.1/*.schema.json, schema/openapi.json, schema/mcp-tools.json
-//   node tools/gen-schemas.mjs --check   fails if the committed files differ (CI)
+//   bun tools/gen-schemas.mjs        writes schema/smartware-0.1/*.schema.json, schema/openapi.json, schema/mcp-tools.json
+//   bun tools/gen-schemas.mjs --check   fails if the committed files differ (CI)
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { schema } from "../packages/core/dist/index.js";
-import { TOOLS } from "../packages/server/dist/mcp.js";
+import { TOOLS, PROTOCOL, INSTRUCTIONS } from "../packages/server/dist/mcp.js";
 
 const BASE = "https://smartware.software/schema/0.1/";
 const out = {};
@@ -53,7 +53,7 @@ const openapi = {
   },
 };
 out["schema/openapi.json"] = openapi;
-out["schema/mcp-tools.json"] = { note: "MCP tool definitions by toolset (smartware serve --tools safe|full|mcp-memory)", tools: TOOLS };
+out["schema/mcp-tools.json"] = { note: "MCP tool definitions by toolset (smartware serve --tools safe|full)", protocol: PROTOCOL, instructions: INSTRUCTIONS, tools: TOOLS };
 
 let drift = 0;
 for (const [path, obj] of Object.entries(out)) {

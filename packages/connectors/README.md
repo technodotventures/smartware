@@ -2,7 +2,7 @@
 
 Connectors carry source permissions into memory. This package has the connector SDK, two built-in connectors
 (a Markdown vault and Slack), and a test kit that proves a connector does not leak. It has no third-party
-dependencies and no install scripts. It needs Node 22.13 or later.
+dependencies and no install scripts. It runs on Bun 1.5+ or Node 22.13+.
 
 ```js
 import { sync, vaultConnector } from "@technodotventures/smartware-connectors";
@@ -39,10 +39,10 @@ A connector is a broker, not trusted code.
   `principal:<connector id>`), because the server requires read access to forget a record and to report its version.
   It gains no access to anything else.
 
-What the SDK check is not: the scope prefix is enforced in the connector process. The server does not yet bind a
-write scope to a key, so a connector key used outside this SDK could still create records elsewhere (though, since
-records default to `writers` = their creator, it can never change or forget anyone else's). Binding a scope to a key
-at the gateway is listed as open work below.
+At the gateway, issue the connector key with `--write-scope vault` (or its own prefix). This enforces the same
+scope restriction for direct HTTP and MCP requests. Use `--membership <file> --membership-connector slack
+--membership-tenant acme` on `smartware serve` to read channel groups. The tenant must match the membership
+file. A missing or malformed file grants no extra groups.
 
 ## How the runner writes
 
@@ -56,20 +56,22 @@ at the gateway is listed as open work below.
 | Group membership | Stored in the state file and, with `membershipPath`, published for the gateway (see Slack). |
 
 Every write carries `sources: [{uri, hash}]` (the hash is `sha256:` of the content), `scope` under the prefix,
-`origin: "observed"`, and an `idempotency_key` of the form `<connector>:<id>:<write number>:<hash>`. The write number
+`origin: "observed"`, and an `idempotency_key` of the form `<state generation>:<id>:<write number>:<hash>`. The write number
 means content that changes A to B and back to A is a real change, while a retry after a lost acknowledgement replays
 and changes nothing.
 
 State is a JSON file holding the cursor and a source id to `{id, version, hash, acl, n}` map, written atomically
 (temporary file, fsync, rename). The cursor is saved only after a whole pass, so a crash re-pulls, and replays are
-idempotent.
+idempotent. One state file belongs to one connector, scope, tenant and principal. A sibling `.lock` directory
+excludes concurrent syncs. If a process dies, confirm it has stopped before removing the empty lock directory.
+A rename preserves the original record id. Reusing the vacated path allocates a separate id with a numeric suffix.
 
 Sync lag is measured per item from the source's change time (`changedAt`) to the acknowledged write. `sync` returns
 p50, p95 and max for the pass (`report.lag`) and over the last 1000 writes (`report.lagRolling`).
 
 ## How ACLs map to readers
 
-`mapAcl` turns each source ACL entry into an Smartware access token (spec §6.1):
+`mapAcl` turns each source ACL entry into a Smartware access token (spec §6.1):
 
 | Source ACL entry | Reader token |
 |---|---|
@@ -98,12 +100,12 @@ Unknown users map to nobody. A connector never writes `readers: null`.
 ### Rendering back, and what "two-way" means
 
 `renderVault(url, token, outDir, { tenant })` exports what that token's principal can read and writes the bundle's
-Markdown rendering (spec §8.3 `render/`): one file per thread of evidence (documents and events), with frontmatter
+Markdown rendering (spec §8.3 `render/`): one file per thread and reader set for evidence (documents and events), with frontmatter
 holding the record fields (`smartware_thread`, `smartware_ids`, `smartware_versions`, `scope`, `kind`, `readers`, plus the note's
 original frontmatter) and a one-line `<!-- smartware {...} -->` marker before each record with its id, version, readers,
 times and sources. Derived records (summaries, facts, observations) go under `.smartware/derived/`, which the vault
 connector never ingests. Thread names are used as paths only when they are plain relative `.md` paths; anything else
-is slugged, and nothing is written outside `outDir` or through a symlink.
+is slugged. Choose a new or empty directory for each render. Existing files are never overwritten.
 
 Two-way is at the file level, and honestly limited:
 
@@ -112,8 +114,8 @@ Two-way is at the file level, and honestly limited:
 - A rendered vault re-ingests to the same records (the test checks this): the markers are stripped on ingest, the
   frontmatter `readers` carries the ACL, and with the same connector name and paths the record ids are identical.
 - It is not byte-identical. Whitespace between sections is normalised, frontmatter is rewritten in Smartware's own simple
-  form, and when the records of one thread have different readers, `readers` is left out (`smartware_readers: mixed`) and
-  re-ingest falls back to the folder ACL or the default.
+  form. A thread with multiple reader sets is split across files to preserve each ACL. The additional files get
+  distinct paths and therefore new source ids on re-ingest.
 - A render shows only what the rendering principal can read, so render with the key of the person who owns the vault.
 
 ## Slack
@@ -137,7 +139,7 @@ Records say `channel:C07`; who is in C07 is decided at the gateway. The connecto
 with Slack users already mapped to Smartware principal ids), and the gateway must give each user the group
 `channel:<id>` for every channel they are in. A principal holding the group `channel:C07` holds the token
 `channel:C07` (spec §6.1, M77). When someone leaves a channel, the next sync drops them from the file and they lose
-every message and every summary derived from the channel at once, with no record rewritten. Three ways to wire it:
+every message and every summary derived from the channel at once, with no record rewritten. In addition to the gateway flags above, these options are available.
 
 1. **Embedded gateway (what the tests do).** Wrap the authenticator:
    ```js
@@ -158,7 +160,7 @@ every message and every summary derived from the channel at once, with no record
 
 Do not also grant `channel:` groups statically: the resolver adds groups, it never removes them.
 
-`principalResolver` maps a Slack user id to an Smartware principal id. You supply it (for example from `users.info` emails
+`principalResolver` maps a Slack user id to a Smartware principal id. You supply it (for example from `users.info` emails
 to your IdP's subject ids, looked up in the connector process). Users it returns `null` for stay as a raw `actor`
 and are never given channel tokens.
 
@@ -198,16 +200,7 @@ against local fixtures and a fake Slack API, never the real Slack.
 
 ## Known limits and open work
 
-- **Server-side scope binding.** The scope prefix is enforced by the SDK, not by the gateway. A key-to-scope binding
-  in `smartware serve` would make it a hard boundary.
-- **Content de-duplication (engine).** The engine de-duplicates a write against an identical record by the same writer
-  with the same thread, actor, content and readers, even when an idempotency key is given. Two identical Slack
-  messages from one person in one channel (say, two "ok"s) become one record. The runner detects this, reports it as
-  `deduplicated`, and never updates or forgets the other item's record through it. An upsert whose new content equals
-  another record's is folded the same way inside the engine. Fixing this belongs in the engine.
 - **Forget needs read access**, which is why the connector reads its own records (see the trust model).
 - **Slack.** Deletions and edits are seen only inside the re-scan window; replies to a thread whose parent is older
   than the window are not picked up; archived channels and channels the bot leaves stop syncing (their members lose
   the channel token). Enterprise Grid, shared channels, files and message attachments are not handled.
-- **Membership resolver in `smartware serve`.** The CLI has no flag for it yet; today it needs an embedded gateway or the
-  OIDC or key routes above.

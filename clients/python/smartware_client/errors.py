@@ -6,7 +6,7 @@ server and never contain tokens; the client never adds request bodies to them.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Optional, Type
+from typing import Any
 
 
 class SmartwareError(Exception):
@@ -18,12 +18,12 @@ class SmartwareError(Exception):
 
     code: str = "error"
 
-    def __init__(self, code: Optional[str] = None, message: str = "", status: Optional[int] = None,
-                 details: Optional[Dict[str, Any]] = None, request_id: Optional[str] = None) -> None:
+    def __init__(self, code: str | None = None, message: str = "", status: int | None = None,
+                 details: dict[str, Any] | None = None, request_id: str | None = None) -> None:
         self.code = code or type(self).code
         self.message = message
         self.status = status
-        self.details: Dict[str, Any] = dict(details or {})
+        self.details: dict[str, Any] = dict(details or {})
         self.request_id = request_id
         super().__init__(f"{self.code}: {message}" if message else self.code)
 
@@ -89,7 +89,7 @@ class TransportError(SmartwareError):
     code = "transport"
 
 
-ERRORS: Dict[str, Type[SmartwareError]] = {c.code: c for c in (
+ERRORS: dict[str, type[SmartwareError]] = {c.code: c for c in (
     UnsupportedParameterError, InvalidParameterError, VersionConflictError, ForbiddenError, NotFoundError,
     BudgetTooSmallError, RateLimitedError, UnauthorizedError, PayloadTooLargeError, DegradedError,
     UnavailableError, InternalError, TransportError)}
@@ -98,7 +98,7 @@ _BY_STATUS = {400: "invalid_parameter", 401: "unauthorized", 403: "forbidden", 4
               409: "version_conflict", 413: "payload_too_large", 429: "rate_limited", 503: "unavailable"}
 
 
-def error_from_response(status: int, body: Any, request_id: Optional[str] = None) -> SmartwareError:
+def error_from_response(status: int, body: Any, request_id: str | None = None) -> SmartwareError:
     """Build the typed error for an HTTP error response. Unknown codes become a plain ``SmartwareError``."""
     code, message, details = None, "", {}
     if isinstance(body, dict) and isinstance(body.get("error"), dict):

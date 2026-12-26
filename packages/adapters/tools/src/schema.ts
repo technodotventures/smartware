@@ -24,7 +24,7 @@ export function validate(value: unknown, s: JsonSchema, where: string): void {
       if (value === null || typeof value !== "object" || Array.isArray(value)) bad("expected an object");
       const o = value as Record<string, unknown>;
       const props = s.properties ?? {};
-      const extra = Object.keys(o).filter((k) => !(k in props));
+      const extra = Object.keys(o).filter((k) => !Object.hasOwn(props, k));
       if (extra.length) throw new SmartwareError("unsupported_parameter", `${where}: unsupported parameter(s) ${extra.join(", ")}`, 0, { parameters: extra });
       for (const k of s.required ?? []) if (o[k] === undefined) bad(`${k} is required`);
       for (const [k, sub] of Object.entries(props)) if (o[k] !== undefined) validate(o[k], sub, `${where}.${k}`);
@@ -58,6 +58,8 @@ export function validate(value: unknown, s: JsonSchema, where: string): void {
 /** The structural part of Zod this kit uses. Pass your own `z` (from "zod"); nothing here imports it. */
 export interface ZodLike {
   object(shape: Record<string, any>): any;
+  strictObject(shape: Record<string, any>): any;
+  int(): any;
   string(): any;
   number(): any;
   boolean(): any;
@@ -70,8 +72,8 @@ export function toZod(s: JsonSchema, z: ZodLike): any {
   let out: any;
   switch (s.type) {
     case "object": {
-      out = z.object(toZodShape(s, z));
-      if (s.additionalProperties === false && typeof out.strict === "function") out = out.strict();
+      const shape = toZodShape(s, z);
+      out = s.additionalProperties === false ? z.strictObject(shape) : z.object(shape);
       break;
     }
     case "string":
@@ -80,8 +82,7 @@ export function toZod(s: JsonSchema, z: ZodLike): any {
       break;
     case "integer":
     case "number":
-      out = z.number();
-      if (s.type === "integer") out = out.int();
+      out = s.type === "integer" ? z.int() : z.number();
       if (s.minimum !== undefined) out = out.min(s.minimum);
       if (s.maximum !== undefined) out = out.max(s.maximum);
       break;

@@ -1,5 +1,6 @@
 // Regression tests for the third audit (results/AUDIT3.md). Each test is one finding's reproduction, turned into an
 // assertion of the fixed behaviour.
+import { request } from "./mcp.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -10,8 +11,7 @@ import { join } from "node:path";
 import { ApiEncoder, HashingEncoder, Principal, Service, SqliteStore, chooseRanker } from "@technodotventures/smartware-core";
 import { Gateway, routeTemplate } from "../dist/http.js";
 import { Log } from "../dist/log.js";
-import { McpSession } from "../dist/mcp.js";
-import { mem0Route } from "../dist/mem0.js";
+import { McpServer } from "../dist/mcp.js";
 
 const enc = new HashingEncoder();
 const params = chooseRanker("auto", enc.name).params;
@@ -21,6 +21,30 @@ const P = (id, groups = [], tenant = "t1") => new Principal(id, groups, tenant);
 const star = (t) => new Principal("root", ["*"], t);
 const auditor = (t) => new Principal("aud", ["auditor", "*"], t);
 const code = async (p) => { try { await p; return "ok"; } catch (e) { return e.code ?? String(e); } };
+
+test("stale secondary indexes are rebuilt from records on the next tenant write", async () => {
+  const path = tmpdb(), alice = P("alice");
+  const doc = { content: "Lisbon", kind: "fact", claim: { subject: "Jane|Mary", predicate: "home", object: "Lisbon" } };
+  let s = open(path);
+  const { ids } = await s.remember({ memories: [doc] }, alice);
+  await s.close();
+  const store = new SqliteStore(path);
+  store.db.prepare("UPDATE claims SET key = ?").run("jane|mary|home");
+  store.db.prepare("UPDATE dedup SET hkey = ?").run(JSON.stringify(["content", "t1", "alice", null, [], "stale"]));
+  store.close();
+
+  for (let i = 0; i < 2; i++) {
+    s = open(path);
+    assert.deepEqual((await s.history("Jane|Mary", "home", alice)).versions.map((v) => v.id), ids);
+    assert.deepEqual((await s.history("Jane", "Mary|home", alice)).versions, []);
+    assert.deepEqual((await s.remember({ memories: [doc] }, alice)).ids, ids);
+    await s.close();
+  }
+  const repaired = new SqliteStore(path);
+  assert.equal(repaired.db.prepare("SELECT * FROM claims").all().length, 1);
+  assert.equal(repaired.db.prepare("SELECT * FROM dedup").all().length, 1);
+  repaired.close();
+});
 
 test("a failed write keeps the in-memory audit log", async () => {
   const s = open(null), a = P("alice");
@@ -208,33 +232,14 @@ test("reflect honours scope and rejects kinds it cannot produce", async () => {
 
 test("MCP tool arguments are type-checked", async () => {
   const s = open(null), pr = P("alice");
-  const m = new McpSession(s, pr, { toolsets: ["safe"], defaultReaders: "self" });
-  const call = async (name, args) => (await m.handle({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } })).result;
+  const m = new McpServer(s, pr, { toolsets: ["safe"], defaultReaders: "self" });
+  const call = async (name, args) => (await m.handle(request(1, "tools/call", { name, arguments: args }))).result;
   for (const args of [{ query: "paris", budget_tokens: 120.9 }, { query: "paris", include_history: "false" }, { query: "paris", budget_tokens: "300" }]) {
     const r = await call("smartware_recall", args);
     assert.equal(r.isError, true, JSON.stringify(args));
     assert.equal(r.structuredContent.error.code, "invalid_parameter");
   }
   assert.equal((await call("smartware_recall", { query: "paris", budget_tokens: 300 })).isError, false);
-});
-
-test("mem0 PUT keeps the record's other fields and gets fresh derived meta", async () => {
-  const s = open(null), pr = P("alice");
-  const call = async (method, path, body) => {
-    let out;
-    const url = new URL("http://x" + path);
-    await mem0Route(s, pr, { method }, {}, url.pathname.split("/").filter(Boolean), url, async () => body ?? {}, (st, b) => { out = { st, b }; });
-    return out;
-  };
-  await s.remember({ memories: [{ id: "k", content: "I met Gandalf in Rivendell yesterday", event_time: "2026-10-10T09:00:00Z", valid_from: "2026-10-10", meta: { tag: "keep" } }] }, pr);
-  const put = await call("PUT", "/mem0/v1/memories/k", { text: "Lunch with Bob in Paris next Friday" });
-  assert.equal(put.st, 200);
-  const after = (await s.get(["k"], pr)).memories[0];
-  assert.equal(after.content, "Lunch with Bob in Paris next Friday");
-  assert.equal(after.event_time, "2026-10-10T09:00:00");
-  assert.equal(after.valid_from, "2026-10-10T00:00:00");
-  assert.equal(after.meta.tag, "keep");
-  assert.ok(!(after.meta.entities ?? []).includes("Gandalf"));
 });
 
 test("remote embeddings: purge deletes stored vectors; an outage degrades recall and fails writes with 503", async () => {
@@ -258,6 +263,7 @@ test("remote embeddings: purge deletes stored vectors; an outage degrades recall
     const sha = createHash("sha256").update("alice: my bank PIN is 4921").digest("hex");
     const has = () => Boolean(s.store.db.prepare("SELECT 1 FROM vectors WHERE text_sha = ?").get(sha));
     assert.equal(has(), true);
+    await s.store.putVector("other-provider", sha, new Float32Array([1, 0]));
     await s.forget({ ids: ["x"], mode: "purge" }, a);
     assert.equal(has(), false);
     down = true;
@@ -425,4 +431,33 @@ test("bundles: entries may not overlap or run into the central directory, and th
   bad.writeUInt32LE(0, second + 42);
   assert.throws(() => readZip(bad), /overlap|corrupt|checksum/);
   assert.throws(() => verifyBundle(new Map([["manifest.json", Buffer.from("{}")], ["memories.jsonl", Buffer.from("")]])), /must list memories.jsonl/);
+});
+
+test("the embedding cache rejects malformed batches before publishing any vector", async () => {
+  const responses = [
+    [{ index: 0, embedding: [3, 4] }],
+    [{ index: 0, embedding: [3, 4] }, { index: 0, embedding: [1, 2] }],
+    [{ index: 0, embedding: [3, 4] }, { index: 1, embedding: [2] }],
+    [{ index: 0, embedding: [3, 4] }, { index: 1, embedding: ["1", 0] }],
+    [{ index: 1, embedding: [0, 2] }, { index: 0, embedding: [3, 4] }],
+  ];
+  const srv = createServer((req, res) => {
+    req.resume();
+    res.end(JSON.stringify({ data: responses.shift() }));
+  });
+  await new Promise((ok) => srv.listen(0, "127.0.0.1", ok));
+  try {
+    const url = `http://127.0.0.1:${srv.address().port}/embeddings`;
+    const api = new ApiEncoder(url, "fixture", 2, "SMARTWARE_TEST_UNUSED");
+    assert.notEqual(api.name, new ApiEncoder(url + "/alt", "fixture", 2).name);
+    assert.notEqual(api.name, new ApiEncoder(url, "fixture", 3).name);
+    assert.throws(() => new ApiEncoder(url, "fixture", -1));
+    for (let i = 0; i < 4; i++) {
+      await assert.rejects(api.warm(["a", "b"]), /embedding/);
+      assert.equal(api.has("a"), false);
+    }
+    await api.warm(["a", "b"]);
+    assert.deepEqual(api.embed("a"), Float32Array.from([0.6, 0.8]));
+    assert.deepEqual(api.embed("b"), Float32Array.from([0, 1]));
+  } finally { srv.close(); }
 });

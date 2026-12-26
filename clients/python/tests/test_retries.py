@@ -6,7 +6,6 @@ import socket
 import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Dict, List
 
 from smartware_client import SmartwareClient, RateLimitedError, TransportError, UnavailableError
 
@@ -17,9 +16,9 @@ class _Stub:
     """A tiny HTTP server that answers 503 a set number of times per route, and counts every request."""
 
     def __init__(self) -> None:
-        self.counts: Dict[str, int] = {}
-        self.fail: Dict[str, int] = {}
-        self.bodies: List[dict] = []
+        self.counts: dict[str, int] = {}
+        self.fail: dict[str, int] = {}
+        self.bodies: list[dict] = []
         stub = self
 
         class H(BaseHTTPRequestHandler):

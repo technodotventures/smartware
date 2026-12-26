@@ -28,7 +28,7 @@ FAITHFUL
   (node_operations.py:906, the no-LLM path).
 
 APPROXIMATED (no LLM)
-- LLM fact extraction -> sentence units per turn (bench.text.sentences), fragments < 4 words merged into
+- LLM fact extraction -> sentence units per turn (smartware.text.sentences), fragments < 4 words merged into
   the previous sentence; first-person pronouns rewritten to the speaker name (I/me/my/mine/myself, I'm,
   I've, I'll, I'd); sentences with no detected entity are prefixed "<speaker>: ". No relation-type name
   is indexed (Graphiti's fulltext index covers e.name + e.fact).
@@ -76,7 +76,7 @@ from datetime import timezone
 import numpy as np
 
 from bench.system import Item, System
-from bench.text import STOPWORDS, sentences, words
+from smartware.text import STOPWORDS, sentences, words
 
 DEFAULT_MIN_SCORE = 0.6           # Graphiti, on (1+cos)/2
 RAW_COS_MIN = 2 * DEFAULT_MIN_SCORE - 1  # = 0.2 raw cosine

@@ -3,7 +3,6 @@
 //   smartware eval --data set.swbench.jsonl [--systems smartware,bm25,dense] [--encoder ...] [--ranker auto]
 //            [--reader openai:<model>@<base-url> | anthropic:<model>] [--reader-key-env SMARTWARE_EVAL_KEY]
 //            [--judge same|openai:...|anthropic:...] [--qa-budget 2000] [--limit N] [--out results/]
-//   smartware eval --data questions.jsonl --url <server> --token-env SMARTWARE_TOKEN   (a live deployment: questions only)
 //
 // Input (smartware-bench-1, one haystack per line): {"memories": [{id, content, actor, role, thread, seq, observed_at, meta}],
 // "questions": [{id, question, as_of, answer, evidence: [memory ids], category}]}. tools/eval/export_bench.py writes
@@ -11,22 +10,22 @@
 //
 // Every run reports BM25 over raw units and dense retrieval as baselines, and (with a reader) the gold-evidence
 // ceiling, so a weak reader shows up as a low ceiling rather than a bad memory system. Every number comes with a 95%
-// paired bootstrap interval. Data never leaves the machine except to the reader endpoint you configure; keys come
-// only from the environment and are never logged or written.
+// paired bootstrap interval. Remote encoders, readers and judges receive data when configured.
 import { createReadStream, mkdirSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
-import { BM25, chooseRanker, Engine, isoformat, loadEncoder, memoryFromJson, parseTime, recallRequest, strftime, terms,
+import { BM25, chatModelFrom, chooseRanker, Engine, loadEncoder, memoryFromJson, parseTime, recallRequest, strftime, terms,
   type Encoder } from "@technodotventures/smartware-core";
 
 type Json = Record<string, any>;
 export interface Item { ids: string[]; text: string }
 export interface Question { id: string; question: string; as_of: string | null; answer: string; evidence: string[]; evidence_threads?: string[]; category?: string }
 export interface Haystack { id: string; memories: Json[]; questions: Question[] }
-export const BUDGETS = [500, 1000, 2000, 4000];
+const metrics = ["recall@500", "recall@1000", "recall@2000", "e_recall@1000", "ans@500", "ans@1000", "ans@2000", "sess_all@5", "mrr", "qa"];
+const BUDGETS = [500, 1000, 2000, 4000];
 
 // ------------------------------------------------------------ metrics (bench/metrics.py, primary track)
-export const chars4 = (t: string) => Math.max(1, Math.floor(([...t].length + 3) / 4));
+const chars4 = (t: string) => Math.max(1, Math.floor(([...t].length + 3) / 4));
 
 export function pack(items: Item[], budget: number): { covered: Set<string>; used: number; kept: Item[] } {
   const covered = new Set<string>();
@@ -39,7 +38,13 @@ export function pack(items: Item[], budget: number): { covered: Set<string>; use
     it.ids.forEach((x) => covered.add(x));
     kept.push(it);
   }
-  if (!kept.length && items.length) { covered.add(items[0]!.ids[0]!); kept.push(items[0]!); used = budget; }
+  if (!kept.length && items.length && budget > 0) {
+    const first = items[0]!;
+    const ids = first.ids.slice(0, 1);
+    ids.forEach((id) => covered.add(id));
+    kept.push({ ids, text: Array.from(first.text).slice(0, budget * 4).join("") });
+    used = budget;
+  }
   return { covered, used, kept };
 }
 
@@ -105,19 +110,18 @@ export function bootstrap(xs: number[], base?: number[], n = 2000, seed = 7): { 
 }
 
 // ------------------------------------------------------------ systems
-interface System { name: string; build(h: Haystack): void; retrieve(q: Question, k: number): Item[] }
+interface System { name: string; build(h: Haystack): void | Promise<void>; retrieve(q: Question, k: number): Item[] }
 
 function smartwareSystem(enc: Encoder, ranker: string): System {
   const { params } = chooseRanker(ranker, enc.name);
   let eng: Engine;
   return {
     name: "smartware",
-    build(h) {
+    async build(h) {
       eng = new Engine(enc, params);
-      eng.remember(h.memories.map((d) => {
-        const m = memoryFromJson({ kind: "event", ...d, meta: { ...(d.meta ?? {}), _idempotency_key: d.id } });
-        return m;
-      }));
+      const memories = h.memories.map((d) => memoryFromJson({ kind: "event", ...d, meta: { ...d.meta, _idempotency_key: d.id } }));
+      await enc.warm?.([...memories.flatMap((m) => eng.textsFor(m)), ...h.questions.map((q) => q.question)]);
+      eng.remember(memories);
     },
     retrieve(q, k) {
       const pack = eng.recall(recallRequest({ query: q.question, as_of: q.as_of ? parseTime(q.as_of) : null, budget_tokens: null, max_items: k }));
@@ -147,7 +151,13 @@ function denseSystem(enc: Encoder): System {
   let units: Json[], texts: string[], E: Float32Array[];
   return {
     name: "dense",
-    build(h) { units = h.memories; texts = units.map(fmtUnit); E = units.map((d) => enc.embed(`${d.actor ?? ""}: ${d.content}`)); },
+    async build(h) {
+      units = h.memories;
+      texts = units.map(fmtUnit);
+      const inputs = units.map((d) => `${d.actor ?? ""}: ${d.content}`);
+      await enc.warm?.([...inputs, ...h.questions.map((q) => q.question)]);
+      E = inputs.map((text) => enc.embed(text));
+    },
     retrieve(q, k) {
       const qv = enc.embed(q.question);
       const s = E.map((e) => { let x = 0; for (let j = 0; j < e.length; j++) x += e[j]! * qv[j]!; return x; });
@@ -174,53 +184,36 @@ export function modelFrom(spec: string, keyEnv: string): Model {
     const model = spec.slice(10);
     return { name: spec, async complete(system, user, maxTokens) {
       if (!key) throw new Error(`set ${keyEnv} for the reader`);
-      const r = await retryFetch("https://api.anthropic.com/v1/messages", { method: "POST", headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
-        body: JSON.stringify({ model, max_tokens: maxTokens, temperature: 0, system, messages: [{ role: "user", content: user }] }) });
+      const r = await fetch("https://api.anthropic.com/v1/messages", { method: "POST", redirect: "error", signal: AbortSignal.timeout(120_000), headers: { "x-api-key": key, "anthropic-version": "2023-06-01", "content-type": "application/json" },
+        body: JSON.stringify({ model, max_tokens: maxTokens, system, messages: [{ role: "user", content: user }] }) });
+      if (!r.ok) throw new Error(`model API error ${r.status}`);
       const b = await r.json() as Json;
-      return String(b.content?.[0]?.text ?? "").trim();
+      const text = b.content?.filter((part: Json) => part.type === "text").map((part: Json) => part.text).join("").trim();
+      if (!text) throw new Error("model API returned no text");
+      return text;
     } };
   }
   if (spec.startsWith("openai:")) {
-    const rest = spec.slice(7);
-    const at = rest.indexOf("@");
-    const model = at < 0 ? rest : rest.slice(0, at);
-    const base = (at < 0 ? "https://api.openai.com/v1" : rest.slice(at + 1)).replace(/\/$/, "");
+    const model = chatModelFrom(spec, key);
     return { name: spec, async complete(system, user, maxTokens) {
-      const r = await retryFetch(`${base}/chat/completions`, { method: "POST", headers: { ...(key ? { authorization: `Bearer ${key}` } : {}), "content-type": "application/json" },
-        body: JSON.stringify({ model, temperature: 0, max_tokens: maxTokens, messages: [{ role: "system", content: system }, { role: "user", content: user }] }) });
-      const b = await r.json() as Json;
-      return String(b.choices?.[0]?.message?.content ?? "").trim();
+      const result = await model.complete([{ role: "system", content: system }, { role: "user", content: user }], { maxTokens });
+      return result.text.trim();
     } };
   }
   throw new Error(`unknown reader ${spec}: use openai:<model>[@<base-url>] or anthropic:<model>`);
 }
 
-async function retryFetch(url: string, init: RequestInit): Promise<Response> {
-  for (let a = 0; ; a++) {
-    const r = await fetch(url, init);
-    if (r.ok) return r;
-    if (r.status === 401 || r.status === 403 || r.status === 402) throw new Error(`the model API refused the request (${r.status}): check the key and credit`);
-    if (a >= 5) throw new Error(`model API error ${r.status}`);
-    await new Promise((ok) => setTimeout(ok, 2 ** a * 500 * (0.5 + Math.random())));
-  }
-}
-
-async function mapLimit<T, R>(xs: T[], n: number, fn: (x: T, i: number) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(xs.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(n, xs.length) }, async () => { for (;;) { const i = next++; if (i >= xs.length) return; out[i] = await fn(xs[i]!, i); } }));
-  return out;
-}
-
 // ------------------------------------------------------------ runner
 export async function readSet(path: string, limit?: number): Promise<Haystack[]> {
+  if (limit !== undefined && (!Number.isSafeInteger(limit) || limit < 1)) throw new Error("limit must be a positive integer");
   const out: Haystack[] = [];
   let nq = 0;
   const rl = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
   for await (const line of rl) {
+    if (limit !== undefined && nq >= limit) break;
     if (!line.trim()) continue;
     const h = JSON.parse(line) as Haystack;
-    if (limit !== undefined) { if (nq >= limit) break; h.questions = h.questions.slice(0, limit - nq); }
+    if (limit !== undefined) h.questions = h.questions.slice(0, limit - nq);
     nq += h.questions.length;
     out.push(h);
   }
@@ -230,6 +223,12 @@ export async function readSet(path: string, limit?: number): Promise<Haystack[]>
 export interface EvalOptions { systems: string[]; encoder: string; ranker: string; k: number; reader?: Model; judge?: Model; qaBudget: number; concurrency: number }
 
 export async function runEval(sets: Haystack[], o: EvalOptions): Promise<{ rows: Json[]; summary: Json }> {
+  for (const [name, value] of Object.entries({ k: o.k, qaBudget: o.qaBudget, concurrency: o.concurrency })) {
+    if (!Number.isSafeInteger(value) || value < 1) throw new Error(`${name} must be a positive integer`);
+  }
+  if (!o.systems.length || new Set(o.systems).size !== o.systems.length) throw new Error("expected distinct retrieval systems");
+  if (o.judge && !o.reader) throw new Error("a judge needs a reader");
+  if (!sets.some(h => h.questions.length)) throw new Error("no evaluation questions");
   const enc = loadEncoder(o.encoder);
   const systems: System[] = o.systems.map((s) => s === "smartware" ? smartwareSystem(enc, o.ranker) : s === "bm25" ? bm25System() : s === "dense" ? denseSystem(enc) : (() => { throw new Error(`unknown system ${s}`); })());
   const rows: Json[] = [];
@@ -238,7 +237,7 @@ export async function runEval(sets: Haystack[], o: EvalOptions): Promise<{ rows:
     const unitThread = new Map(h.memories.map((d) => [d.id, String(d.thread ?? "")]));
     const unitFmt = new Map(h.memories.map((d) => [d.id, fmtUnit(d)]));
     for (const s of systems) {
-      s.build(h);
+      await s.build(h);
       for (const q of h.questions) {
         const items = s.retrieve(q, o.k);
         const m = scoreQuery(items, new Set(q.evidence), q.answer, unitText, unitThread, q.evidence_threads);
@@ -246,22 +245,37 @@ export async function runEval(sets: Haystack[], o: EvalOptions): Promise<{ rows:
         rows.push({ system: s.name, haystack: h.id, qid: q.id, category: q.category ?? "", ...m, _q: q, _ctx: ctx });
       }
     }
+    enc.trim?.();
     if (o.reader) for (const q of h.questions) rows.push({ system: "ceiling", haystack: h.id, qid: q.id, category: q.category ?? "", _q: q,
       _ctx: q.evidence.map((e) => unitFmt.get(e) ?? "").join("\n\n") });
   }
   if (o.reader) {
     const judge = o.judge ?? o.reader;
-    await mapLimit(rows, o.concurrency, async (r) => {
+    const reader = o.reader;
+    let next = 0, stopped = false;
+    async function work() {
+      while (!stopped && next < rows.length) {
+        const r = rows[next++]!;
+        try {
+          await grade(r);
+        } catch (e) {
+          stopped = true;
+          throw e;
+        }
+      }
+    }
+    async function grade(r: Json) {
       const q = r._q as Question;
-      r.answer = await o.reader!.complete(READER, `Question: ${q.question}\nAsked on: ${q.as_of ?? "unknown"}\n\nMEMORY CONTEXT:\n${r._ctx || "(empty)"}`, 200);
+      r.answer = await reader!.complete(READER, `Question: ${q.question}\nAsked on: ${q.as_of ?? "unknown"}\n\nMEMORY CONTEXT:\n${r._ctx || "(empty)"}`, 200);
+      if (stopped) return;
       const v = await judge.complete(JUDGE, `Question: ${q.question}\nQuestion type: ${q.category ?? ""}\nGold answer: ${q.answer}\nCandidate answer: ${r.answer}`, 5);
       r.qa = v.toUpperCase().startsWith("CORRECT") ? 1 : 0;
-    });
+    }
+    await Promise.all(Array.from({ length: Math.min(o.concurrency, rows.length) }, work));
   }
   // summary: per system, every metric with a 95% interval; differences paired against the first system
   const bySys = new Map<string, Json[]>();
   for (const r of rows) { let a = bySys.get(r.system); if (!a) bySys.set(r.system, (a = [])); a.push(r); }
-  const metrics = ["recall@500", "recall@1000", "recall@2000", "e_recall@1000", "ans@500", "ans@1000", "ans@2000", "sess_all@5", "mrr", "qa"];
   const summary: Json = { questions: (bySys.get(o.systems[0]!) ?? []).length, systems: {}, reader: o.reader?.name ?? null, judge: (o.judge ?? o.reader)?.name ?? null,
     encoder: enc.name, ranker: chooseRanker(o.ranker, enc.name).name, budgets: BUDGETS, qa_budget: o.qaBudget };
   const ref = bySys.get(o.systems[0]!) ?? [];
@@ -284,15 +298,14 @@ export async function runEval(sets: Haystack[], o: EvalOptions): Promise<{ rows:
 }
 
 function table(summary: Json): string {
-  const ms = ["recall@500", "recall@1000", "recall@2000", "e_recall@1000", "ans@500", "ans@1000", "ans@2000", "sess_all@5", "mrr", "qa"];
   const pct = (x: Json | undefined) => (x ? `${(100 * x.mean).toFixed(1)} [${(100 * x.lo).toFixed(1)}, ${(100 * x.hi).toFixed(1)}]` : "");
-  const head = ["system", ...ms.filter((m) => Object.values(summary.systems).some((s: any) => s[m]))];
+  const head = ["system", ...metrics.filter((m) => Object.values(summary.systems).some((s: any) => s[m]))];
   const lines = [head.join(" | "), head.map(() => "---").join(" | ")];
   for (const [name, s] of Object.entries(summary.systems) as Array<[string, Json]>) lines.push([name, ...head.slice(1).map((m) => pct(s[m]))].join(" | "));
   return lines.join("\n");
 }
 
-export async function evalCmd(_pos: string[], f: Record<string, any>): Promise<number> {
+export async function evalCmd(f: Record<string, any>): Promise<number> {
   const data = typeof f.data === "string" ? f.data : null;
   if (!data) { process.stderr.write("smartware eval --data <set.swbench.jsonl> (see tools/eval/export_bench.py)\n"); return 2; }
   const sets = await readSet(data, f.limit ? Number(f.limit) : undefined);
@@ -314,6 +327,5 @@ export async function evalCmd(_pos: string[], f: Record<string, any>): Promise<n
     writeFileSync(join(f.out, "per_question.jsonl"), rows.map((r) => JSON.stringify(Object.fromEntries(Object.entries(r).filter(([k]) => !k.startsWith("_"))))).join("\n") + "\n");
     process.stdout.write(`wrote ${join(f.out, "summary.json")} and per_question.jsonl\n`);
   }
-  void isoformat;
   return 0;
 }

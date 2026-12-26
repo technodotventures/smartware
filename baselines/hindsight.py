@@ -115,7 +115,7 @@ from datetime import datetime, timedelta
 import numpy as np
 
 from bench.system import Item, System
-from bench.text import STOPWORDS, count_tokens, stem, terms
+from smartware.text import STOPWORDS, count_tokens, stem, terms
 
 # ---------------------------------------------------------------- constants (Hindsight defaults)
 BUDGETS = {"low": 100, "mid": 300, "high": 1000}       # recall_budget_fixed_*

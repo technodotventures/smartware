@@ -1,7 +1,7 @@
 // Scale benchmark for the product engine: one tenant with N memories (real LongMemEval-S turns), SQLite store.
 // Measures write throughput, cold start (process restart: load from the store, first recall builds the index),
 // warm recall latency (p50/p95) and resident memory.
-//   node tools/bench/scale.mjs <set.swbench.jsonl> <N> [encoder spec]
+//   bun tools/bench/scale.mjs <set.swbench.jsonl> <N> [encoder spec]
 import { createReadStream, mkdtempSync, rmSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";

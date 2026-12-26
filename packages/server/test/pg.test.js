@@ -14,7 +14,7 @@ import { Log } from "../dist/log.js";
 const PG = process.env.SMARTWARE_TEST_PG;
 const skip = PG ? false : "set SMARTWARE_TEST_PG to run the Postgres tests";
 const enc = new HashingEncoder();
-const BIN = new URL("../bin/smartware.js", import.meta.url).pathname;
+const BIN = join(import.meta.dirname, "../bin/smartware.js");
 
 function schemaUrl(schema) {
   const u = new URL(PG);
@@ -151,7 +151,7 @@ test("TLS: verify-full accepts the server's certificate with its CA and refuses 
 });
 
 // ------------------------------------------------------------ fourth audit (results/AUDIT4.md)
-test("a write in flight holds its tenant: a takeover waits for the commit, and the lease then runs from the commit", { skip }, async () => {
+test("a write in flight holds its tenant: a takeover waits for the commit, and the lease then runs from the commit", { skip, timeout: 15_000 }, async () => {
   const sc = fresh();
   const a = svc(sc, { node: "node-a", leaseMs: 3000 }), b = svc(sc, { node: "node-b", leaseMs: 3000 });
   await a.remember({ memories: [{ id: "k1", content: "first fact by a" }] }, A());
@@ -172,7 +172,7 @@ test("a write in flight holds its tenant: a takeover waits for the commit, and t
   await a.close(); await b.close();
 });
 
-test("a verb longer than the lease still commits when no other node wants the tenant", { skip }, async () => {
+test("a verb longer than the lease still commits when no other node wants the tenant", { skip, timeout: 15_000 }, async () => {
   const slow = new HashingEncoder();
   let delay = 0;
   slow.warm = async () => { if (delay) await new Promise((r) => setTimeout(r, delay)); };

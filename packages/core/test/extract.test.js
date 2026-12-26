@@ -2,7 +2,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { HashingEncoder, Principal, Service, openAiCompatible } from "../dist/index.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { HashingEncoder, Principal, Service, SqliteStore, openAiCompatible } from "../dist/index.js";
 
 const A = new Principal("alice", [], "acme");
 
@@ -34,6 +37,30 @@ async function finished(s, job) {
 const say = async (s, content, seq, role = "user", when = "2026-03-02T09:00:00Z") =>
   (await s.remember({ memories: [{ content, role, actor: role === "user" ? "Morgan" : "assistant", thread: "chat", seq,
     event_time: when, readers: ["principal:alice"] }] }, A)).ids[0];
+
+test("close drains extraction and persists the final result for its owner", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "smartware-extract-"));
+  const open = (model) => new Service(new HashingEncoder(), { store: new SqliteStore(join(dir, "db")), model });
+  const model = scripted([{ memories: [{ op: "add", kind: "fact", content: "The office is in Lisbon." }] }]);
+  const complete = model.complete;
+  model.complete = async (messages) => {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    return complete(messages);
+  };
+  try {
+    const s = open(model);
+    const msg = await say(s, "Our office is in Lisbon", 1);
+    const { job } = await s.reflect({ kinds: ["fact"], ids: [msg] }, A);
+    await s.close();
+    const reopened = open();
+    try {
+      const result = await reopened.job(job, A);
+      assert.equal(result.status, "completed");
+      assert.equal(result.created.length, 1);
+      await assert.rejects(reopened.job(job, new Principal("bob", [], "acme")), { code: "not_found" });
+    } finally { await reopened.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("a rule the user states becomes active standing context, derived from the message", async () => {
   const model = scripted([{ memories: [{ op: "add", kind: "procedure",
@@ -70,7 +97,7 @@ test("a later message that changes a rule replaces it; the old version is no lon
   const r = await s.recall({ query: "where do release notes go", as_of: "2026-09-01T00:00:00Z", budget: { tokens: 400 } }, A);
   const standing = r.items.filter((i) => i.standing).map((i) => i.text).join("\n");
   assert.match(standing, /#product-updates/);
-  assert.ok(!r.items.some((i) => i.validity === "current" && /go only to #eng-releases\.$/.test(i.text)));
+  assert.ok(!r.items.some((i) => i.validity === "current" && i.text.endsWith('go only to #eng-releases.')));
   // time travel: before the change, the old rule was the current one
   const then = await s.recall({ query: "where do release notes go", as_of: "2026-03-01T00:00:00Z", budget: { tokens: 400 } }, A);
   assert.ok(then.items.some((i) => i.standing && /only to #eng-releases/.test(i.text)));
@@ -134,6 +161,7 @@ test("openAiCompatible: JSON mode, provider-reported cost, retry on 5xx, refusal
     const out = await m.complete([{ role: "user", content: "hi" }], { json: true });
     assert.equal(out.text, "{\"memories\": []}");
     assert.deepEqual(out.usage, { model: "m-1", input_tokens: 12, cached_input_tokens: 4, output_tokens: 3, cost_usd: 0.0002 });
+    assert.equal(lastBody.max_completion_tokens, 1200);
     assert.deepEqual(lastBody.response_format, { type: "json_object" });
     assert.deepEqual(lastBody.thinking, { type: "disabled" });
     assert.equal(calls, 2);
@@ -160,4 +188,14 @@ test("a change to a rule a person wrote is proposed, not applied, until someone 
   await s.approve(draft.id, A);
   const [old] = (await s.get([rule], A)).memories;
   assert.deepEqual([old.status, old.superseded_by], ["superseded", draft.id]);
+});
+
+test("credit and quota responses stop model requests immediately", async () => {
+  for (const status of [402, 429]) {
+    let attempts = 0;
+    const model = openAiCompatible({ baseUrl: "https://fixture.invalid", model: "test",
+      fetchImpl: async () => { attempts++; return new Response("{}", { status }); } });
+    await assert.rejects(model.complete([{ role: "user", content: "sample" }]), /refused/);
+    assert.equal(attempts, 1);
+  }
 });

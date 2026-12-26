@@ -4,9 +4,28 @@
 //
 // Writes are incremental: each verb collects a journal of what it changed and flush() writes exactly that, in one
 // transaction. Tenants load lazily, so a hosted instance holds only the tenants it is serving.
-import { createRequire } from "node:module";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { backup, DatabaseSync, type StatementSync } from "node:sqlite";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+
+/** Publish a complete private file. Only the writer that created the staging file may replace or remove it. */
+export function writeJsonAtomic(path: string, value: unknown, beforeRename?: () => void) {
+  const tmp = `${path}.pending`;
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    try {
+      writeFileSync(fd, JSON.stringify(value, null, 1) + "\n");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    beforeRename?.();
+    renameSync(tmp, path);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
+}
 
 export const SCHEMA = "smartware-store-1";
 
@@ -33,28 +52,10 @@ CREATE TABLE IF NOT EXISTS feedback (seq INTEGER PRIMARY KEY, tenant TEXT NOT NU
 CREATE TABLE IF NOT EXISTS counters (tenant TEXT PRIMARY KEY, tmut INTEGER NOT NULL, tcount INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS vectors (encoder TEXT NOT NULL, text_sha TEXT NOT NULL, vec BLOB NOT NULL,
                                     PRIMARY KEY (encoder, text_sha));
+CREATE INDEX IF NOT EXISTS vectors_text ON vectors (text_sha);
 `;
 
 type Row = Record<string, any>;
-
-let sqliteMod: any;
-function sqlite(): any {
-  if (!sqliteMod) {
-    // node:sqlite prints an ExperimentalWarning on load (Node 22-24); keep the server's stderr clean.
-    const orig = process.emitWarning;
-    process.emitWarning = ((w: any, ...rest: any[]) => {
-      const type = typeof rest[0] === "string" ? rest[0] : rest[0]?.type;
-      if (type === "ExperimentalWarning" && String(w).includes("SQLite")) return;
-      return (orig as any).call(process, w, ...rest);
-    }) as typeof process.emitWarning;
-    try {
-      sqliteMod = createRequire(import.meta.url)("node:sqlite");
-    } finally {
-      process.emitWarning = orig;
-    }
-  }
-  return sqliteMod;
-}
 
 export interface TenantRows {
   memories: Array<{ iid: string; ord: number; record: string }>;
@@ -79,7 +80,7 @@ export interface StoreDelta {
   /** Shared stores: this node's write sequence, kept per tenant as a floor for the next owner. */
   wseqFloor?: number;
   edgesDel: string[];
-  vectorsDel: Array<{ encoder: string; sha: string }>;
+  vectorsDel: string[];
   memories: Array<{ iid: string; tenant: string; ord: number; record: string }>;
   deleted: string[];
   claims: Array<{ tenant: string; key: string; iids: string[] }>;
@@ -147,12 +148,11 @@ const COL: Record<string, string> = { memories: "iid", edges: "id", tombstones: 
 
 export class SqliteStore implements Store {
   readonly kind = "sqlite";
-  readonly db: any;
+  readonly db: DatabaseSync;
   get location(): string { return this.path; }
-  private st = new Map<string, any>();
+  private readonly st = new Map<string, StatementSync>();
 
   constructor(readonly path: string) {
-    const { DatabaseSync } = sqlite();
     const isNew = path !== ":memory:" && !existsSync(path);
     if (path !== ":memory:") mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path);
@@ -166,7 +166,7 @@ export class SqliteStore implements Store {
     else if (row.value !== SCHEMA) throw new Error(`${path}: store schema ${row.value}, this engine reads ${SCHEMA}`);
   }
 
-  private q(sql: string): any {
+  private q(sql: string): StatementSync {
     let s = this.st.get(sql);
     if (!s) this.st.set(sql, (s = this.db.prepare(sql)));
     return s;
@@ -202,7 +202,6 @@ export class SqliteStore implements Store {
   }
 
   async backupTo(path: string): Promise<void> {
-    const { backup } = sqlite();
     await backup(this.db, path);
     chmodSync(path, 0o600);
   }
@@ -254,7 +253,7 @@ export class SqliteStore implements Store {
     try {
       for (const [k, v] of Object.entries(d.meta)) this.q("INSERT OR REPLACE INTO smartware_meta VALUES (?, ?)").run(k, v);
       for (const id of d.edgesDel ?? []) this.q("DELETE FROM edges WHERE id = ?").run(id);
-      for (const v of d.vectorsDel ?? []) this.q("DELETE FROM vectors WHERE encoder = ? AND text_sha = ?").run(v.encoder, v.sha);
+      for (const hash of d.vectorsDel) this.q("DELETE FROM vectors WHERE text_sha = ?").run(hash);
       // deletes before inserts, so an id purged and then re-used inside one verb ends up present
       for (const i of d.deleted) this.q("DELETE FROM memories WHERE iid = ?").run(i);
       for (const m of d.memories) this.q("INSERT OR REPLACE INTO memories VALUES (?, ?, ?, ?)").run(m.iid, m.tenant, m.ord, m.record);

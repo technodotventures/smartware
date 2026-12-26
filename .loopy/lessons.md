@@ -3,12 +3,12 @@
 What this loop has learned, newest first. Every stage reads this file before it starts.
 Only the report stage adds to it, one short line per lesson, with the cycle it came from.
 
-- (setup) Recall numbers come from an encoder rebuilt by bench/train_encoder.py, not the shipped results/cache/dense.pkl, so they differ slightly from results/RESULTS.md. Compare only against this loop's own baseline.
-
-<!-- Example:
-- (cycle 3) Query splitting helps temporal questions; it hurt single-hop recall by 0.2.
-- (cycle 2) Index sharding broke determinism in the test suite. Don't retry without a seed fix.
--->
+- (cycle 1) LoCoMo-dev recall@500 trails recall@1000 by about eight points. Test packing changes for at least a 0.1 gain at 500 tokens with at most a 0.5 loss at 1,000 tokens.
+- (cycle 1) Check for a running sealed evaluator before starting another. The second launch on December 14 also counts as a read.
+- (cycle 1) The sealed split has passed the ten-scoring retirement threshold. Choose a fresh reserve before relying on the sealed score. The run log includes notes and combined entries, so its line count alone cannot measure reads.
+- (cycle 1) Compare sealed recall@1000 with the loop’s sealed baseline. The same commit measured 84.134 on dev and 80.405 on the sealed split.
+- (cycle 1) Test the LME-dev RRF lead over the learned ranker in both engines (85.3 versus 84.3 at 1,000 tokens, signal sig-1-1). Keep LoCoMo-dev recall@1000 at or above 84.0 and preserve the other guards.
+- (setup) Compare recall with this loop's baseline. Both runs use the same SIF encoder rebuilt by `bench/train_encoder.py`.
 
 ## Dead ends
 
@@ -17,7 +17,3 @@ The report stage adds every reverted experiment and every proposal a human close
 
 - (setup) Changing only the Python engine always fails the parity check. Every recall change goes in smartware/ and packages/core/src/ together.
 - (setup) Editing the benchmark, a baseline, a test, or the test split's data is always reverted (frozen), and so is weakening a competitor.
-
-<!-- Example:
-- (cycle 2) Cache the tokenizer per worker. Reverted at regression: p95 latency 41 -> 47 ms (tolerance 2).
--->

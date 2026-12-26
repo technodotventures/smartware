@@ -1,7 +1,6 @@
 # smartware eval
 
-Re-measure recall on your own data, with the reader you will actually use. Nothing leaves your machine except calls
-to the reader endpoint you configure; keys come only from environment variables and are never logged or written.
+Re-measure recall on your own data, with the reader you will actually use. Hashing and SIF retrieval run locally. Remote encoders receive memory text and queries. A configured reader or judge receives evaluation prompts. Use data approved for these providers and supply credentials through environment variables.
 
 ## Data
 One haystack per line (`smartware-bench-1`):
@@ -21,13 +20,13 @@ and, with a reader, for grading. The published sets: `python3 tools/eval/export_
 
 ```bash
 smartware eval --data locomo.jsonl --encoder sif:sif-ppmi-256.swenc --systems smartware,bm25,dense --out results/
-SMARTWARE_EVAL_KEY=... smartware eval --data mine.jsonl --reader openai:gpt-4o-mini --judge anthropic:claude-haiku-... --judge-key-env ANTHROPIC_API_KEY
+smartware eval --data mine.jsonl --reader "openai:$READER_MODEL" --judge "anthropic:$JUDGE_MODEL" --judge-key-env ANTHROPIC_API_KEY
 smartware eval --data mine.jsonl --reader openai:llama3.1@http://127.0.0.1:11434/v1      # a local model
 ```
 
 ## What you get
 - R@B: share of gold evidence inside a B-token context (B = 500, 1000, 2000, 4000; tokens = characters/4, greedy
-  packing). E@B counts a unit only if the packed text carries at least half its content terms. Ans@B: share of the
+  packing). When no item fits, only the truncated first item enters the context. E@B counts a unit only if the packed text carries at least half its content terms. Ans@B: share of the
   answer's terms in the context. SessAll@5, MRR.
 - With a reader: QA accuracy per system, plus the **ceiling**: the same reader given only the gold evidence. A low
   ceiling means the reader, not the memory, is the bottleneck. The blind QA in results/ showed that the lead between

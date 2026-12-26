@@ -26,8 +26,8 @@ import tempfile
 
 BENCHES = ["locomo", "lme"]
 SYSTEM = "smartware"
-HASHED = ["smartware", "bench"]
-PARAMS = ["results/smartware_params.json", "results/tuned_params.json"]  # the benchmarked rankers' fitted values
+HASHED = ["smartware", "bench", "packages/core/rankers"]
+PARAMS = ["results/smartware_params.json", "results/tuned_params.json", "results/cache/sif-ppmi-256.swenc"]
 
 
 def engine_hash():

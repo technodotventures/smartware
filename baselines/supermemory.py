@@ -108,7 +108,7 @@ from collections import defaultdict
 import numpy as np
 
 from bench.system import Item, System
-from bench.text import STOPWORDS, count_tokens, sentences, words
+from smartware.text import STOPWORDS, count_tokens, sentences, words
 
 _STATIC_PAT = re.compile(
     r"\b(i am|i'm|my name|i live|i work|i prefer|i like|i love|i hate|i'm allergic|"
@@ -348,7 +348,6 @@ class Supermemory(System):
 
         # 10 + 12: cut and dedupe
         res = []
-        chunk_rank_sids = set()
         selected_chunks = []
         for s, kind, idx, cs in cands:
             if len(res) >= self.limit:

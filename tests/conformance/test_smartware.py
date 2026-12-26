@@ -88,6 +88,35 @@ class L1Core(unittest.TestCase):
         self.assertTrue(c["replayed"])
         self.assertEqual(len(self.s.engine.mem), 1)
 
+    def test_write_options_cannot_be_coerced_or_smuggled_in_metadata(self):
+        memory = ev("blocked text", id="blocked")
+        for bad in ({}, {"memories": None}, {"memories": [], "idempotency_key": ["a"]},
+                    {"memories": [], "wait": None}, {"memories": [], "if_version": True}):
+            with self.assertRaises(SmartwareError):
+                self.s.remember(bad, ALICE)
+        request = {"memories": [memory], "idempotency_key": ""}
+        self.s.remember(request, ALICE)
+        self.assertTrue(self.s.remember(request, ALICE)["replayed"])
+        for bad in ({"dry_run": 0}, {"cascade": None}, {"reason": {}}, {"allow_reingest": "false"}):
+            with self.assertRaises(SmartwareError):
+                self.s.forget({"ids": ["blocked"], **bad}, ALICE)
+        self.s.forget({"ids": ["blocked"]}, ALICE)
+        for bad in ({"memories": [ev("blocked text")], "allow_reingest": "false"},
+                    {"memories": [ev("blocked text", meta={"allow_reingest": True})]}):
+            with self.assertRaises(SmartwareError):
+                self.s.remember(bad, ALICE)
+        restored = self.s.remember({"memories": [ev("blocked text")], "allow_reingest": True}, ALICE)
+        self.assertEqual(self.s.get(restored["ids"], ALICE)["memories"][0]["status"], "active")
+        self.assertEqual(self.s.remember(request, ALICE)["ids"], ["blocked"])
+
+    def test_version_guard_cannot_recreate_missing_records_or_partially_write(self):
+        self.s.remember({"memories": [ev("original", id="one")]}, ALICE)
+        with self.assertRaises(SmartwareError) as err:
+            self.s.remember({"memories": [ev("edited", id="one"), ev("absent", id="two")],
+                             "mode": "upsert", "if_version": 1}, ALICE)
+        self.assertEqual(err.exception.code, "version_conflict")
+        self.assertEqual([m["content"] for m in self.s.get(["one", "two"], ALICE)["memories"]], ["original"])
+
     def test_unknown_parameters_rejected(self):  # P5, §4.1, §4.2
         with self.assertRaises(SmartwareError) as e:
             self.s.remember({"memories": [ev("x")], "dreaming": True}, ALICE)
@@ -156,6 +185,21 @@ class L1Core(unittest.TestCase):
         self.assertFalse(any(i.get("standing") for i in off["items"]))
         with self.assertRaises(SmartwareError):
             self.s.recall({"query": "x", "budget": {"tokens": 100, "standing": 101}}, ALICE)
+
+    def test_field_separators_do_not_merge_records_claims_or_retraction_blocks(self):
+        a = ev("same text", actor="b|c", thread="a")
+        b = ev("same text", actor="c", thread="a|b")
+        ids = self.s.remember({"memories": [a, b]}, ALICE)["ids"]
+        self.assertEqual(len(set(ids)), 2)
+        self.s.forget({"ids": [ids[0]]}, ALICE)
+        self.assertEqual(self.s.remember({"memories": [b]}, ALICE)["ids"], [ids[1]])
+        pairs = [("x", "y|z"), ("x|y", "z")]
+        for n, (subject, predicate) in enumerate(pairs):
+            claim = {"subject": subject, "predicate": predicate, "object": str(n)}
+            self.s.remember({"memories": [{"content": f"fact {n}", "kind": "fact", "claim": claim}]}, ALICE)
+        for n, (subject, predicate) in enumerate(pairs):
+            chain = self.s.history(subject, predicate, ALICE)["versions"]
+            self.assertEqual([(v["object"], v["status"]) for v in chain], [(str(n), "active")])
 
     def test_positioned_units_with_the_same_words_stay_distinct(self):  # §4.1, P1
         a = self.s.remember({"memories": [ev("ok", thread="t", seq=1)]}, ALICE)["ids"]
@@ -377,6 +421,18 @@ class L4Adaptive(unittest.TestCase):
         r2 = self.s.reflect({"threads": ["t"]}, ADMIN)
         self.assertEqual(r2["created"], [])  # idempotent per (scope, cursor)
 
+    def test_job_results_follow_the_owner_and_current_permissions(self):
+        self.s.remember({"memories": [ev("Confidential decision", thread="team", readers=["group:sales"])]}, ADMIN)
+        result = self.s.reflect({"threads": ["team"]}, ALICE)
+        self.assertTrue(result["created"])
+        job = result["job"]
+        self.assertEqual(self.s.job(job, ALICE)["created"], result["created"])
+        with self.assertRaises(SmartwareError) as err:
+            self.s.job(job, BOB)
+        self.assertEqual(err.exception.code, "not_found")
+        restricted = Principal("alice", frozenset(), tenant="acme")
+        self.assertEqual(self.s.job(job, restricted)["created"], [])
+
     def test_reflect_supersedes_previous_summary(self):  # §4.6
         self.s.remember({"memories": [ev("first decision about pricing tiers", thread="t", seq=0)]}, ADMIN)
         first = self.s.reflect({"threads": ["t"]}, ADMIN)["created"][0]
@@ -409,6 +465,36 @@ class L4Adaptive(unittest.TestCase):
         self.assertEqual(p["items"][0]["text"], "Always reply in British English")
         self.assertLessEqual(p["tokens"], 30)
         self.assertNotIn("sushi", json.dumps(p))
+
+    def test_tied_rows_follow_insertion_order_across_thread_profile_and_reflect(self):
+        rows = [dict(id=i, content=f"Archive {i}", kind="event", tenant="acme", thread="archive",
+                     seq=0, load="always", observed_at="2024-01-01T00:00:00") for i in ("z", "a", "m")]
+        self.s.import_({"memories.jsonl": "\n".join(json.dumps(row) for row in rows)}, ADMIN)
+        for records in (self.s.thread("archive", ADMIN)["memories"],
+                        self.s.neighbours("a", 1, 1, ADMIN)["memories"],
+                        self.s.profile({"budget": {"tokens": 100}}, ADMIN)["items"]):
+            self.assertEqual([r["id"] for r in records], ["z", "a", "m"])
+        job = self.s.reflect({"threads": ["archive"]}, ADMIN)
+        summary = self.s.get(job["created"], ADMIN)["memories"][0]
+        self.assertEqual(summary["derived_from"], ["z", "a", "m"])
+
+    def test_export_preserves_ties_and_distinct_client_ids(self):
+        self.s.remember({"memories": [ev("Archive project", id=i, thread="archive") for i in ("z", "a", "m")]}, ADMIN)
+        query = {"query": "archive project", "as_of": "2030-01-01"}
+        original = self.s.recall(query, ADMIN)["items"]
+        restored = make_service()
+        bundle = self.s.export(ADMIN)
+        self.assertEqual(restored.import_(bundle, ADMIN)["imported"], 3)
+        self.assertEqual(restored.recall(query, ADMIN)["items"], original)
+        self.assertEqual(restored.export(ADMIN)["memories.jsonl"], bundle["memories.jsonl"])
+
+    def test_personal_export_omits_private_tombstones_and_internal_metadata(self):
+        self.s.remember({"memories": [ev("private", id="private-id", readers=["principal:bob"]), ev("public")]}, ADMIN)
+        self.s.forget({"ids": ["private-id"], "mode": "purge"}, ADMIN)
+        bundle = self.s.export(ALICE)
+        self.assertEqual(bundle["manifest"]["tombstones"], [])
+        self.assertNotIn("_creator", bundle["memories.jsonl"])
+        self.assertEqual(self.s.export(ADMIN)["manifest"]["tombstones"][0]["id"], "private-id")
 
     def test_export_import_round_trip(self):  # §8.3
         self.s.remember({"memories": [ev("alpha note", thread="t", seq=0),

@@ -1,7 +1,7 @@
 // smartware: one binary for the kit.
-//   smartware serve                MCP over stdio (default), for any MCP client on this machine
+//   smartware serve                MCP over stdio (default), for local MCP 2026-07-28 clients
 //   smartware serve --http 8787    HTTP binding + MCP Streamable HTTP (OAuth resource server) on one port
-//   smartware keys add|list|revoke|migrate
+//   smartware keys add|list|revoke
 //   smartware backup --store <db> --out <file>
 //   smartware doctor <url> ...     conformance and integration checks against any endpoint
 //   smartware eval ...             re-measure recall on your own data with your own reader
@@ -12,7 +12,7 @@ import { existsSync } from "node:fs";
 import { chatModelFrom, chooseRanker, loadEncoder, PgStore, Principal, Service, SqliteStore, type Store } from "@technodotventures/smartware-core";
 import { Authenticator, JwtVerifier, KeyStore } from "./auth.js";
 import { Gateway } from "./http.js";
-import { McpSession, stdioPrincipal } from "./mcp.js";
+import { McpServer, type McpOptions, type Subscription, stdioPrincipal } from "./mcp.js";
 import { Log } from "./log.js";
 
 export const VERSION = "2.0.0";
@@ -21,16 +21,47 @@ type Flags = Record<string, string | boolean | string[]>;
 
 export function parseFlags(argv: string[]): { pos: string[]; f: Flags } {
   const pos: string[] = [];
-  const f: Flags = {};
+  const f: Flags = Object.create(null);
+  const switches = new Set(["dev", "read-only", "no-secret-scan", "no-preload", "preload", "version", "help", "memory",
+    "render", "no-audit", "self", "setup", "require-scopes", "include-reasoning"]);
+  const repeatable = new Set(["groups", "tools", "write-scope", "allowed-origin", "oidc-audience", "token", "only"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (!a.startsWith("--")) { pos.push(a); continue; }
-    const [k, v] = a.slice(2).split("=", 2) as [string, string | undefined];
-    const next = argv[i + 1];
-    const val: string | boolean = v !== undefined ? v : next !== undefined && !next.startsWith("--") ? (i++, next) : true;
+    const split = a.indexOf("=");
+    const k = a.slice(2, split < 0 ? undefined : split);
+    if (!k) throw new Error("empty flag");
     const prev = f[k];
-    f[k] = prev === undefined ? val : ([] as string[]).concat(prev as any, val as any);
+    if (prev !== undefined && !repeatable.has(k)) throw new Error(`duplicate flag --${k}`);
+    if (switches.has(k)) {
+      if (split >= 0) throw new Error(`--${k} does not take a value`);
+      f[k] = true;
+      continue;
+    }
+    const next = argv[i + 1];
+    const val = split >= 0 ? a.slice(split + 1) : next && !next.startsWith("--") ? argv[++i] : undefined;
+    if (!val) throw new Error(`--${k} needs a value`);
+    f[k] = prev === undefined ? val : [...(Array.isArray(prev) ? prev : [String(prev)]), val];
   }
+  const store = "store node-id node-url lease-s pool";
+  const engine = `${store} encoder ranker no-secret-scan`;
+  const flags: Record<string, string> = {
+    serve: `${engine} memory idle-tenant-s tools default-readers rules extract-model extract-key-env extract-body` +
+      (f.http === undefined ? "" : " http host keys oidc-issuer oidc-audience jwks public-url principal-claim groups-claim tenant-claim" +
+        " default-tenant require-scopes dev rate membership membership-connector membership-tenant allowed-origin metrics-token-env preload no-preload"),
+    keys: pos[1] === "add" ? "keys id tenant groups write-scope read-only label" : pos[1] === "revoke" ? "keys id label tenant" : "keys",
+    backup: `${store} out`,
+    export: `${engine} tenant out render no-audit`,
+    import: `${engine} tenant`,
+    "import-from": `${engine} tenant as readers include-reasoning`,
+    doctor: f.setup ? "setup keys tenant" : f.self ? "self memory only json" : f.principals ? "principals encoder admin as-of" : "tenant token only json",
+    eval: "data limit encoder ranker systems k reader reader-key-env judge judge-key-env qa-budget concurrency out",
+  };
+  const cmd = pos[0] ?? "";
+  const allowed = new Set(["help", "version", "log-level", ...(Object.hasOwn(flags, cmd) ? flags[cmd]!.split(" ") : [])]);
+  for (const key of Object.keys(f)) if (!allowed.has(key)) throw new Error(`unsupported option --${key} for ${cmd || "smartware"}`);
+  const arity = cmd === "import-from" ? 3 : cmd === "keys" || cmd === "import" || (cmd === "doctor" && !f.setup && !f.self) ? 2 : 1;
+  if (pos.length > arity) throw new Error(`unexpected positional argument to ${cmd}`);
   return { pos, f };
 }
 
@@ -46,7 +77,7 @@ function defaultStore(): string {
   return process.env.SMARTWARE_STORE ?? join(homedir(), ".smartware", "smartware.db");
 }
 
-export function buildService(f: Flags, log: Log): Service {
+function buildService(f: Flags, log: Log): Service {
   const encSpec = s(f, "encoder", process.env.SMARTWARE_ENCODER ?? "hashing");
   const enc = loadEncoder(encSpec);
   const { name, params, notes } = chooseRanker(s(f, "ranker", process.env.SMARTWARE_RANKER ?? "auto"), enc.name);
@@ -77,54 +108,47 @@ export function openStore(f: Flags): Store | null {
   return new SqliteStore(resolve(spec));
 }
 
+function mcpOptions(f: Flags): McpOptions {
+  const toolsets = list(f, "tools");
+  if (toolsets.some((set) => set !== "safe" && set !== "full")) throw new Error("--tools must be safe or full");
+  const readers = s(f, "default-readers", "self");
+  return { toolsets: toolsets.length ? toolsets : ["safe"], rules: rulesFlag(f),
+    defaultReaders: readers === "self" || readers === "tenant" ? readers : list(f, "default-readers") };
+}
+
 async function serveStdio(svc: Service, f: Flags, log: Log) {
   const pr = stdioPrincipal(process.env);
   const out = (m: unknown) => process.stdout.write(JSON.stringify(m) + "\n");
-  const pending = new Map<number, (r: any) => void>();
-  let nextId = 1_000_000;
-  const session = new McpSession(svc, pr, {
-    toolsets: list(f, "tools").length ? list(f, "tools") : ["safe"],
-    defaultReaders: (s(f, "default-readers", "self") as any) === "tenant" ? "tenant" : s(f, "default-readers", "self") === "self" ? "self" : list(f, "default-readers"),
-    rules: rulesFlag(f),
-    notify: out,
-    elicit: (message) => new Promise((ok) => {
-      const id = nextId++;
-      pending.set(id, (r) => ok(Boolean(r?.action === "accept" && r?.content?.confirm)));
-      out({ jsonrpc: "2.0", id, method: "elicitation/create", params: { message,
-        requestedSchema: { type: "object", properties: { confirm: { type: "boolean" } }, required: ["confirm"] } } });
-    }),
-  });
-  await session.primeCursor();
-  const queue: any[] = [];
-  let busy = false;
-  const pump = async () => {
-    if (busy) return;
-    busy = true;
-    while (queue.length) {
-      const msg = queue.shift();
-      const res = await session.handle(msg);
-      if (res) out(res);
-    }
-    busy = false;
-  };
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  rl.on("line", (line) => {
-    if (!line.trim()) return;
-    let msg: any;
-    try { msg = JSON.parse(line); } catch { out({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }); return; }
-    if (msg && msg.method === undefined && pending.has(msg.id)) { pending.get(msg.id)!(msg.result); pending.delete(msg.id); return; }
-    queue.push(msg);
-    void pump();
-  });
-  rl.on("close", () => { void svc.close().finally(() => process.exit(0)); });
+  const server = new McpServer(svc, pr, mcpOptions(f));
+  const subscriptions = new Map<string | number, Subscription>();
   log.info("smartware mcp stdio ready", { tenant: pr.tenant, principal: pr.id, store: svc.store?.location ?? "(memory)" });
+  try {
+    for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+      if (!line.trim()) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch { out({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }); continue; }
+      if (msg?.jsonrpc === "2.0" && msg.method === "notifications/cancelled" && msg.id === undefined) {
+        subscriptions.delete(msg.params?.requestId);
+        continue;
+      }
+      const response = await server.handle(msg, (sub) => {
+        subscriptions.set(sub.id, sub);
+        out(sub.acknowledged);
+      });
+      if (response) out(response);
+      for (const sub of subscriptions.values()) for (const update of await sub.poll()) out(update);
+    }
+    for (const sub of subscriptions.values()) out(sub.complete);
+  } finally {
+    await svc.close();
+  }
 }
 
 async function serveHttp(svc: Service, f: Flags, log: Log) {
   const keys = new KeyStore(s(f, "keys", process.env.SMARTWARE_KEYS) ?? null);
-  for (const w of keys.warnings) log.warn(w);
   const issuer = s(f, "oidc-issuer", process.env.SMARTWARE_OIDC_ISSUER);
-  const port = parseInt(s(f, "http", s(f, "port", "8787"))!, 10);
+  const port = Number(f.http);
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("invalid HTTP port");
   const host = s(f, "host", "127.0.0.1")!;
   const publicUrl = s(f, "public-url", process.env.SMARTWARE_PUBLIC_URL);
   const jwt = issuer ? new JwtVerifier({ issuer, audience: list(f, "oidc-audience").length ? list(f, "oidc-audience") : [`${publicUrl ?? `http://${host}:${port}`}/mcp`],
@@ -138,6 +162,7 @@ async function serveHttp(svc: Service, f: Flags, log: Log) {
   }
   if (!keys.size && !jwt && !dev) throw new Error("no way to authenticate: pass --keys <file>, --oidc-issuer <url>, or --dev on localhost");
   const rate = s(f, "rate", "50:100")!.split(":").map(Number);
+  if (rate.length !== 2 || !rate.every(Number.isFinite) || rate[0]! <= 0 || rate[1]! < 1) throw new Error("--rate must be positive rps:burst");
   let auth: import("./auth.js").PrincipalSource = new Authenticator(keys, jwt, dev);
   const membership = s(f, "membership");
   if (membership) {
@@ -152,9 +177,7 @@ async function serveHttp(svc: Service, f: Flags, log: Log) {
   const gw = new Gateway(svc, auth, {
     host, port, publicUrl, authorizationServers: issuer ? [issuer] : [], rate: { rps: rate[0]!, burst: rate[1]! },
     allowedOrigins: list(f, "allowed-origin"), metricsToken: process.env[s(f, "metrics-token-env", "SMARTWARE_METRICS_TOKEN")!],
-    mcp: { toolsets: list(f, "tools").length ? list(f, "tools") : ["safe"],
-      defaultReaders: (s(f, "default-readers", "self") === "tenant" ? "tenant" : s(f, "default-readers", "self") === "self" ? "self" : list(f, "default-readers")) as any,
-      rules: rulesFlag(f) },
+    mcp: mcpOptions(f),
   }, log);
   await gw.listen();
   const shared = svc.store?.leases;
@@ -175,7 +198,7 @@ async function serveHttp(svc: Service, f: Flags, log: Log) {
 const HELP = `smartware ${VERSION}: the Smartware memory kit
 
   smartware serve [--store <db>] [--encoder hashing|sif:<file.swenc>|openai:<model>:<dim>] [--ranker auto|smartware-linear-1|smartware-rrf-1]
-            [--tools safe|full|mcp-memory,...] [--default-readers self|tenant|<tokens>] [--rules draft|user-stated]
+            [--tools safe|full,...] [--default-readers self|tenant|<tokens>] [--rules draft|user-stated]
             [--extract-model openai:<model>@<base-url> [--extract-key-env SMARTWARE_MODEL_KEY] [--extract-body '<json>']]
       MCP over stdio. Principal from SMARTWARE_PRINCIPAL / SMARTWARE_GROUPS / SMARTWARE_TENANT.
 
@@ -190,13 +213,14 @@ const HELP = `smartware ${VERSION}: the Smartware memory kit
       Smartware HTTP binding at /v1/<tenant>/... and MCP Streamable HTTP at /mcp, on one port.
 
   smartware keys add --keys <keys.json> --id <principal> --tenant <tenant> [--groups a,b] [--write-scope <prefix> | --read-only] [--label <name>]
-  smartware keys list|revoke|migrate --keys <keys.json> [--id <principal>]
+  smartware keys list --keys <keys.json>
+  smartware keys revoke --keys <keys.json> --id <principal> [--tenant <tenant>] [--label <name>]
   smartware backup [--store <db>|postgres://...] --out <file.db>      a consistent SQLite copy (also from Postgres)
   smartware export [--store <db>] --tenant <t> --out <bundle.smartware|dir> [--render] [--no-audit]
       A lossless bundle (spec 8.3): manifest.json with hashes, memories.jsonl, edges.jsonl, audit.jsonl, render/ Markdown.
   smartware import <bundle.smartware|dir> [--store <db>] --tenant <t>
       Restores a bundle into a tenant (as its administrator); hashes are checked first; colliding ids are remapped.
-  smartware import-from mcp-memory|mem0|letta <file> [--store <db>] --tenant <t> --as <principal> [--readers self|tenant|<tokens>]
+  smartware import-from mcp-memory|mem0|letta <file> [--store <db>] --tenant <t> --as <principal> [--readers self|tenant|<tokens>] [--include-reasoning]
       Reads another project's memory file as data and writes it as Smartware records owned by --as (readable by them only,
       unless --readers says otherwise). Running it twice writes nothing new.
   smartware doctor --self                                   run every conformance check against a scratch in-process server
@@ -210,15 +234,29 @@ const HELP = `smartware ${VERSION}: the Smartware memory kit
 export async function main(argv: string[]) {
   const { pos, f } = parseFlags(argv);
   const cmd = pos[0];
-  const log = new Log((s(f, "log-level", process.env.SMARTWARE_LOG ?? "info") as any));
-  if (!cmd || cmd === "help" || f.help) { process.stdout.write(HELP); return; }
+  const level = s(f, "log-level", process.env.SMARTWARE_LOG ?? "info");
+  if (level !== "debug" && level !== "info" && level !== "warn" && level !== "error" && level !== "silent") throw new Error("invalid log level");
+  const log = new Log(level);
   if (cmd === "version" || f.version) { process.stdout.write(VERSION + "\n"); return; }
+  if (!cmd || cmd === "help" || f.help) { process.stdout.write(HELP); return; }
   if (cmd === "serve") {
+    if (f.memory && f.store) throw new Error("--memory and --store exclude each other");
+    if (f.preload && f["no-preload"]) throw new Error("--preload and --no-preload exclude each other");
+    for (const key of ["lease-s", "idle-tenant-s", "pool"]) {
+      if (f[key] !== undefined && (!Number.isSafeInteger(Number(f[key])) || Number(f[key]) < 1)) {
+        throw new Error(`--${key} must be a positive integer`);
+      }
+    }
     const svc = buildService(f, log);
     await svc.ready();
     for (const n of svc.notes) if (n.startsWith("encoder changed")) log.warn(n);
-    if (f.http !== undefined || f.port !== undefined) await serveHttp(svc, f, log);
-    else await serveStdio(svc, f, log);
+    try {
+      if (f.http !== undefined) await serveHttp(svc, f, log);
+      else await serveStdio(svc, f, log);
+    } catch (e) {
+      await svc.close();
+      throw e;
+    }
     return;
   }
   if (cmd === "keys") {
@@ -230,7 +268,7 @@ export async function main(argv: string[]) {
       const id = s(f, "id");
       if (!id) throw new Error("--id is required");
       if (f["read-only"] === true && list(f, "write-scope").length) throw new Error("--read-only and --write-scope exclude each other");
-      const token = ks.add({ id, tenant: s(f, "tenant", "default"), groups: list(f, "groups"), scopes: list(f, "write-scope"), readOnly: f["read-only"] === true, label: s(f, "label") });
+      const token = ks.add({ id, tenant: s(f, "tenant", "default"), groups: list(f, "groups"), scopes: f["write-scope"] === undefined ? undefined : list(f, "write-scope"), readOnly: f["read-only"] === true, label: s(f, "label") });
       process.stdout.write(`${token}\n`);
       process.stderr.write("This token is shown once. Only its hash is stored. Keep it in a secret manager, not in code.\n");
     } else if (sub === "list") {
@@ -238,11 +276,8 @@ export async function main(argv: string[]) {
     } else if (sub === "revoke") {
       const id = s(f, "id");
       if (!id) throw new Error("--id is required");
-      process.stdout.write(`revoked ${ks.revoke(id, s(f, "label"))}\n`);
-    } else if (sub === "migrate") {
-      ks.save();
-      process.stdout.write(`${path} now stores only token hashes\n`);
-    } else throw new Error("keys: add | list | revoke | migrate");
+      process.stdout.write(`revoked ${ks.revoke(id, s(f, "label"), s(f, "tenant"))}\n`);
+    } else throw new Error("keys: add | list | revoke");
     return;
   }
   if (cmd === "backup") {
@@ -298,6 +333,6 @@ export async function main(argv: string[]) {
     return;
   }
   if (cmd === "doctor") { const { doctor } = await import("./doctor.js"); process.exitCode = await doctor(pos.slice(1), f); return; }
-  if (cmd === "eval") { const { evalCmd } = await import("./eval.js"); process.exitCode = await evalCmd(pos.slice(1), f); return; }
+  if (cmd === "eval") { const { evalCmd } = await import("./eval.js"); process.exitCode = await evalCmd(f); return; }
   throw new Error(`unknown command ${cmd}; try smartware help`);
 }

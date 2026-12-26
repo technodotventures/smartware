@@ -10,23 +10,20 @@ export { memoryHooks as mastraHooks } from "@technodotventures/smartware-tools";
 export interface MastraToolConfig {
   id: string;
   description: string;
-  inputSchema: unknown;
+  inputSchema: { type: "object" } | {
+    readonly _output: unknown;
+    readonly _input: unknown;
+    readonly _zod: unknown;
+    parse(data: unknown): unknown;
+    safeParse(data: unknown): unknown;
+  };
   execute: (arg: any, ctx?: any) => Promise<unknown>;
 }
 export type CreateTool<T = unknown> = (config: MastraToolConfig) => T;
 
 export interface MastraToolOptions extends ToolOptions {
-  /** Zod, for Mastra releases whose createTool only accepts Zod schemas. Without it the JSON Schema is passed. */
+  /** Pass z from Zod 4 to supply a strict schema. Defaults to JSON Schema. */
   z?: ZodLike;
-}
-
-/** The tool's own arguments, from either execute shape: ({ context, ... }) in Mastra 0.x, (inputData, ctx) later. */
-export function toolInput(arg: unknown): unknown {
-  if (arg && typeof arg === "object" && !Array.isArray(arg) && "context" in arg) {
-    const c = (arg as { context: unknown }).context;
-    if (c && typeof c === "object" && !Array.isArray(c)) return c;
-  }
-  return arg;
 }
 
 /** Mastra tools keyed by id: memoryRecall, memoryRemember, memoryForget, memoryProfile. Identity is the client's
@@ -41,7 +38,7 @@ export function mastraTools<T>(client: MemoryApi, createTool: CreateTool<T>, opt
       id,
       description: t.description,
       inputSchema: z ? toZod(t.inputSchema, z) : t.inputSchema,
-      execute: async (arg: unknown) => t.execute(toolInput(arg)),
+      execute: (input) => t.execute(input),
     });
   }
   return out;
@@ -57,13 +54,12 @@ export interface MastraMessageLike {
   threadId?: string;
   resourceId?: string;
   createdAt?: Date;
-  [k: string]: unknown;
 }
 
 export interface MastraProcessor {
-  name: string;
-  processInput?(args: { messages: MastraMessageLike[]; abort?: (reason?: string) => never; [k: string]: unknown }): Promise<MastraMessageLike[]>;
-  processOutputResult?(args: { messages: MastraMessageLike[]; abort?: (reason?: string) => never; [k: string]: unknown }): Promise<MastraMessageLike[]>;
+  readonly id: string;
+  processInput?<M extends MastraMessageLike>(args: { messages: M[] }): Promise<M[]>;
+  processOutputResult?<M extends MastraMessageLike>(args: { messages: M[] }): Promise<M[]>;
 }
 
 export interface ProcessorOptions extends Omit<HookOptions, "thread" | "scope"> {
@@ -90,7 +86,7 @@ function defaultMessage(text: string, like: MastraMessageLike | undefined): Mast
  * records the assistant's reply. Use with Agent({ inputProcessors: [input], outputProcessors: [output] }). */
 export function memoryProcessors(client: MemoryApi, opts: ProcessorOptions = {}): { input: MastraProcessor; output: MastraProcessor } {
   const ctx = (messages: MastraMessageLike[]): { hooks: MemoryHooks; like: MastraMessageLike | undefined } => {
-    const like = [...messages].reverse().find((m) => m.role === "user") ?? messages.at(-1);
+    const like = messages.findLast((m) => m.role === "user") ?? messages.at(-1);
     const scope = opts.resourceScope && like?.resourceId
       ? [opts.scope, opts.resourceScope, encodeURIComponent(String(like.resourceId))].filter(Boolean).join("/") : opts.scope;
     const thread = opts.thread ?? (typeof like?.threadId === "string" ? like.threadId : undefined);
@@ -98,23 +94,23 @@ export function memoryProcessors(client: MemoryApi, opts: ProcessorOptions = {})
   };
   return {
     input: {
-      name: "memory-recall",
-      async processInput({ messages }) {
+      id: "memory-recall",
+      async processInput<M extends MastraMessageLike>({ messages }: { messages: M[] }) {
         const { hooks, like } = ctx(messages);
         const text = await hooks.before(messages);
         if (opts.recordUser !== false) await hooks.after(messages);
         if (!text) return messages;
-        const sys = (opts.toMessage ?? defaultMessage)(text, like);
+        const sys = (opts.toMessage ?? defaultMessage)(text, like) as M;
         const firstNonSystem = messages.findIndex((m) => m.role !== "system");
         const at = firstNonSystem < 0 ? messages.length : firstNonSystem;
         return [...messages.slice(0, at), sys, ...messages.slice(at)];
       },
     },
     output: {
-      name: "memory-record",
+      id: "memory-record",
       async processOutputResult({ messages }) {
         if (opts.recordReply === false) return messages;
-        const reply = [...messages].reverse().find((m) => m.role === "assistant");
+        const reply = messages.findLast((m) => m.role === "assistant");
         if (reply) {
           const { hooks } = ctx(messages);
           await hooks.after([], reply);

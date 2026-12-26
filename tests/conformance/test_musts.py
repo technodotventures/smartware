@@ -9,11 +9,10 @@ import json
 import unittest
 from datetime import datetime, timedelta
 
-import numpy as np
 
-from smartware.api import SmartwareError, Service
+from smartware.api import SmartwareError
 from smartware.model import Memory, Principal
-from tests.conformance.test_smartware import ADMIN, ALICE, BOB, EVE, HashEmbedder, RandomEmbedder, ev, make_service, texts
+from tests.conformance.test_smartware import ADMIN, ALICE, HashEmbedder, RandomEmbedder, ev, make_service, texts
 
 EXEC = Principal("erin", frozenset({"exec"}), tenant="acme")
 ACME_ROOT = ADMIN
@@ -356,6 +355,34 @@ class Governance(unittest.TestCase):
                          "mode": "upsert", "if_version": 1}, ADMIN)
         self.assertEqual(self.s.get([d], ALICE)["memories"], [])
 
+    def test_import_enforces_ancestry_regardless_of_record_order(self):
+        rows = [{"id": "bottom", "kind": "summary", "derived_from": ["middle"], "content": "bottom"},
+                {"id": "middle", "kind": "summary", "derived_from": ["top"], "content": "middle"},
+                {"id": "top", "kind": "event", "content": "top", "readers": ["group:exec"]}]
+        bundle = {"memories.jsonl": "\n".join(json.dumps(dict(row, tenant="acme")) for row in rows)}
+        self.s.import_(bundle, ADMIN)
+        self.assertEqual(self.s.get(["bottom", "middle", "top"], ALICE)["memories"], [])
+        self.assertEqual(len(self.s.get(["bottom", "middle", "top"], EXEC)["memories"]), 3)
+
+    def test_restrictions_reach_shared_descendants_and_change_their_dedup_keys(self):
+        self.s.remember({"memories": [ev("source", id="root")]}, ADMIN)
+
+        def derive(name, parents, **opts):
+            self.s.remember({"memories": [{"id": name, "kind": "summary", "origin": "extracted",
+                                            "content": name, "derived_from": parents, **opts}]}, ADMIN)
+
+        derive("left", ["root"])
+        derive("right", ["root"], readers=["group:exec"])
+        derive("result", ["right", "left"])
+        self.s.remember({"memories": [ev("source", id="root", readers=["group:hr"])],
+                         "mode": "upsert", "if_version": 1}, ADMIN)
+        self.assertEqual(self.s.get(["result"], EXEC)["memories"], [])
+        self.assertEqual(self.s.get(["result"], ADMIN)["memories"][0]["readers"], [])
+        self.assertEqual(self.s.get(["result"], ADMIN)["memories"][0]["version"], 2)
+        # The former audience must never resolve a new write to the narrowed record.
+        result = self.s.remember({"memories": [ev("result", readers=["group:exec"])]}, ADMIN)
+        self.assertNotEqual(result["ids"], ["result"])
+
     def test_M60_secret_gate_on_every_verb(self):
         ids = self.s.remember({"memories": [ev("staging key sk-test-999", labels=["secret"], thread="t")]},
                               ADMIN)["ids"]
@@ -420,6 +447,18 @@ class Lifecycle(unittest.TestCase):
         r = self.s.forget({"ids": [a], "dry_run": True}, ALICE)
         self.assertEqual(set(r["affected"]), {a, d})
         self.assertEqual(snap, self.s.export(ADMIN)["memories.jsonl"])
+
+    def test_overlapping_forget_plans_mutate_every_affected_record_once(self):
+        a, b = self.s.remember({"memories": [ev("first source"), ev("second source")]}, ALICE)["ids"]
+        d = self.s.remember({"memories": [{"kind": "summary", "origin": "extracted", "derived_from": [a, b],
+                                           "content": "combined summary"}]}, ALICE)["ids"][0]
+        body = {"ids": [a, b, a, d], "mode": "redact"}
+        preview = self.s.forget({**body, "dry_run": True}, ALICE)
+        self.assertEqual(self.s.forget(body, ALICE)["affected"], preview["affected"])
+        self.assertEqual(sorted(preview["affected"]), sorted([a, b, d]))
+        for i in (a, b, d):
+            self.assertEqual(self.s.engine.mem[i].version, 2)
+            self.assertEqual(self.s.engine.mem[i].content, "[redacted]")
 
     def test_M28_cascade_retracts_unsupported_summary(self):
         a = self.s.remember({"memories": [ev("Client churn risk", thread="t")]}, ALICE)["ids"][0]

@@ -11,7 +11,7 @@ import sys
 import time
 
 from .data import load_locomo
-from .encoders import DenseEncoder, Encoders
+from .encoders import Encoders
 from .run import make
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -23,7 +23,7 @@ def main():
     out = json.load(open(os.path.join(ROOT, "results", "latency.json"))) if os.path.exists(
         os.path.join(ROOT, "results", "latency.json")) else {}
     for n in names:
-        enc = Encoders(DenseEncoder.load())  # fresh, cold embedding cache per system: timing never depends on order
+        enc = Encoders.load()  # fresh, cold embedding cache per system: timing never depends on order
         q_ms, b_ms = [], []
         for t in tasks:
             s = make(n)

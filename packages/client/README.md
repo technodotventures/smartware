@@ -1,6 +1,6 @@
 # @technodotventures/smartware-client
 
-A typed HTTP client for Smartware memory. Zero dependencies, Node 22.13 or later (it uses the global `fetch`, so it also
+A typed HTTP client for Smartware memory. Zero dependencies, Bun 1.5+ or Node 22.13+ (it uses the global `fetch`, so it also
 runs in browsers and edge runtimes).
 
 It is built so the safe thing is the easy thing:
@@ -113,10 +113,8 @@ for await (const change of memory.advanced.changes({ cursor: saved, follow: true
 
 ## Tenant discovery
 
-When `tenant` is not given the client asks the gateway who the token is. The current gateway checks the tenant in
-the path before it answers `whoami`, so the client first tries `default` (or, for `forUser` clients, the parent's
-tenant), then falls back to reading the tenant from the MCP endpoint's capabilities resource. Pass `tenant` to skip
-both.
+When you omit `tenant`, the client calls `GET /v1/whoami` once and caches the identity for that client.
+Each user client discovers its own tenant from its own credentials.
 
 ## Types
 
@@ -128,7 +126,7 @@ property of the schema.
 ## Tests
 
 ```sh
-node --test packages/client/test/*.test.js
+bun test packages/client/test
 ```
 
 Each test file starts its own in-process gateway on port 0.

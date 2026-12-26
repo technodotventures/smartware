@@ -111,7 +111,7 @@ class FactStore:
 def smartware_with_evidence(**kw):
     """Smartware storing raw turns as evidence and the facts as derived memories (spec §3, §6.3)."""
     from smartware.engine import SmartwareSystem
-    from smartware.model import Claim, Memory  # noqa: F401
+    from smartware.model import Memory
     from .smartware_variants import _load
 
     class SmartwareEvidence(SmartwareSystem):

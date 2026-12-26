@@ -9,14 +9,14 @@ import sys
 import time
 
 from .data import load_lme, load_locomo
-from .encoders import DenseEncoder, Encoders
+from .encoders import Encoders
 from .run import make
 from .system import Item
 
 
 def main():
     name = sys.argv[1]
-    enc = Encoders(DenseEncoder.load())
+    enc = Encoders.load()
     loc = [t for t in load_locomo() if t.queries[0].split == "dev"][0]
     lme = [t for t in load_lme(limit=60) if t.queries[0].split == "dev"][0]
     for label, task in (("locomo", loc), ("lme", lme)):

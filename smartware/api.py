@@ -14,17 +14,18 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
-import pickle
 import re
+import sys
 import uuid
 from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import datetime
+from urllib.parse import quote
 
 from . import __version__
-from ._text import STOPWORDS, count_tokens, sentences, stem, terms, words
+from .text import STOPWORDS, count_tokens, sentences, stem, terms, words
 from .engine import Engine, Params, aliases_of
-from .model import KINDS, ORIGINS, SYSTEM, Claim, Memory, Principal, RecallRequest, Source, new_id
+from .model import KINDS, ORIGINS, SYSTEM, Claim, Memory, Principal, RecallRequest, Source
 from . import clock as _clock
 
 SPEC_VERSION = "0.1"
@@ -34,6 +35,15 @@ WAITS = ("accepted", "stored", "indexed")
 DEFAULT_RECALL_BUDGET = 2000
 MAX_ITEMS, MAX_BUDGET = 200, 32000
 _ENGINE_ID = re.compile(r"^mem_[0-9a-f]{24}$")
+
+
+def _thread_order(memory: Memory) -> tuple[int, datetime]:
+    return memory.seq, memory.observed_at or datetime.min
+
+
+def _resource_uri(tenant: str, kind: str, value: str) -> str:
+    safe = "!'()*"
+    return f"smartware://{quote(tenant, safe=safe)}/{kind}/{quote(value, safe=safe)}"
 
 
 class SmartwareError(Exception):
@@ -84,16 +94,11 @@ def _enum(v, allowed, name):
     return v
 
 
-_TS_RX = re.compile(r"^\d{4}-\d{2}-\d{2}([T ]\d{2}(:\d{2}(:\d{2}([.,]\d{1,9})?)?)?)?\s*(Z|[+-]\d{2}(:?\d{2})?)?$")
-
-
 def _ts(v):
     """ISO 8601 / RFC 3339 timestamps only (YYYY-MM-DD[THH[:MM[:SS[.f]]]][Z|±HH[:MM]]); numbers are rejected rather
     than guessed at (M18)."""
     if v is None or isinstance(v, datetime):
         return v
-    if not isinstance(v, str) or not _TS_RX.match(v.strip()):
-        raise SmartwareError("invalid_parameter", f"bad timestamp {v!r}: use ISO 8601, e.g. 2026-05-12T09:30:00Z")
     try:
         return _clock.parse(v)  # offsets are converted to UTC, never just dropped
     except ValueError:
@@ -108,8 +113,16 @@ def _strs(v, name, nullable=False):
     return list(v)
 
 
+def _check_write_options(body, flags, text):
+    for name in flags:
+        if name in body and not isinstance(body[name], bool):
+            raise SmartwareError("invalid_parameter", f"{name} must be a boolean")
+    if text in body and not isinstance(body[text], str):
+        raise SmartwareError("invalid_parameter", f"{text} must be a string")
+
+
 def _int(v, name, lo=None, hi=None):
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or int(v) != v:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not abs(v) < 2**53 or int(v) != v:
         raise SmartwareError("invalid_parameter", f"{name} must be an integer")
     v = int(v)
     if (lo is not None and v < lo) or (hi is not None and v > hi):
@@ -118,7 +131,7 @@ def _int(v, name, lo=None, hi=None):
 
 
 def _num(v, name, lo=None, hi=None):
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not abs(v) <= sys.float_info.max:
         raise SmartwareError("invalid_parameter", f"{name} must be a number")
     if (lo is not None and v < lo) or (hi is not None and v > hi):
         raise SmartwareError("invalid_parameter", f"{name} must be within [{lo}, {hi}]")
@@ -253,11 +266,11 @@ class Service:
     def _can_write(self, m: Memory, pr: Principal) -> bool:
         return self.engine.can_write(m, pr)
 
-    def _view(self, pr: Principal, as_of=None, labels: tuple = ()) -> set[str]:
+    def _view(self, pr: Principal, as_of=None, labels: tuple = ()) -> list[str]:
         """Ids admissible for `pr` under the same rules as recall (§5.1, §5.2)."""
         req = RecallRequest(query="", principal=pr, tenant=pr.tenant, as_of=as_of or _clock.now(),
                             filters={"labels": labels})
-        return set(self.engine.admissible(req))
+        return self.engine.admissible(req)
 
     def _record(self, m: Memory, pr: Principal, internal: bool = False) -> dict:
         """Wire form of a record, with client-facing ids. Links to records the caller cannot read are dropped."""
@@ -386,8 +399,8 @@ class Service:
         m_kw = {"meta": dict(raw.get("meta", {}))}
         self._parse_time(raw, m_kw)
         if origin != "observed" and not sources:
-            sources = [Source(uri=f"smartware://{t}/mem/{self._out(t, s)}") for s in derived] or \
-                      [Source(uri=f"smartware://{t}/principal/{principal.id}")]
+            sources = [Source(uri=_resource_uri(t, "mem", self._out(t, s))) for s in derived] or \
+                      [Source(uri=_resource_uri(t, "principal", principal.id))]
         m = Memory(
             content=raw["content"], kind=kind, tenant=t, scope=raw.get("scope", ""),
             readers=frozenset(readers) if readers is not None else None,
@@ -421,16 +434,19 @@ class Service:
     @_enveloped
     def remember(self, body: dict, principal: Principal) -> dict:
         _check_keys(body, _REMEMBER_KEYS, "remember")
+        _check_write_options(body, ("allow_reingest",), "idempotency_key")
+        if body.get("if_version") is not None:
+            _int(body["if_version"], "if_version", 1)
         mode = _enum(body.get("mode", "append"), ("append", "upsert", "supersede", "propose"), "mode")
         _enum(body.get("wait", "indexed"), WAITS, "wait")
-        if not isinstance(body.get("memories", []), list):
+        if not isinstance(body.get("memories"), list):
             raise SmartwareError("invalid_parameter", "memories must be a list")
         t = principal.tenant
         key = body.get("idempotency_key")
         kk = (t, principal.id, key)
-        if key and kk in self._keys:
+        if key is not None and kk in self._keys:
             return {"ids": self._outl(t, self._keys[kk]), "replayed": True, "stage": "indexed"}
-        raws = body.get("memories", [])
+        raws = body["memories"]
         mems = [self._build_memory(raw, principal, mode) for raw in raws]  # validate all first
         # every check runs before any change, so a batch is all-or-nothing
         seen = set()
@@ -440,14 +456,17 @@ class Service:
             seen.add(m.id)
         olds = []
         for raw, m in zip(raws, mems):
-            if not (body.get("allow_reingest") or m.meta.get("allow_reingest")):
+            if not body.get("allow_reingest"):
                 # blocked only if the writer could read the retracted record: never reveals others' content
                 for bid in self._blocked.get((t, m.content_hash()), []):
                     bm = self.engine.mem.get(bid)
-                    if bm is not None and (self._can_read(bm, principal, ("secret",)) or
-                                           bm.meta.get("_creator") == principal.id):
+                    if bm is not None and bm.thread == m.thread and bm.actor == m.actor and (
+                            self._can_read(bm, principal, ("secret",)) or
+                            bm.meta.get("_creator") == principal.id):
                         raise SmartwareError("forbidden", "content was retracted; re-ingest blocked")
             existing = self.engine.mem.get(m.id)
+            if existing is None and body.get("if_version") is not None:
+                raise SmartwareError("version_conflict", "record does not exist", current=0)
             if existing is not None:
                 if mode != "upsert":
                     raise SmartwareError("version_conflict", f"{self._out(t, m.id)} exists; use mode=upsert with if_version")
@@ -457,7 +476,7 @@ class Service:
                     raise SmartwareError("invalid_parameter", "upsert of an existing record requires if_version")
                 if existing.status == "retracted" and not body.get("allow_reingest"):
                     raise SmartwareError("forbidden", "record was retracted; upsert would restore it (set allow_reingest)")
-                if _int(body["if_version"], "if_version") != existing.version:
+                if body["if_version"] != existing.version:
                     raise SmartwareError("version_conflict", "version mismatch", current=existing.version)
             sup = []
             if mode in ("supersede", "propose") and (mode == "supersede" or raw.get("supersedes")):
@@ -486,7 +505,7 @@ class Service:
                         m.meta[k] = existing.meta[k]
                 for hk in [hk for hk, v in self.engine._hash.items() if v == m.id]:
                     del self.engine._hash[hk]
-                stale = self.engine.unchain(m.id)  # the new version may state another claim, or none
+                stale = self.engine.unchain({m.id})  # the new version may state another claim, or none
                 del self.engine.mem[m.id]
                 self.engine.order.remove(m.id)
                 self.engine.tcount[existing.tenant] -= 1
@@ -507,10 +526,10 @@ class Service:
             if existing is not None:
                 for k in stale:
                     self.engine.resolve_chain(k)
-                self.engine.reclose(m.id)
+                self.engine.reclose(t, [m.id])
             out += ids
             self._log("remember", ids[0], principal)
-        if key:
+        if key is not None:
             self._keys[kk] = out
         return {"ids": self._outl(t, out), "replayed": False, "stage": "indexed"}
 
@@ -586,7 +605,7 @@ class Service:
                     if nxt and self._readable_id(nxt, principal):
                         sup.append(self._out(t, nxt))
                 items.append({
-                    "ref": f"smartware://{t}/mem/{self._out(t, it.memory_ids[0])}",
+                    "ref": _resource_uri(t, "mem", self._out(t, it.memory_ids[0])),
                     "memory_ids": self._outl(t, it.memory_ids),
                     "kind": m0.kind if m0 else "event", "scope": m0.scope if m0 else "", "text": it.text,
                     "tokens": it.tokens, "score": it.score, "why": it.why if inc.get("explain", True) else {},
@@ -666,7 +685,7 @@ class Service:
         cands = [self.engine.mem[i] for i in view if self.engine.mem[i].load == "always"]
         cands = [m for m in cands if not (subj and m.claim and m.claim.subject.lower() != subj.lower()
                                           and m.actor != subj)]
-        cands.sort(key=lambda m: (prio.get(m.kind, 9), -_clock.epoch(m.valid_from or m.observed_at), m.id))
+        cands.sort(key=lambda m: (prio.get(m.kind, 9), -_clock.epoch(m.valid_from or m.observed_at)))
         lines, used = [], 0
         for m in cands:
             n = count_tokens(m.content) + 2
@@ -702,7 +721,7 @@ class Service:
         else:
             same = sorted((self.engine.mem[i] for i in view if self.engine.mem[i].thread == m.thread
                            and self.engine.mem[i].tenant == m.tenant),
-                          key=lambda x: (x.seq, x.observed_at or datetime.min, x.id))
+                          key=_thread_order)
         idx = [x.id for x in same].index(iid)
         sel = same[max(0, idx - before): idx + after + 1]
         return {"memories": [{"id": self._out(x.tenant, x.id), "actor": x.actor, "content": x.content, "seq": x.seq}
@@ -715,7 +734,7 @@ class Service:
             raise SmartwareError("invalid_parameter", "thread is a non-empty string")
         view = self._view(principal)
         ms = sorted((self.engine.mem[i] for i in view if self.engine.mem[i].thread == thread),
-                    key=lambda x: (x.seq, x.observed_at or datetime.min, x.id))
+                    key=_thread_order)
         return {"memories": [{"id": self._out(x.tenant, x.id), "actor": x.actor, "content": x.content, "seq": x.seq}
                              for x in ms]}
 
@@ -766,12 +785,11 @@ class Service:
 
     # ------------------------------------------------------------ forget
     @_enveloped
-    def forget(self, body: dict, principal: Principal) -> dict:
+    def forget(self, body: dict, principal: Principal, *, if_version: int | None = None) -> dict:
         _check_keys(body, _FORGET_KEYS, "forget")
+        _check_write_options(body, ("cascade", "dry_run", "allow_reingest"), "reason")
         mode = _enum(body.get("mode", "retract"), ("retract", "redact", "purge"), "mode")
         cascade = body.get("cascade", True)
-        if not isinstance(cascade, bool):
-            raise SmartwareError("invalid_parameter", "cascade must be a boolean")
         t = principal.tenant
         ids = []
         for cid in _strs(body.get("ids"), "ids"):
@@ -781,6 +799,8 @@ class Service:
                 raise SmartwareError("not_found", cid)
             if not self._can_write(m, principal):
                 raise SmartwareError("forbidden", f"no write access to {cid}")
+            if if_version is not None and m.version != if_version:
+                raise SmartwareError("version_conflict", "version mismatch", current=m.version)
             ids.append(i)
         affected = self.engine.cascade_set(ids, cascade)
         # the caller sees only what it may read; cascaded records it cannot read are still forgotten (M28)
@@ -792,17 +812,13 @@ class Service:
                 m = self.engine.mem.get(i)
                 if m is not None:
                     self._blocked[(m.tenant, m.content_hash())].append(i)
-        done = []
-        for i in ids:
-            if i in self.engine.mem:
-                done += self.engine.forget(i, mode=mode, cascade=cascade, principal=principal,
-                                           reason=str(body.get("reason", "")))
-        for i in dict.fromkeys(done):
+        self.engine.apply_forget(affected, mode, principal, body.get("reason", ""))
+        for i in affected:
             if mode == "purge":
                 self._tombstones[i] = {"id": self._out(t, i), "_iid": i, "tenant": t, "at": _clock.now().isoformat()}
             self._log(f"forget:{mode}", i, principal, reason=str(body.get("reason", "")))
         if mode == "purge":  # a purged record takes its edges with it (a re-used id must not inherit them)
-            gone = set(done)
+            gone = set(affected)
             for eid in [k for k, e in self._edges.items() if e.get("from") in gone or e.get("to") in gone]:
                 del self._edges[eid]
         return {"dry_run": False, "affected": visible}
@@ -882,7 +898,7 @@ class Service:
                 threads[m.thread].append(m)
         sysp = Principal("system", frozenset({"*"}), tenant=principal.tenant)
         for th, ms in sorted(threads.items()):
-            ms.sort(key=lambda m: (m.seq, m.id))
+            ms.sort(key=_thread_order)
             key = "reflect:" + hashlib.sha1((th + "|" + ",".join(m.id for m in ms)).encode()).hexdigest()[:16]
             if (principal.tenant, "system", key) in self._keys:
                 continue
@@ -897,19 +913,24 @@ class Service:
             r = self.remember({"memories": [{"kind": "summary", "content": _extractive_summary(ms),
                                              "origin": "extracted", "derived_from": [m.id for m in ms], "thread": th,
                                              "supersedes": prev,
-                                             "sources": [{"uri": f"smartware://{principal.tenant}/thread/{th}"}],
+                                             "sources": [{"uri": _resource_uri(principal.tenant, "thread", th)}],
                                              "event_time": (ms[-1].event_time or ms[-1].observed_at).isoformat()}],
                                "mode": "supersede" if prev else "append", "idempotency_key": key}, sysp)
             made += r["ids"]
-        self._jobs[job] = {"status": "completed", "created": made, "tenant": principal.tenant}
+        self._jobs[job] = {"status": "completed", "created": list(made), "tenant": principal.tenant, "owner": principal.id}
         return {"job": job, "status": "completed", "created": made}
 
     @_enveloped
     def job(self, job_id: str, principal: Principal) -> dict:
         j = self._jobs.get(job_id)
-        if j is None or j["tenant"] != principal.tenant:
+        if j is None or j["tenant"] != principal.tenant or j.get("owner") != principal.id:
             raise SmartwareError("not_found", str(job_id))
-        return dict(j)
+        result = dict(j)
+        del result["owner"]
+        for key in ("created", "replaced", "proposed"):
+            if key in result:
+                result[key] = [i for i in result[key] if self._readable_id(self._in(principal.tenant, i), principal)]
+        return result
 
     # ------------------------------------------------------------ changes / audit
     @_enveloped
@@ -939,16 +960,18 @@ class Service:
     def export(self, principal: Principal) -> dict:
         t = principal.tenant
         # secret-labelled records are exported only to principals holding label:secret (or admins)
-        mems = [m for m in self.engine.mem.values() if m.tenant == t and self._can_read(m, principal, ("secret",))]
-        lines = [json.dumps(self._record(m, principal, internal=True), sort_keys=True, default=str)
-                 for m in sorted(mems, key=lambda m: self._out(t, m.id))]
+        # Preserve the ranking tie-break order when importing this bundle.
+        internal = is_admin(principal)
+        mems = (self.engine.mem[i] for i in self.engine.order)
+        lines = [json.dumps(self._record(m, principal, internal=internal), sort_keys=True, default=str)
+                 for m in mems if m.tenant == t and self._can_read(m, principal, ("secret",))]
         edges = [json.dumps({k: v for k, v in dict(e, **{"from": self._out(t, e["from"]), "to": self._out(t, e["to"])}).items()
                              if not k.startswith("_")}, sort_keys=True)
                  for e in sorted(self._edges.values(), key=lambda e: e["id"]) if self._edge_visible(e, principal, ("secret",))]
         manifest = {"spec": SPEC_VERSION, "tenant": t, "count": len(lines),
                     "sha256": hashlib.sha256("\n".join(lines).encode()).hexdigest(),
                     "tombstones": [{k: x[k] for k in sorted(x) if not k.startswith("_")}
-                                   for x in sorted(self._tombstones.values(), key=lambda x: x["id"]) if x["tenant"] == t]}
+                                   for x in sorted(self._tombstones.values(), key=lambda x: x["id"]) if internal and x["tenant"] == t]}
         return {"manifest": manifest, "memories.jsonl": "\n".join(lines), "edges.jsonl": "\n".join(edges)}
 
     @_enveloped
@@ -959,9 +982,11 @@ class Service:
         if not is_admin(principal):
             raise SmartwareError("forbidden", "import requires the tenant admin role")
         t = principal.tenant
-        if not isinstance(bundle, dict) or not isinstance(bundle.get("memories.jsonl", ""), str):
+        if not isinstance(bundle, dict) or not isinstance(bundle.get("memories.jsonl"), str):
             raise SmartwareError("invalid_parameter", "bundle needs memories.jsonl")
         man = bundle.get("manifest", {})
+        if not isinstance(man, dict):
+            raise SmartwareError("invalid_parameter", "manifest must be an object")
         if man.get("tenant", t) != t:
             raise SmartwareError("forbidden", "bundle tenant mismatch")
         try:
@@ -969,8 +994,22 @@ class Service:
             edge_rows = [json.loads(l) for l in str(bundle.get("edges.jsonl", "")).split("\n") if l.strip()]
         except ValueError as e:
             raise SmartwareError("invalid_parameter", f"bad bundle line: {e}")
-        if not all(isinstance(d, dict) and isinstance(d.get("id"), str) for d in rows):
-            raise SmartwareError("invalid_parameter", "every memories.jsonl line is a record with a string id")
+        ids = set()
+        for d in rows:
+            if (not isinstance(d, dict) or not isinstance(d.get("id"), str) or not d["id"] or "~" in d["id"]
+                    or d["id"] in ids or _has_nul(d) or not isinstance(d.get("content"), str)
+                    or not isinstance(d.get("meta", {}), dict)
+                    or (d.get("superseded_by") is not None and not isinstance(d["superseded_by"], str))):
+                raise SmartwareError("invalid_parameter", "invalid or duplicate memories.jsonl record")
+            ids.add(d["id"])
+            for key in ("supersedes", "derived_from", "labels", "readers", "writers"):
+                if key in d:
+                    _strs(d[key], key, nullable=key in ("readers", "writers"))
+            meta = d.get("meta", {})
+            if "_supersedable_by" in meta:
+                _strs(meta["_supersedable_by"], "_supersedable_by")
+            if "_wseq" in meta:
+                _int(meta["_wseq"], "_wseq", 0, 2**53 - 2)
         if not all(isinstance(e, dict) and isinstance(e.get("from"), str) and isinstance(e.get("to"), str)
                    and isinstance(e.get("id", ""), str) for e in edge_rows):
             raise SmartwareError("invalid_parameter", "every edges.jsonl line is an edge with string from and to")
@@ -1022,11 +1061,14 @@ class Service:
         for m in built:
             if m.id in self.engine.mem:
                 continue
-            got = self.engine.remember(m, Principal(m.meta.get("_creator", "system"), tenant=t), chain_only=True)
+            self.engine._wseq = max(self.engine._wseq, m.meta.get("_wseq", 0))
+            got = self.engine.remember(m, Principal(m.meta.get("_creator", "system"), tenant=t),
+                                       chain_only=True, dedup_content=bool(_ENGINE_ID.fullmatch(m.id)))
             if got and got[0] == m.id:
                 n += 1
                 if m.claim is not None:
                     keys.add((t, m.claim.key()))
+        self.engine.reclose(t, [m.id for m in built])
         for k in keys:
             self.engine.resolve_chain(k)
         for e in edge_rows:
@@ -1048,10 +1090,6 @@ class Service:
         return {"imported": n, "id_map": {k: self._out(t, v) for k, v in id_map.items()}}
 
     # ------------------------------------------------------------ persistence (reference servers)
-    _STATE = ("_keys", "_jobs", "_feedback", "_edges", "_tombstones", "_blocked", "_changes")
-    _ENGINE_STATE = ("mem", "order", "_hash", "_claims", "audit", "mutations", "tmut", "tcount", "_epoch", "_wseq",
-                     "_secret", "_has_expiry")
-
     def save(self, path: str):
         """Full server state (records, idempotency keys, re-ingest blocks, change feeds, audit log) in a SQLite file
         (smartware/store.py, schema smartware-store-1), written in one transaction."""
@@ -1060,21 +1098,9 @@ class Service:
 
     def load(self, path: str):
         from . import store
-        if store.is_sqlite(path):
-            store.load(self, path)
-            return
-        # legacy pickle stores (v0.1.3 and earlier): only on explicit opt-in, since loading a pickle can run code
-        import os
-        if os.environ.get("SMARTWARE_ALLOW_PICKLE") != "1":
-            raise ValueError(f"{path} is not an Smartware SQLite store. If it is a legacy pickle store you created, set "
-                             "SMARTWARE_ALLOW_PICKLE=1 once to migrate it; it is rewritten as SQLite on the next save.")
-        with open(path, "rb") as f:
-            state = pickle.load(f)
-        for k, v in state["service"].items():
-            setattr(self, k, v)
-        for k, v in state["engine"].items():
-            setattr(self.engine, k, v)
-        self.engine._dirty = True
+        if not store.is_sqlite(path):
+            raise ValueError(f"{path} is not a Smartware SQLite store")
+        store.load(self, path)
 
 
 # ---------------------------------------------------------------- deterministic helpers

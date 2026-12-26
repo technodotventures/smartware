@@ -38,13 +38,13 @@ def _tasks(r):
 
 
 def export(r, name):
-    from .encoders import DenseEncoder, Encoders
+    from .encoders import Encoders
     from .metrics import chars4, pack
     from .run import make
     from .system import Item
     qids = set(json.load(open(os.path.join(_dir(r), "questions.json"))))
     system, kw, chrono = VARIANTS.get(name, (name, {}, False))
-    enc = Encoders(DenseEncoder.load())
+    enc = Encoders.load()
     out = {}
     for qid, t in _tasks(r).items():
         if qid not in qids:

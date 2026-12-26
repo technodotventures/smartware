@@ -80,7 +80,7 @@ APPROXIMATED
   Only the rank order feeds RRF, so the scale difference does not matter.
 - HNSW is replaced by an exact cosine scan. On these small corpora pool escalation always reaches the whole
   corpus anyway.
-- cl100k token counts (evidence delivery) use bench.text.count_tokens.
+- cl100k token counts (evidence delivery) use smartware.text.count_tokens.
 - Title arm, alias hop, exact-lookup tier, relational arm, backlink, salience, title-phrase / identity boosts,
   supersede downrank and declared-name fan-out are all implemented by GBrain but are provably inert on a
   linkless, alias-less conversation corpus with hash titles. They are omitted and noted here.
@@ -120,12 +120,11 @@ from __future__ import annotations
 import hashlib
 import math
 import re
-from datetime import datetime
 
 import numpy as np
 
 from bench.system import Item, System
-from bench.text import count_tokens, terms
+from smartware.text import count_tokens, terms
 
 # ---------------------------------------------------------------- constants
 RRF_K = 60

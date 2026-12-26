@@ -1,0 +1,21 @@
+{
+  "cycle": 1,
+  "commit": "a9fdd0e",
+  "overfit_flag": false,
+  "overfit_assessed": false,
+  "scores": {
+    "dev_recall@1000": 84.134,
+    "test_recall@1000": 80.405,
+    "locomo_dev_recall@1000": 83.969,
+    "lme_dev_recall@1000": 84.299,
+    "locomo_test_recall@1000": 79.344,
+    "lme_test_recall@1000": 81.466
+  },
+  "test_split_log_lines": 24,
+  "experiments": [],
+  "proposals": [],
+  "reverted": [],
+  "spend": null,
+  "signals_carried": ["sig-1-1", "sig-1-2"],
+  "notes": "Manual report run on 2026-12-06. schema/records/cycle-report.schema.json and schema/feed.schema.json are absent; no feed written."
+}

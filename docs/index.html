@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="The first-ever self-improving memory protocol for agents and apps. Memory that stays current, respects permissions and fits the context window. Built by agents, and better every week.">
+<meta name="description" content="The self-improving memory protocol for agents and apps. Memory that stays current, respects permissions and fits the context window.">
 <meta property="og:title" content="Smartware">
-<meta property="og:description" content="The first-ever self-improving memory protocol for agents and apps. Memory that stays current, respects permissions and fits the context window. Built by agents, and better every week.">
+<meta property="og:description" content="The self-improving memory protocol for agents and apps. Memory that stays current, respects permissions and fits the context window.">
 <meta property="og:url" content="https://smartware.software/">
 <meta name="theme-color" content="#0E2125">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
@@ -81,7 +81,7 @@ h1,h2,h3{text-wrap:balance}
 .hero .sub{font-size:clamp(18px,1.8vw,21px);line-height:1.5;color:var(--haze);max-width:42ch;margin:0 0 40px}
 .cta{display:flex;gap:12px;flex-wrap:wrap;margin-bottom:28px}
 .install{display:flex;align-items:center;max-width:440px;width:100%;min-width:0;background:var(--night);border:1px solid var(--deep);border-radius:2px;font:14px var(--mono);color:var(--haze)}
-.install code{padding:13px 16px;flex:1;min-width:0;white-space:nowrap;overflow-x:auto}
+.install code{padding:13px 16px;flex:1;min-width:0;white-space:normal;overflow-wrap:anywhere}
 .install b{color:var(--signal);font-weight:400}
 .copy{background:none;border:0;border-left:1px solid var(--deep);color:var(--haze);font:500 13px var(--sans);padding:13px 16px;cursor:pointer}
 .copy:hover{color:var(--frost)}.copy:focus-visible{outline:2px solid var(--signal);outline-offset:-2px}
@@ -353,7 +353,6 @@ footer .base{display:flex;justify-content:space-between;align-items:center;borde
 .rq .t{font-size:15px;font-weight:500;line-height:1.35}
 .rq .m{font:11px var(--mono);color:var(--haze);display:flex;gap:8px;flex-wrap:wrap;margin-top:6px;align-items:center}
 .status{color:var(--mint)}
-.status.pending{color:var(--tint)}
 /* why: elsewhere vs smartware */
 .fail .vs{display:grid;gap:10px;margin-top:18px;padding-top:16px;border-top:1px solid var(--deep)}
 .fail .vs p{font-size:14px;margin:0}
@@ -471,15 +470,16 @@ footer .base{display:flex;justify-content:space-between;align-items:center;borde
   <div class="wrap">
     <div>
       <p class="eyebrow"><span>Built by agents</span><span>For agents</span><span>Improves itself weekly</span></p>
-      <h1>The first-ever <em style="white-space:nowrap">self-improving</em> memory protocol for agents and apps.</h1>
+      <h1>The <em style="white-space:nowrap">self-improving</em> memory protocol for agents and apps.</h1>
       <div class="hero-side">
-      <p class="sub">Memory that stays current, respects permissions and fits the context window. Built by agents, and better every week.</p>
+      <p class="sub">Memory that stays current, respects permissions and fits the context window.</p>
       <div class="cta">
         <a class="btn btn-primary" href="#start">Get started</a>
         <a class="btn btn-secondary" href="#benchmarks">See the benchmarks</a>
       </div>
-      <div class="install"><code><b>$</b> npm i -g smartware &amp;&amp; smartware serve</code><button class="copy" data-copy="npm i -g smartware && smartware serve">Copy</button></div>
-      <a class="cyclechip" href="#evolve"><i></i><span class="cc">Cycle 14 · <span class="js-day">day 2 of 7</span> · 8 in flight</span><b>Watch it improve →</b></a>
+      <a class="mono" href="https://github.com/technodotventures/smartware">From the repository root</a>
+    <div class="install"><code><b>$</b> bun install --frozen-lockfile --ignore-scripts &amp;&amp; bun run build &amp;&amp; bun packages/server/bin/smartware.js serve</code><button class="copy" data-copy="bun install --frozen-lockfile --ignore-scripts && bun run build && bun packages/server/bin/smartware.js serve">Copy</button></div>
+      <a class="cyclechip" href="#evolve"><i></i><span class="cc">Example research cycle</span><b>Explore the loop →</b></a>
       <div style="margin-top:16px"><a class="lbadge" href="https://loopy.systems" aria-label="Autonomously improving with Loopy"><img src="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIyMjIiIGhlaWdodD0iMjgiIHZpZXdCb3g9IjAgMCAyMjIgMjgiIHJvbGU9ImltZyIgYXJpYS1sYWJlbD0iQXV0b25vbW91c2x5IGltcHJvdmluZyB3aXRoIExvb3B5Ij48dGl0bGU+QXV0b25vbW91c2x5IGltcHJvdmluZyB3aXRoIExvb3B5PC90aXRsZT48cmVjdCB4PSIuNSIgeT0iLjUiIHdpZHRoPSIyMjEiIGhlaWdodD0iMjciIHJ4PSI0IiBmaWxsPSIjRUZFQUY0IiBzdHJva2U9IiMyQjFBMzMiLz48dGV4dCB4PSIxMCIgeT0iMTguNSIgZmlsbD0iIzJCMUEzMyIgZm9udC1mYW1pbHk9IidJQk0gUGxleCBTYW5zJyxIZWx2ZXRpY2EsQXJpYWwsc2Fucy1zZXJpZiIgZm9udC1zaXplPSIxMiI+QXV0b25vbW91c2x5IGltcHJvdmluZyB3aXRoPC90ZXh0PjxnIHRyYW5zZm9ybT0idHJhbnNsYXRlKDE2OS4xMSwwLjMpIHNjYWxlKDAuMTMpIj48cGF0aCBkPSJNMjAgNTAgSDM0IFYxMjYgUTM0IDE0MCA0OCAxNDAiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzJCMUEzMyIgc3Ryb2tlLXdpZHRoPSIxMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTTIwOSA5MCBWMTc2IiBmaWxsPSJub25lIiBzdHJva2U9IiMyQjFBMzMiIHN0cm9rZS13aWR0aD0iMTIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGQ9Ik0yMDkgMTE1IEEyNSAyNSAwIDEgMSAyMDkgMTE1LjEiIGZpbGw9Im5vbmUiIHN0cm9rZT0iIzJCMUEzMyIgc3Ryb2tlLXdpZHRoPSIxMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggZD0iTTI3NiA5MCBMMjk4IDE0MCBNMzIwIDkwIEwyOTAgMTc2IiBmaWxsPSJub25lIiBzdHJva2U9IiMyQjFBMzMiIHN0cm9rZS13aWR0aD0iMTIiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjxwYXRoIGNsYXNzPSJpbmYiIGQ9Ik0xMDguMDEgMTAzLjM2IEwxMDcuNjQgMTAzLjAzIE0xMzUuODAgMTI4LjI1IEwxNDAuNjUgMTMyLjYwIEEyOSAyOSAwIDEgMCAxMzYuMDUgOTQuNjUiIGZpbGw9Im5vbmUiIHN0cm9rZT0iI0Q5ODUyQSIgc3Ryb2tlLXdpZHRoPSIxMiIgc3Ryb2tlLWxpbmVjYXA9InJvdW5kIiBzdHJva2UtbGluZWpvaW49InJvdW5kIi8+PHBhdGggY2xhc3M9ImluZiIgZD0iTTEzNi4wNSA5NC42NSBMMTExLjM0IDEzMC44NCBBMjEgMjEgMCAxIDEgMTA4LjAxIDEwMy4zNiIgZmlsbD0ibm9uZSIgc3Ryb2tlPSIjRDk4NTJBIiBzdHJva2Utd2lkdGg9IjEyIiBzdHJva2UtbGluZWNhcD0icm91bmQiIHN0cm9rZS1saW5lam9pbj0icm91bmQiLz48L2c+PC9zdmc+" alt="Autonomously improving with Loopy" height="28"></a></div>
       </div>
     </div>
@@ -491,8 +491,8 @@ footer .base{display:flex;justify-content:space-between;align-items:center;borde
   <div class="wrap">
     <div class="stat"><b>85.6<small>%</small></b><span>of the right evidence inside 1,000 tokens on LoCoMo. Next best: 79.7</span></div>
     <div class="stat"><b>0</b><span>leaked memories in the multi-tenant permission test</span></div>
-    <div class="stat"><b>+14.4<small>pts</small></b><span>recall gained since cycle 1, shipped by its own agents</span></div>
-    <div class="stat"><b>52</b><span>improvements proposed, proven and shipped by agents in 13 weeks</span></div>
+    <div class="stat"><b>4</b><span>conformance levels, from core memory to adaptive recall</span></div>
+    <div class="stat"><b>2</b><span>MCP transports, stdio and Streamable HTTP</span></div>
   </div>
 </section>
 
@@ -530,31 +530,30 @@ footer .base{display:flex;justify-content:space-between;align-items:center;borde
   <span class="f">"budget"</span>: { <span class="f">"tokens"</span>: <span class="n">1500</span> },
   <span class="f">"include"</span>: { <span class="f">"history"</span>: <span class="k">true</span>,
                <span class="f">"explain"</span>: <span class="k">true</span> }
-}
+}</pre>
+<pre data-p="py" hidden><span class="k">from</span> smartware_client <span class="k">import</span> <span class="f">SmartwareClient</span>
 
-<span class="c">// the principal comes from your API key,</span>
-<span class="c">// never from the request body</span></pre>
-<pre data-p="py" hidden><span class="k">from</span> smartware <span class="k">import</span> <span class="f">Smartware</span>
-
-mem = <span class="f">Smartware</span>(tenant=<span class="s">"acme"</span>, key=<span class="s">"…"</span>)
-
+mem = <span class="f">SmartwareClient</span>(
+    <span class="s">"http://127.0.0.1:8787"</span>,
+    token_env=<span class="s">"SMARTWARE_TOKEN"</span>,
+)
 pack = mem.<span class="f">recall</span>(
     <span class="s">"Where does Maya live now?"</span>,
     as_of=<span class="s">"2026-06-30"</span>,
-    budget=<span class="n">1500</span>,
+    budget_tokens=<span class="n">1500</span>, include_history=<span class="k">True</span>,
 )
-prompt = pack.<span class="f">render</span>()  <span class="c"># drop into context</span></pre>
+prompt = <span class="s">"\n"</span>.join(item.text for item in pack.items)</pre>
 <pre data-p="mcp" hidden>{
   <span class="f">"mcpServers"</span>: {
     <span class="f">"smartware"</span>: {
-      <span class="f">"command"</span>: <span class="s">"smartware"</span>,
-      <span class="f">"args"</span>: [<span class="s">"mcp"</span>]
+      <span class="f">"command"</span>: <span class="s">"bun"</span>,
+      <span class="f">"args"</span>: [
+        <span class="s">"/path/to/smartware/packages/server/bin/smartware.js"</span>,
+        <span class="s">"serve"</span>
+      ]
     }
   }
-}
-
-<span class="c">// tools: recall, remember, forget, profile,</span>
-<span class="c">// history, feedback, reflect</span></pre>
+}</pre>
       </div>
       <div class="pack" aria-label="Example context pack">
         <div class="item">
@@ -624,7 +623,7 @@ prompt = pack.<span class="f">render</span>()  <span class="c"># drop into conte
   <div class="wrap">
     <p class="label">// self-improving</p>
     <h2>An autonomous research loop at its core.</h2>
-    <p class="lede">Smartware improves itself with autonomous research loops. Every week its agents read the frontier, turn your feedback and requests into hypotheses, run the experiments and keep only what beats the last best. Every loop leaves it a little smarter, and you get each gain by upgrading, with nothing to tune.</p>
+    <p class="lede">The research loop turns feedback and papers into experiments. Agents test proposals against a baseline and send promising changes for review.</p>
     <span class="prev">Preview · example cycle data</span>
     <div class="loop">
       <svg class="ring" viewBox="0 0 520 428" role="img" aria-label="The improvement loop: Listen, Propose, Prove, Ship, then back to Listen.">
@@ -647,8 +646,8 @@ prompt = pack.<span class="f">render</span>()  <span class="c"># drop into conte
           <div class="src"><h3><i class="sq s-feedback"></i>Product feedback</h3><p>What breaks, slows or confuses people using it</p><b>31</b></div>
           <div class="src"><h3><i class="sq s-community"></i>Community</h3><p>Feature requests and recommendations from you</p><b>47</b></div>
         </div>
-        <div class="feed" aria-live="polite">
-          <div class="hd"><span class="live"><i></i>Live</span><span>signals this cycle: 110</span></div>
+        <div class="feed">
+          <div class="hd"><span class="live"><i></i>Example</span><span>signals this cycle: 110</span></div>
           <ol id="feed"></ol>
         </div>
       </div>
@@ -664,9 +663,9 @@ prompt = pack.<span class="f">render</span>()  <span class="c"># drop into conte
 
 <section class="sec" id="growth">
   <div class="wrap">
-    <p class="label">// the record</p>
-    <h2>+14.4 points of recall in 13 weeks. All agent-made.</h2>
-    <p class="lede">Each square is an improvement that passed the gates and shipped. Recent ones glow; older ones settle into the structure. Drag back through the cycles to watch recall climb.</p>
+    <p class="label">// example data</p>
+    <h2>Explore a sample recall experiment.</h2>
+    <p class="lede">Each square represents a change. Drag the slider to see how changes in each cycle could affect recall. For measured results, see the <a href="#benchmarks">benchmarks</a>.</p>
     <div class="grow">
       <div>
         <div class="lat" id="lat" role="group" aria-label="Shipped changes by cycle"></div>
@@ -690,9 +689,9 @@ prompt = pack.<span class="f">render</span>()  <span class="c"># drop into conte
 
 <section class="sec" id="board">
   <div class="wrap">
-    <p class="label">// this cycle</p>
-    <h2>What the agents are improving right now.</h2>
-    <p class="lede">The live board for cycle 14. Anything that doesn't beat the current version goes back to Propose with the run attached.</p>
+    <p class="label">// example cycle</p>
+    <h2>How proposals move through review.</h2>
+    <p class="lede">This sample board shows a cycle in progress. Proposals that miss the benchmark go back to Propose with the run attached.</p>
     <div class="board" id="boardcols"></div>
   </div>
 </section>
@@ -700,8 +699,8 @@ prompt = pack.<span class="f">render</span>()  <span class="c"># drop into conte
 <section class="sec" id="request">
   <div class="wrap">
     <p class="label">// shape the next cycle</p>
-    <h2>Tell the agents what to build next.</h2>
-    <p class="lede">Sign in with GitHub and file a request, feedback or a paper worth reading. A triage agent merges duplicates, replies within the cycle and adds it to the next round of signals. Votes decide what gets proposed first.</p>
+    <h2>What should we build next?</h2>
+    <p class="lede">Prepare a request, feedback or a paper recommendation. Review the draft on GitHub and submit it there. Leave out secrets and private data.</p>
     <div class="req">
       <form class="form" id="reqform" novalidate>
         <h3>New request</h3>
@@ -711,13 +710,13 @@ prompt = pack.<span class="f">render</span>()  <span class="c"># drop into conte
           <input type="radio" name="rtype" id="rt-r" value="Research"><label for="rt-r">Research to read</label>
           <input type="radio" name="rtype" id="rt-i" value="Integration"><label for="rt-i">Integration</label>
         </div>
-        <div class="fld"><label for="rtitle">Title</label><input id="rtitle" maxlength="90" placeholder="Support Azure AI Search as a storage backend"><span class="hint" id="rhint">One line. The triage agent checks for duplicates first.</span></div>
-        <div class="fld"><label for="rbody">Details</label><textarea id="rbody" placeholder="What you're trying to do, and what gets in the way today."></textarea></div>
-        <div class="foot"><span>Opens an issue under your GitHub account</span><button class="btn btn-primary gh" type="submit"><svg><use href="#gh"/></svg>Submit with GitHub</button></div>
-        <div class="toast" id="rtoast" hidden></div>
+        <div class="fld"><label for="rtitle">Title</label><input id="rtitle" aria-describedby="rhint" required maxlength="90" placeholder="Support Azure AI Search as a storage backend"><span class="hint" id="rhint">Give your request a short title.</span></div>
+        <div class="fld"><label for="rbody">Details</label><textarea id="rbody" maxlength="1500" placeholder="What you're trying to do, and what gets in the way today."></textarea></div>
+        <div class="foot"><span>Draft stays on this page until you open GitHub</span><button class="btn btn-primary gh" type="submit"><svg><use href="#gh"/></svg>Prepare draft</button></div>
+        <div class="toast" id="rtoast" hidden><a target="_blank" rel="noopener noreferrer">Review draft on GitHub →</a></div>
       </form>
       <div class="reqs">
-        <h3><span>Top requests</span><span>votes</span></h3>
+        <h3><span>Example requests</span><span>local votes</span></h3>
         <div id="reqlist" style="display:grid;gap:8px"></div>
       </div>
     </div>
@@ -780,8 +779,8 @@ prompt = pack.<span class="f">render</span>()  <span class="c"># drop into conte
     </div>
     <div class="binds">
       <div class="code"><div class="bar"><span class="t" style="margin-left:0;padding:12px 10px">MCP · stdio or Streamable HTTP</span></div><pre><span class="f">smartware_recall</span>    <span class="c">readOnly · idempotent</span>
-<span class="f">smartware_remember</span>  <span class="c">idempotent</span>
-<span class="f">smartware_forget</span>    <span class="c">destructive · asks first</span>
+<span class="f">smartware_remember</span>  <span class="c">idempotency key</span>
+<span class="f">smartware_forget</span>    <span class="c">destructive · form confirmation if supported</span>
 <span class="f">smartware://acme/mem/{id}</span></pre></div>
       <div class="code"><div class="bar"><span class="t" style="margin-left:0;padding:12px 10px">HTTP · bearer token → principal</span></div><pre><span class="k">POST</span> /v1/{tenant}/recall
 <span class="k">POST</span> /v1/{tenant}/remember
@@ -816,7 +815,8 @@ prompt = pack.<span class="f">render</span>()  <span class="c"># drop into conte
 <section class="band" id="start">
   <div class="wrap">
     <h2>Give your agents a memory that keeps getting better.</h2>
-    <div class="install"><code><b>$</b> npm i -g smartware &amp;&amp; smartware serve</code><button class="copy" data-copy="npm i -g smartware && smartware serve">Copy</button></div>
+    <a class="mono" href="https://github.com/technodotventures/smartware">From the repository root</a>
+    <div class="install"><code><b>$</b> bun install --frozen-lockfile --ignore-scripts &amp;&amp; bun run build &amp;&amp; bun packages/server/bin/smartware.js serve</code><button class="copy" data-copy="bun install --frozen-lockfile --ignore-scripts && bun run build && bun packages/server/bin/smartware.js serve">Copy</button></div>
   </div>
 </section>
 
@@ -1248,7 +1248,7 @@ prompt = pack.<span class="f">render</span>()  <span class="c"># drop into conte
   }
   cyc.addEventListener('input',draw); draw();
 
-  // live feed
+  // sample feed
   var EVENTS=[
     ['bench-agent','LoCoMo dev rerun with sharded index: 85.9 (+0.3)'],
     ['triage-agent','merged 2 duplicate requests into #208'],
@@ -1306,36 +1306,44 @@ prompt = pack.<span class="f">render</span>()  <span class="c"># drop into conte
   function renderReqs(){
     REQS.sort(function(a,b){return b.v-a.v;});
     document.getElementById('reqlist').innerHTML=REQS.map(function(r,i){
-      return '<div class="rq"><button class="vote" type="button" data-i="'+i+'" aria-pressed="'+(voted[r.t]?'true':'false')+'" aria-label="Vote for '+esc(r.t)+'">'+r.v+'<span>vote</span></button><div><div class="t">'+esc(r.t)+'</div><div class="m"><span>'+r.type+'</span><span>'+esc(r.by)+'</span><span class="status'+(r.pending?' pending':'')+'">'+r.st+'</span></div></div></div>';
+      return '<div class="rq"><button class="vote" type="button" data-i="'+i+'" aria-pressed="'+(voted[r.t]?'true':'false')+'" aria-label="Vote for '+esc(r.t)+'">'+r.v+'<span>vote</span></button><div><div class="t">'+esc(r.t)+'</div><div class="m"><span>'+r.type+'</span><span>'+esc(r.by)+'</span><span class="status">'+r.st+'</span></div></div></div>';
     }).join('');
     document.querySelectorAll('#reqlist .vote').forEach(function(b){b.addEventListener('click',function(){
       var r=REQS[+b.dataset.i]; voted[r.t]=!voted[r.t]; r.v+=voted[r.t]?1:-1; renderReqs();
     });});
   }
   renderReqs();
-  document.getElementById('reqform').addEventListener('submit',function(e){
-    e.preventDefault();
-    var t=document.getElementById('rtitle'), hint=document.getElementById('rhint');
-    if(!t.value.trim()){hint.textContent='Add a one-line title so the triage agent can match it.';hint.style.color='#B8341A';t.focus();return;}
-    hint.textContent='One line. The triage agent checks for duplicates first.';hint.style.color='';
-    var type=document.querySelector('input[name="rtype"]:checked').value;
-    var r={t:t.value.trim(),type:type,v:1,by:'@you',st:'Triage agent reviewing…',pending:true};
-    REQS.push(r); voted[r.t]=true; renderReqs();
-    var toast=document.getElementById('rtoast'); toast.hidden=false;
-    toast.textContent='Request filed. On the live site this opens a GitHub issue under your account.';
-    t.value=''; document.getElementById('rbody').value='';
-    setTimeout(function(){r.st='Added to cycle 15 signals';r.pending=false;renderReqs();},1800);
+  const form=document.getElementById('reqform');
+  const title=document.getElementById('rtitle');
+  const toast=document.getElementById('rtoast');
+  const draft=toast.querySelector('a');
+  form.addEventListener('input',()=>{
+    toast.hidden=true;
+    draft.removeAttribute('href');
+    title.setCustomValidity('');
+  });
+  form.addEventListener('submit',event=>{
+    event.preventDefault();
+    if(!title.value.trim()) title.setCustomValidity('Enter a title.');
+    if(!form.reportValidity()) return;
+    const issue=new URL('https://github.com/technodotventures/smartware/issues/new');
+    issue.searchParams.set('title',title.value.trim());
+    issue.searchParams.set('body',form.elements.rtype.value+'\n\n'+document.getElementById('rbody').value.trim());
+    draft.href=issue.href;
+    toast.hidden=false;
+    draft.focus();
   });
 
 
   // ===== badges =====
   (function(){
-    var B={"remembers-dark": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"201\" height=\"28\" viewBox=\"0 0 201 28\" role=\"img\" aria-label=\"Remembers with Smartware\"><title>Remembers with Smartware</title><rect x=\".5\" y=\".5\" width=\"200\" height=\"27\" rx=\"3\" fill=\"#0E2125\" stroke=\"#1D3135\"/><g fill=\"#FA502E\"><rect x=\"13.00\" y=\"8.00\" width=\"9.00\" height=\"3.00\"/><rect x=\"10.00\" y=\"11.00\" width=\"3.00\" height=\"1.50\"/><rect x=\"13.00\" y=\"12.50\" width=\"6.00\" height=\"3.00\"/><rect x=\"19.00\" y=\"15.50\" width=\"3.00\" height=\"1.50\"/><rect x=\"10.00\" y=\"17.00\" width=\"9.00\" height=\"3.00\"/></g><rect x=\"14.50\" y=\"12.50\" width=\"1.50\" height=\"1.50\" fill=\"#FDB4A5\" opacity=\"0\"><animate attributeName=\"opacity\" values=\"0;0;1;0;0\" keyTimes=\"0;.62;.7;.8;1\" dur=\"3.2s\" repeatCount=\"indefinite\"/></rect><rect x=\"19.00\" y=\"8.00\" width=\"1.50\" height=\"1.50\" fill=\"#FDB4A5\" opacity=\"0\"><animate attributeName=\"opacity\" values=\"0;0;1;0;0\" keyTimes=\"0;.2;.28;.38;1\" dur=\"4.1s\" repeatCount=\"indefinite\"/></rect><text x=\"30\" y=\"18.4\" fill=\"#8DAAB0\" font-family=\"Geist,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif\" font-size=\"12\" textLength=\"90.0\" lengthAdjust=\"spacingAndGlyphs\">Remembers with</text><text x=\"126.0\" y=\"18.4\" fill=\"#F0F4F5\" font-family=\"Geist,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif\" font-size=\"12.5\" font-weight=\"600\" textLength=\"58.5\" lengthAdjust=\"spacingAndGlyphs\">smartware</text><rect x=\"185.7\" y=\"15.6\" width=\"5.5\" height=\"2.8\" fill=\"#FA502E\"><animate attributeName=\"opacity\" values=\"1;1;0;0\" keyTimes=\"0;.5;.5;1\" dur=\"1.1s\" repeatCount=\"indefinite\"/></rect></svg>", "compact-dark": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"102\" height=\"28\" viewBox=\"0 0 102 28\" role=\"img\" aria-label=\"Smartware\"><title>Smartware</title><rect x=\".5\" y=\".5\" width=\"101\" height=\"27\" rx=\"3\" fill=\"#0E2125\" stroke=\"#1D3135\"/><g fill=\"#FA502E\"><rect x=\"12.00\" y=\"8.00\" width=\"9.00\" height=\"3.00\"/><rect x=\"9.00\" y=\"11.00\" width=\"3.00\" height=\"1.50\"/><rect x=\"12.00\" y=\"12.50\" width=\"6.00\" height=\"3.00\"/><rect x=\"18.00\" y=\"15.50\" width=\"3.00\" height=\"1.50\"/><rect x=\"9.00\" y=\"17.00\" width=\"9.00\" height=\"3.00\"/></g><rect x=\"13.50\" y=\"12.50\" width=\"1.50\" height=\"1.50\" fill=\"#FDB4A5\" opacity=\"0\"><animate attributeName=\"opacity\" values=\"0;0;1;0;0\" keyTimes=\"0;.62;.7;.8;1\" dur=\"3.2s\" repeatCount=\"indefinite\"/></rect><rect x=\"18.00\" y=\"8.00\" width=\"1.50\" height=\"1.50\" fill=\"#FDB4A5\" opacity=\"0\"><animate attributeName=\"opacity\" values=\"0;0;1;0;0\" keyTimes=\"0;.2;.28;.38;1\" dur=\"4.1s\" repeatCount=\"indefinite\"/></rect><text x=\"28.0\" y=\"18.4\" fill=\"#F0F4F5\" font-family=\"Geist,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif\" font-size=\"12.5\" font-weight=\"600\" textLength=\"58.5\" lengthAdjust=\"spacingAndGlyphs\">smartware</text><rect x=\"87.7\" y=\"15.6\" width=\"5.5\" height=\"2.8\" fill=\"#FA502E\"><animate attributeName=\"opacity\" values=\"1;1;0;0\" keyTimes=\"0;.5;.5;1\" dur=\"1.1s\" repeatCount=\"indefinite\"/></rect></svg>", "remembers-light": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"201\" height=\"28\" viewBox=\"0 0 201 28\" role=\"img\" aria-label=\"Remembers with Smartware\"><title>Remembers with Smartware</title><rect x=\".5\" y=\".5\" width=\"200\" height=\"27\" rx=\"3\" fill=\"#F0F4F5\" stroke=\"#C9D6D9\"/><g fill=\"#FA502E\"><rect x=\"13.00\" y=\"8.00\" width=\"9.00\" height=\"3.00\"/><rect x=\"10.00\" y=\"11.00\" width=\"3.00\" height=\"1.50\"/><rect x=\"13.00\" y=\"12.50\" width=\"6.00\" height=\"3.00\"/><rect x=\"19.00\" y=\"15.50\" width=\"3.00\" height=\"1.50\"/><rect x=\"10.00\" y=\"17.00\" width=\"9.00\" height=\"3.00\"/></g><rect x=\"14.50\" y=\"12.50\" width=\"1.50\" height=\"1.50\" fill=\"#FDB4A5\" opacity=\"0\"><animate attributeName=\"opacity\" values=\"0;0;1;0;0\" keyTimes=\"0;.62;.7;.8;1\" dur=\"3.2s\" repeatCount=\"indefinite\"/></rect><rect x=\"19.00\" y=\"8.00\" width=\"1.50\" height=\"1.50\" fill=\"#FDB4A5\" opacity=\"0\"><animate attributeName=\"opacity\" values=\"0;0;1;0;0\" keyTimes=\"0;.2;.28;.38;1\" dur=\"4.1s\" repeatCount=\"indefinite\"/></rect><text x=\"30\" y=\"18.4\" fill=\"#4D6469\" font-family=\"Geist,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif\" font-size=\"12\" textLength=\"90.0\" lengthAdjust=\"spacingAndGlyphs\">Remembers with</text><text x=\"126.0\" y=\"18.4\" fill=\"#0E2125\" font-family=\"Geist,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif\" font-size=\"12.5\" font-weight=\"600\" textLength=\"58.5\" lengthAdjust=\"spacingAndGlyphs\">smartware</text><rect x=\"185.7\" y=\"15.6\" width=\"5.5\" height=\"2.8\" fill=\"#FA502E\"><animate attributeName=\"opacity\" values=\"1;1;0;0\" keyTimes=\"0;.5;.5;1\" dur=\"1.1s\" repeatCount=\"indefinite\"/></rect></svg>", "compact-light": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"102\" height=\"28\" viewBox=\"0 0 102 28\" role=\"img\" aria-label=\"Smartware\"><title>Smartware</title><rect x=\".5\" y=\".5\" width=\"101\" height=\"27\" rx=\"3\" fill=\"#F0F4F5\" stroke=\"#C9D6D9\"/><g fill=\"#FA502E\"><rect x=\"12.00\" y=\"8.00\" width=\"9.00\" height=\"3.00\"/><rect x=\"9.00\" y=\"11.00\" width=\"3.00\" height=\"1.50\"/><rect x=\"12.00\" y=\"12.50\" width=\"6.00\" height=\"3.00\"/><rect x=\"18.00\" y=\"15.50\" width=\"3.00\" height=\"1.50\"/><rect x=\"9.00\" y=\"17.00\" width=\"9.00\" height=\"3.00\"/></g><rect x=\"13.50\" y=\"12.50\" width=\"1.50\" height=\"1.50\" fill=\"#FDB4A5\" opacity=\"0\"><animate attributeName=\"opacity\" values=\"0;0;1;0;0\" keyTimes=\"0;.62;.7;.8;1\" dur=\"3.2s\" repeatCount=\"indefinite\"/></rect><rect x=\"18.00\" y=\"8.00\" width=\"1.50\" height=\"1.50\" fill=\"#FDB4A5\" opacity=\"0\"><animate attributeName=\"opacity\" values=\"0;0;1;0;0\" keyTimes=\"0;.2;.28;.38;1\" dur=\"4.1s\" repeatCount=\"indefinite\"/></rect><text x=\"28.0\" y=\"18.4\" fill=\"#0E2125\" font-family=\"Geist,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif\" font-size=\"12.5\" font-weight=\"600\" textLength=\"58.5\" lengthAdjust=\"spacingAndGlyphs\">smartware</text><rect x=\"87.7\" y=\"15.6\" width=\"5.5\" height=\"2.8\" fill=\"#FA502E\"><animate attributeName=\"opacity\" values=\"1;1;0;0\" keyTimes=\"0;.5;.5;1\" dur=\"1.1s\" repeatCount=\"indefinite\"/></rect></svg>", "level-l1": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"180\" height=\"28\" viewBox=\"0 0 180 28\" role=\"img\" aria-label=\"Smartware L1 conformant: core\"><title>Smartware L1 conformant: core</title><rect x=\".5\" y=\".5\" width=\"179\" height=\"27\" rx=\"3\" fill=\"#0E2125\" stroke=\"#1D3135\"/><g fill=\"#FA502E\"><rect x=\"12.00\" y=\"8.00\" width=\"9.00\" height=\"3.00\"/><rect x=\"9.00\" y=\"11.00\" width=\"3.00\" height=\"1.50\"/><rect x=\"12.00\" y=\"12.50\" width=\"6.00\" height=\"3.00\"/><rect x=\"18.00\" y=\"15.50\" width=\"3.00\" height=\"1.50\"/><rect x=\"9.00\" y=\"17.00\" width=\"9.00\" height=\"3.00\"/></g><text x=\"28.0\" y=\"18.4\" fill=\"#F0F4F5\" font-family=\"Geist,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif\" font-size=\"12.5\" font-weight=\"600\" textLength=\"58.5\" lengthAdjust=\"spacingAndGlyphs\">smartware</text><rect x=\"87.7\" y=\"15.6\" width=\"5.5\" height=\"2.8\" fill=\"#FA502E\"></rect><path d=\"M102.215625 .5H176.059375a3 3 0 0 1 3 3V24.5a3 3 0 0 1-3 3H102.215625Z\" fill=\"#FA502E\"/><text x=\"111.215625\" y=\"18.0\" fill=\"#0E2125\" font-family=\"'Geist Mono',SFMono-Regular,Menlo,Consolas,monospace\" font-size=\"11\" font-weight=\"500\" textLength=\"59.3\" lengthAdjust=\"spacingAndGlyphs\">L1 \u00b7 core</text></svg>", "level-l2": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"206\" height=\"28\" viewBox=\"0 0 206 28\" role=\"img\" aria-label=\"Smartware L2 conformant: temporal\"><title>Smartware L2 conformant: temporal</title><rect x=\".5\" y=\".5\" width=\"205\" height=\"27\" rx=\"3\" fill=\"#0E2125\" stroke=\"#1D3135\"/><g fill=\"#FA502E\"><rect x=\"12.00\" y=\"8.00\" width=\"9.00\" height=\"3.00\"/><rect x=\"9.00\" y=\"11.00\" width=\"3.00\" height=\"1.50\"/><rect x=\"12.00\" y=\"12.50\" width=\"6.00\" height=\"3.00\"/><rect x=\"18.00\" y=\"15.50\" width=\"3.00\" height=\"1.50\"/><rect x=\"9.00\" y=\"17.00\" width=\"9.00\" height=\"3.00\"/></g><text x=\"28.0\" y=\"18.4\" fill=\"#F0F4F5\" font-family=\"Geist,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif\" font-size=\"12.5\" font-weight=\"600\" textLength=\"58.5\" lengthAdjust=\"spacingAndGlyphs\">smartware</text><rect x=\"87.7\" y=\"15.6\" width=\"5.5\" height=\"2.8\" fill=\"#FA502E\"></rect><path d=\"M102.215625 .5H202.434375a3 3 0 0 1 3 3V24.5a3 3 0 0 1-3 3H102.215625Z\" fill=\"#FA502E\"/><text x=\"111.215625\" y=\"18.0\" fill=\"#0E2125\" font-family=\"'Geist Mono',SFMono-Regular,Menlo,Consolas,monospace\" font-size=\"11\" font-weight=\"500\" textLength=\"85.7\" lengthAdjust=\"spacingAndGlyphs\">L2 \u00b7 temporal</text></svg>", "level-l3": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"206\" height=\"28\" viewBox=\"0 0 206 28\" role=\"img\" aria-label=\"Smartware L3 conformant: governed\"><title>Smartware L3 conformant: governed</title><rect x=\".5\" y=\".5\" width=\"205\" height=\"27\" rx=\"3\" fill=\"#0E2125\" stroke=\"#1D3135\"/><g fill=\"#FA502E\"><rect x=\"12.00\" y=\"8.00\" width=\"9.00\" height=\"3.00\"/><rect x=\"9.00\" y=\"11.00\" width=\"3.00\" height=\"1.50\"/><rect x=\"12.00\" y=\"12.50\" width=\"6.00\" height=\"3.00\"/><rect x=\"18.00\" y=\"15.50\" width=\"3.00\" height=\"1.50\"/><rect x=\"9.00\" y=\"17.00\" width=\"9.00\" height=\"3.00\"/></g><text x=\"28.0\" y=\"18.4\" fill=\"#F0F4F5\" font-family=\"Geist,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif\" font-size=\"12.5\" font-weight=\"600\" textLength=\"58.5\" lengthAdjust=\"spacingAndGlyphs\">smartware</text><rect x=\"87.7\" y=\"15.6\" width=\"5.5\" height=\"2.8\" fill=\"#FA502E\"></rect><path d=\"M102.215625 .5H202.434375a3 3 0 0 1 3 3V24.5a3 3 0 0 1-3 3H102.215625Z\" fill=\"#FA502E\"/><text x=\"111.215625\" y=\"18.0\" fill=\"#0E2125\" font-family=\"'Geist Mono',SFMono-Regular,Menlo,Consolas,monospace\" font-size=\"11\" font-weight=\"500\" textLength=\"85.7\" lengthAdjust=\"spacingAndGlyphs\">L3 \u00b7 governed</text></svg>", "level-l4": "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"206\" height=\"28\" viewBox=\"0 0 206 28\" role=\"img\" aria-label=\"Smartware L4 conformant: adaptive\"><title>Smartware L4 conformant: adaptive</title><rect x=\".5\" y=\".5\" width=\"205\" height=\"27\" rx=\"3\" fill=\"#0E2125\" stroke=\"#1D3135\"/><g fill=\"#FA502E\"><rect x=\"12.00\" y=\"8.00\" width=\"9.00\" height=\"3.00\"/><rect x=\"9.00\" y=\"11.00\" width=\"3.00\" height=\"1.50\"/><rect x=\"12.00\" y=\"12.50\" width=\"6.00\" height=\"3.00\"/><rect x=\"18.00\" y=\"15.50\" width=\"3.00\" height=\"1.50\"/><rect x=\"9.00\" y=\"17.00\" width=\"9.00\" height=\"3.00\"/></g><text x=\"28.0\" y=\"18.4\" fill=\"#F0F4F5\" font-family=\"Geist,-apple-system,'Segoe UI',Helvetica,Arial,sans-serif\" font-size=\"12.5\" font-weight=\"600\" textLength=\"58.5\" lengthAdjust=\"spacingAndGlyphs\">smartware</text><rect x=\"87.7\" y=\"15.6\" width=\"5.5\" height=\"2.8\" fill=\"#FA502E\"></rect><path d=\"M102.215625 .5H202.434375a3 3 0 0 1 3 3V24.5a3 3 0 0 1-3 3H102.215625Z\" fill=\"#FA502E\"/><text x=\"111.215625\" y=\"18.0\" fill=\"#0E2125\" font-family=\"'Geist Mono',SFMono-Regular,Menlo,Consolas,monospace\" font-size=\"11\" font-weight=\"500\" textLength=\"85.7\" lengthAdjust=\"spacingAndGlyphs\">L4 \u00b7 adaptive</text></svg>"}, LINK="https://smartware.software";
-    function esc(t){return t.replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');}
-    function uri(svg){return 'data:image/svg+xml;charset=utf-8,'+encodeURIComponent(svg);}
-    function html(k,alt){return '<a href="'+LINK+'" aria-label="'+alt+'">'+B[k].replace('<svg ','<svg style="display:inline-block;vertical-align:middle" ')+'</a>';}
-    function md(k,alt){return '[!['+alt+']('+LINK+'/badges/'+k+'.svg)]('+LINK+')';}
-    function acts(k,alt){return '<button class="copy" type="button" data-copy="'+esc(html(k,alt))+'">Copy HTML</button><button class="copy" type="button" data-copy="'+esc(md(k,alt))+'">Copy Markdown</button><button class="copy" type="button" data-copy="'+esc(B[k])+'">Copy SVG</button>';}
+    const LINK='https://smartware.software';
+    function acts(k,alt){
+      const md='[!['+alt+']('+LINK+'/badges/'+k+'.svg)]('+LINK+')';
+      return '<button class="copy" type="button" data-badge="'+k+'" data-alt="'+esc(alt)+'">Copy HTML</button>'+
+        '<button class="copy" type="button" data-copy="'+esc(md)+'">Copy Markdown</button>'+
+        '<button class="copy" type="button" data-badge="'+k+'">Copy SVG</button>';
+    }
     var T=[
       {id:'remembers',h:'Remembers with smartware',p:'The signature. For READMEs, docs and app footers.',alt:'Remembers with Smartware'},
       {id:'compact',h:'Compact',p:'The mark and the wordmark, for tight spots and nav bars.',alt:'Built on Smartware'},
@@ -1349,41 +1357,75 @@ prompt = pack.<span class="f">render</span>()  <span class="c"># drop into conte
     var lv=box.querySelector('[data-id="level"]');
     function setLevel(n){
       var k='level-l'+n, names={1:'core',2:'temporal',3:'governed',4:'adaptive'}, alt='Smartware L'+n+' conformant: '+names[n];
-      lv.querySelector('[data-img]').src=uri(B[k]); lv.querySelector('[data-img]').alt=alt;
+      lv.querySelector('[data-img]').src='badges/'+k+'.svg'; lv.querySelector('[data-img]').alt=alt;
       lv.querySelector('[data-act]').innerHTML=acts(k,alt);
       lv.querySelectorAll('.lv button').forEach(function(b){b.setAttribute('aria-pressed',String(+b.dataset.n===n));});
-      bindCopy(lv);
     }
     lv.querySelectorAll('.lv button').forEach(function(b){b.addEventListener('click',function(){setLevel(+b.dataset.n);});});
-    function bindCopy(root){root.querySelectorAll('.copy').forEach(function(b){if(b._b)return;b._b=1;b.addEventListener('click',function(){
-      var L=b.textContent;function ok(){b.textContent='Copied';setTimeout(function(){b.textContent=L;},1400);}
-      try{navigator.clipboard.writeText(b.getAttribute('data-copy')).then(ok,ok);}catch(e){ok();}
-    });});}
     box.querySelectorAll('.sb[data-alt]').forEach(function(x){
       function setV(v){
         var k=x.dataset.id+'-'+v, img=x.querySelector('[data-img]'), st=img.parentNode;
-        img.src=uri(B[k]); img.alt=x.dataset.alt+(v==='dark'?', for light backgrounds':', for dark backgrounds');
+        img.src='badges/'+k+'.svg'; img.alt=x.dataset.alt+(v==='dark'?', for light backgrounds':', for dark backgrounds');
         st.className=v==='dark'?'onlight':'ondark';
         x.querySelector('[data-act]').innerHTML=acts(k,x.dataset.alt);
         x.querySelectorAll('.lv button').forEach(function(b){b.setAttribute('aria-pressed',String(b.dataset.v===v));});
-        bindCopy(x);
       }
       x.querySelectorAll('.lv button').forEach(function(b){b.addEventListener('click',function(){setV(b.dataset.v);});});
       setV('dark');
     });
     setLevel(3);
   })();
-  var tabs=document.querySelectorAll('#codetabs [role="tab"]');
-  tabs.forEach(function(t){t.addEventListener('click',function(){
-    tabs.forEach(function(x){x.setAttribute('aria-selected',x===t?'true':'false');});
-    document.querySelectorAll('#codetabs pre').forEach(function(p){p.hidden=p.getAttribute('data-p')!==t.getAttribute('data-t');});
-  });});
+  const tabs=[...document.querySelectorAll('#codetabs [role="tab"]')];
+  const labels={req:'POST /v1/acme/recall',py:'Python client',mcp:'MCP 2026-07-28 · stdio'};
+  tabs.forEach((tab,i)=>{
+    const key=tab.dataset.t;
+    tab.id='tab-'+key;
+    tab.tabIndex=i===0?0:-1;
+    tab.setAttribute('aria-controls','panel-'+key);
+    const panel=document.querySelector('#codetabs [data-p="'+key+'"]');
+    panel.id='panel-'+key;
+    panel.setAttribute('role','tabpanel');
+    panel.setAttribute('aria-labelledby',tab.id);
+    tab.addEventListener('click',()=>{
+      tabs.forEach(t=>{
+        t.setAttribute('aria-selected',String(t===tab));
+        t.tabIndex=t===tab?0:-1;
+        document.getElementById('panel-'+t.dataset.t).hidden=t!==tab;
+      });
+      document.querySelector('#codetabs .bar .t').textContent=labels[key];
+    });
+    tab.addEventListener('keydown',event=>{
+      const next={ArrowLeft:(i+tabs.length-1)%tabs.length,ArrowRight:(i+1)%tabs.length,Home:0,End:tabs.length-1}[event.key];
+      if(!Number.isInteger(next)) return;
+      event.preventDefault();
+      tabs[next].focus();
+      tabs[next].click();
+    });
+  });
 
-  document.querySelectorAll('.copy').forEach(function(b){if(b._b)return;b.addEventListener('click',function(){
-    var txt=b.getAttribute('data-copy');
-    function done(){b.textContent='Copied';setTimeout(function(){b.textContent='Copy';},1400);}
-    try{navigator.clipboard.writeText(txt).then(done,function(){var c=b.previousElementSibling;var r=document.createRange();r.selectNodeContents(c);var s=getSelection();s.removeAllRanges();s.addRange(r);});}catch(e){done();}
-  });});
+  document.addEventListener('click',async event=>{
+    const button=event.target.closest('button.copy');
+    if(!button||button.disabled) return;
+    const label=button.textContent;
+    const {badge,alt,copy}=button.dataset;
+    button.disabled=true;
+    try{
+      let text=copy;
+      if(badge){
+        const response=await fetch('badges/'+badge+'.svg');
+        if(!response.ok) throw new Error('Badge unavailable');
+        const svg=(await response.text()).trim();
+        if(!svg.startsWith('<svg ')) throw new Error('Invalid badge');
+        text=alt?'<a href="https://smartware.software" aria-label="'+esc(alt)+'">'+svg+'</a>':svg;
+      }
+      await navigator.clipboard.writeText(text);
+      button.textContent='Copied';
+    }catch{
+      button.textContent='Copy failed';
+    }finally{
+      setTimeout(()=>{button.textContent=label;button.disabled=false;},1400);
+    }
+  });
 })();
 </script>
 </html>

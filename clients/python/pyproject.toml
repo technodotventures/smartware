@@ -1,21 +1,23 @@
 [build-system]
-requires = ["setuptools>=68"]
+requires = ["setuptools==84.2.1"]
 build-backend = "setuptools.build_meta"
 
 [project]
 name = "smartware-client"
 version = "2.0.0"
-description = "Python client for the Smartware memory protocol, with LangGraph, mem0 and Letta compatibility shims"
+description = "Python client for the Smartware memory protocol, with LangGraph and Letta adapters"
 readme = "README.md"
-requires-python = ">=3.10"
-license = { text = "Apache-2.0" }
+requires-python = ">=3.11"
+license = "Apache-2.0"
 dependencies = []
 classifiers = [
   "Programming Language :: Python :: 3",
   "Programming Language :: Python :: 3 :: Only",
-  "License :: OSI Approved :: Apache Software License",
   "Typing :: Typed",
 ]
+
+[project.optional-dependencies]
+langgraph = ["langgraph-checkpoint==4.4.2"]
 
 [tool.setuptools]
 packages = ["smartware_client"]

@@ -1,7 +1,6 @@
 // Engine parameters (port of smartware.engine.Params) and the shipped rankers, which are data (spec §5.10, M53).
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 
 export interface Params {
   w_bm25: number; w_bm25_win: number; w_dense: number; w_dense_win: number; w_thread: number; w_entity: number;
@@ -44,19 +43,18 @@ export interface RankerSpec {
   params: Partial<Params>;
 }
 
-const HERE = dirname(fileURLToPath(import.meta.url));
 
 export function rankerSpec(name: string): RankerSpec {
   if (!(RANKERS as readonly string[]).includes(name)) {
     throw new Error(`unknown ranker ${JSON.stringify(name)}; shipped: ${RANKERS.join(", ")}`);
   }
-  return JSON.parse(readFileSync(join(HERE, "..", "rankers", name + ".json"), "utf8")) as RankerSpec;
+  return JSON.parse(readFileSync(join(import.meta.dirname, "..", "rankers", name + ".json"), "utf8")) as RankerSpec;
 }
 
 export function withParams(base: Params, over: Partial<Params>): Params {
   const out = { ...base };
   for (const [k, v] of Object.entries(over)) {
-    if (!(k in base)) throw new Error(`unknown parameter ${k}`);
+    if (!Object.hasOwn(base, k)) throw new Error(`unknown parameter ${k}`);
     (out as any)[k] = Array.isArray(v) ? [...v] : v;
   }
   return out;

@@ -119,7 +119,7 @@ export interface ReplayOptions {
 export interface StepResult { name: string; sync: SyncReport; checks: number; failures: string[] }
 export interface ReplayResult { ok: boolean; steps: StepResult[]; failures: string[]; checks: number; lag: LagReport }
 
-const words = (s: string, n = 6) => s.replace(/[#*_`>\[\]()]/g, " ").split(/\s+/).filter((w) => w.length > 2).slice(0, n).join(" ");
+const words = (s: string, n = 6) => s.replace(/[#*_`>[\]()]/g, " ").split(/\s+/).filter((w) => w.length > 2).slice(0, n).join(" ");
 const ENGINE_ID = /^mem_[0-9a-f]{24}$/;
 
 /** Replay a fixture through a connector into a live server and check source truth, re-narrowing and M67. */

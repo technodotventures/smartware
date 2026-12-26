@@ -46,10 +46,30 @@ function splitList(inner: string): string[] {
   return out.map(unquote).filter((x) => x !== "");
 }
 
+/** Ignore comments outside quoted strings, including quotes in inline lists. */
+function stripComment(raw: string): string {
+  const text = raw.trim();
+  let quote = "";
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i]!;
+    if (quote) {
+      if (quote === '"' && ch === "\\") i++;
+      else if (ch === quote) {
+        if (ch === "'" && text[i + 1] === "'") i++;
+        else quote = "";
+      }
+    } else if (ch === "#" && (i === 0 || /\s/.test(text[i - 1]!))) {
+      return text.slice(0, i).trimEnd();
+    } else if ((ch === '"' || ch === "'") && (i === 0 || /[\s,[]/.test(text[i - 1]!))) {
+      quote = ch;
+    }
+  }
+  return text;
+}
+
 export function parseValue(raw: string | undefined): FrontValue {
   if (raw === undefined) return null;
-  let v = raw.trim();
-  if (!v.startsWith('"') && !v.startsWith("'")) v = v.replace(/\s+#.*$/, ""); // trailing comment
+  const v = stripComment(raw);
   if (v === "" || v === "~" || v === "null") return null;
   if (v.startsWith("[") && v.endsWith("]")) return splitList(v.slice(1, -1));
   if (v === "true") return true;
@@ -76,11 +96,12 @@ export function parseNote(text: string): ParsedNote {
     if (!k) continue; // indented or unsupported syntax: ignored, never interpreted
     const key = k[1]!;
     if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    if (key === "readers" && Object.hasOwn(fm, key)) throw new Error("duplicate readers in frontmatter");
     let val = parseValue(k[2]);
     // a block list ("key:" then "  - a" lines) is common enough to support as a list of strings
     if (val === null) {
       const items: string[] = [];
-      while (i + 1 < lines.length && /^\s+-\s+/.test(lines[i + 1]!)) items.push(unquote(lines[++i]!.replace(/^\s+-\s+/, "")));
+      while (i + 1 < lines.length && /^\s+-\s+/.test(lines[i + 1]!)) items.push(unquote(stripComment(lines[++i]!.replace(/^\s+-\s+/, ""))));
       if (items.length) val = items;
     }
     fm[key] = val;

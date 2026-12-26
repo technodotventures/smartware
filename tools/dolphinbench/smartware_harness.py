@@ -24,6 +24,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -75,54 +76,28 @@ class _Chat:
         self.extra_body = dict(extra_body or {})
         self.base = base_url.rstrip("/")
         self.model, self.key_env, self.max_tokens = model, key_env, max_tokens
-        self.openrouter = "openrouter.ai" in self.base
+        self.limit_field = "max_tokens" if urllib.parse.urlsplit(self.base).hostname == "api.deepseek.com" else "max_completion_tokens"
 
     def settings(self) -> dict:
-        return {"model": self.model, "temperature": 0, "max_tokens": self.max_tokens}
+        return {"model": self.model, self.limit_field: self.max_tokens}
 
     def complete(self, messages, tools=None, tool_choice=None) -> dict:
         key = os.environ.get(self.key_env)
         if not key:
             raise RuntimeError(f"set {self.key_env} for {self.model}")
-        body = {**self.extra_body, "model": self.model, "messages": messages, "temperature": 0, "max_tokens": self.max_tokens}
+        body = {**self.extra_body, **self.settings(), "messages": messages}
         if tools:
             body["tools"] = tools
             if tool_choice:
                 body["tool_choice"] = tool_choice
-        if self.openrouter:
-            body["usage"] = {"include": True}
         data = json.dumps(body).encode()
-        # HTTP failures get 6 attempts. A lost network (DNS, refused, laptop asleep) is waited out for up to 30 minutes
-        # instead, since giving up there kills a multi-hour run that would otherwise just continue.
-        attempt, offline_until = 0, None
-        while True:
-            req = urllib.request.Request(f"{self.base}/chat/completions", data=data, method="POST",
-                                         headers={"authorization": f"Bearer {key}", "content-type": "application/json"})
-            try:
-                with urllib.request.urlopen(req, timeout=300) as r:
-                    out = json.loads(r.read())
-                if out.get("choices"):
-                    return out
-                err = RuntimeError(f"no choices in reply: {str(out)[:300]}")
-            except urllib.error.HTTPError as e:
-                if e.code in (400, 401, 402, 403, 404):
-                    raise RuntimeError(f"{self.model}: HTTP {e.code} {e.read()[:300]!r}") from None
-                err = e
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-                offline_until = offline_until or time.monotonic() + NETWORK_PATIENCE_S
-                if time.monotonic() < offline_until:
-                    time.sleep(30)
-                    continue
-                err = e
-            else:
-                offline_until = None
-            attempt += 1
-            if attempt >= 6 or (offline_until and time.monotonic() >= offline_until):
-                raise RuntimeError(f"{self.model}: giving up after retries: {err}")
-            time.sleep(min(60, 2 ** attempt))
-
-
-NETWORK_PATIENCE_S = 1800
+        req = urllib.request.Request(f"{self.base}/chat/completions", data=data, method="POST",
+                                     headers={"authorization": f"Bearer {key}", "content-type": "application/json"})
+        with urllib.request.urlopen(req, timeout=300) as response:
+            result = json.load(response)
+        if not result.get("choices"):
+            raise RuntimeError(f"{self.model}: model API returned no choices")
+        return result
 
 
 def _app_calls(request, messages):
@@ -173,7 +148,7 @@ class SmartwareHarness:
          "peak_multiplier": 2, "peak_utc_hours": [[1, 4], [6, 10]]}   (peak on Monday to Friday, UTC)
       or the short form [input, output];
     budget_usd: stop (resumably) once the ledger total for this output directory passes this;
-    recall_tokens (1600), standing_tokens (500), encoder ("hashing" or "sif:<file>"), node ("node");
+    recall_tokens (1600), standing_tokens (500), encoder ("hashing" or "sif:<file>"), runtime ("bun");
     ingest_app_tools (true): false answers history messages without the app tools (much cheaper: no tool
     definitions in every prompt). It is declared in identity() either way.
     """
@@ -200,7 +175,7 @@ class SmartwareHarness:
         self.recall_tokens = int(o.get("recall_tokens", 1600))
         self.standing_tokens = int(o.get("standing_tokens", 500))
         self.encoder = o.get("encoder", "hashing")
-        self.node = o.get("node", "node")
+        self.runtime = o.get("runtime", "bun")
         self.ingest_app_tools = bool(o.get("ingest_app_tools", True))
         self._proc = None
         self._url = None
@@ -239,7 +214,7 @@ class SmartwareHarness:
             with socket.socket() as s:
                 s.bind(("127.0.0.1", 0))
                 port = s.getsockname()[1]
-            cmd = [self.node, str(SMARTWARE_ROOT / "packages/server/bin/smartware.js"), "serve", "--http", str(port),
+            cmd = [self.runtime, str(SMARTWARE_ROOT / "packages/server/bin/smartware.js"), "serve", "--http", str(port),
                    "--host", "127.0.0.1", "--store", str(self.dir / "store.db"), "--keys", str(self.dir / "keys.json"),
                    "--encoder", self.encoder, "--no-preload", "--log-level", "warn"]
             if self.extraction:
@@ -276,7 +251,7 @@ class SmartwareHarness:
             tokens = json.loads(path.read_text()) if path.exists() else {}
             if persona not in tokens:
                 self.dir.mkdir(parents=True, exist_ok=True)
-                cli = [self.node, str(SMARTWARE_ROOT / "packages/server/bin/smartware.js"), "keys", "add",
+                cli = [self.runtime, str(SMARTWARE_ROOT / "packages/server/bin/smartware.js"), "keys", "add",
                        "--keys", str(self.dir / "keys.json"), "--tenant", f"db-{persona}", "--groups", "label:secret"]
                 w = subprocess.run(cli + ["--id", "assistant", "--label", "writer"], capture_output=True, text=True, check=True)
                 r = subprocess.run(cli + ["--id", "assistant", "--label", "reader", "--read-only"], capture_output=True,
@@ -424,21 +399,14 @@ class SmartwareHarness:
         return InteractionRecord(settings=settings, messages=record)
 
     def _extract(self, sw: _Http, persona: str, item: str, source: str):
-        give_up = time.monotonic() + NETWORK_PATIENCE_S
-        while True:
-            job = sw.call("POST", "/reflect", {"kinds": ["fact", "preference", "procedure"], "ids": [source]})["job"]
-            for _ in range(3000):
-                j = sw.call("GET", f"/jobs/{job}")
-                if j["status"] != "running":
-                    break
-                time.sleep(0.1)
-            else:
-                raise RuntimeError(f"extraction job {job} did not finish")
-            # a job that failed because the model API was unreachable wrote nothing: run it again once the network is back
-            if j["status"] == "failed" and "unreachable" in str(j.get("error")) and time.monotonic() < give_up:
-                time.sleep(30)
-                continue
-            break
+        job = sw.call("POST", "/reflect", {"kinds": ["fact", "preference", "procedure"], "ids": [source]})["job"]
+        for _ in range(3000):
+            j = sw.call("GET", f"/jobs/{job}")
+            if j["status"] != "running":
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError(f"extraction job {job} did not finish")
         if j["status"] != "completed":
             raise RuntimeError(f"extraction failed: {j.get('error')}")
         u = j["usage"]
@@ -471,7 +439,7 @@ class SmartwareHarness:
         d = self._digest(persona)
         dst = self.dir / "checkpoints"
         dst.mkdir(parents=True, exist_ok=True)
-        subprocess.run([self.node, str(SMARTWARE_ROOT / "packages/server/bin/smartware.js"), "backup", "--store",
+        subprocess.run([self.runtime, str(SMARTWARE_ROOT / "packages/server/bin/smartware.js"), "backup", "--store",
                         str(self.dir / "store.db"), "--out", str(dst / f"after-ingestion-{persona}.db")],
                        check=True, capture_output=True)
         return {"system": "smartware", **d}
@@ -503,5 +471,5 @@ def BenchmarkHarness(options, work_dir):  # noqa: N802 (the runner's factory nam
     return SmartwareHarness(options, work_dir)
 
 
-if shutil.which("node") is None:  # fail at import, before any paid call
-    raise RuntimeError("node is required (Smartware runs as a local server)")
+if shutil.which("bun") is None:  # fail at import, before any paid call
+    raise RuntimeError("Bun is required (Smartware runs as a local server)")

@@ -12,7 +12,7 @@ import unittest
 from smartware_client import (BudgetTooSmallError, InvalidParameterError, NotFoundError, SmartwareClient, UnauthorizedError,
                         UnsupportedParameterError, VersionConflictError)
 
-from ._server import NODE, SmartwareServer, ServerTestCase
+from ._server import BUN, SmartwareServer, ServerTestCase
 
 
 class FailClosedTests(ServerTestCase):
@@ -249,7 +249,7 @@ class ForUserTests(unittest.TestCase):
     def setUpClass(cls) -> None:
         cls.tmp = tempfile.mkdtemp(prefix="smartware-oidc-")
         jwks = os.path.join(cls.tmp, "jwks.json")
-        out = subprocess.run([NODE, "-e", _SIGN_JS, jwks, "https://issuer.test", "smartware-test"], capture_output=True,
+        out = subprocess.run([BUN, "-e", _SIGN_JS, jwks, "https://issuer.test", "smartware-test"], capture_output=True,
                              text=True, check=True, timeout=60)
         cls.assertions = json.loads(out.stdout)
         cls.server = SmartwareServer({"svc": {"tenant": "acme", "groups": ["platform"]}},

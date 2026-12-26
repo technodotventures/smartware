@@ -2,6 +2,7 @@
 // and the oracle's Memory.to_json(), so a store or bundle written by one engine reads in the other.
 import { createHash, randomBytes } from "node:crypto";
 import { isoformat, parseTime, type Micros } from "./time.js";
+import { stripTrailingSlashes } from "./text.js";
 import { pyDumps } from "./pyjson.js";
 
 export const KINDS = ["event", "document", "fact", "preference", "procedure", "observation", "summary", "profile",
@@ -56,8 +57,8 @@ export class Principal {
 
   mayWriteScope(scope: string): boolean {
     if (this.writeScopes === null) return true;
-    const sc = scope.replace(/\/+$/, "");
-    return this.writeScopes.some((p0) => { const p = p0.replace(/\/+$/, ""); return sc === p || sc.startsWith(p + "/"); });
+    const sc = stripTrailingSlashes(scope);
+    return this.writeScopes.some((p0) => { const p = stripTrailingSlashes(p0); return sc === p || sc.startsWith(p + "/"); });
   }
 }
 
@@ -66,8 +67,13 @@ export const SYSTEM = new Principal("system", ["*"]);
 export interface Claim { subject: string; predicate: string; object: string; cardinality: string }
 export interface Source { uri: string; span: string; hash: string; observed_at: string }
 
-export function claimKey(c: Claim): string {
-  return `${c.subject.toLowerCase().trim()}|${c.predicate.toLowerCase().trim()}`;
+// A tuple preserves field boundaries. Fixed-size keys also fit database indexes for long Unicode values.
+function indexKey(...fields: string[]): string {
+  return createHash("sha256").update(pyDumps(fields)).digest("hex");
+}
+
+export function claimKey(c: Pick<Claim, "subject" | "predicate">): string {
+  return indexKey(c.subject.toLowerCase().trim(), c.predicate.toLowerCase().trim());
 }
 
 export interface Memory {
@@ -111,7 +117,7 @@ export function makeMemory(init: Partial<Memory> & { content: string }): Memory 
   };
 }
 
-/** Python str.strip(), then sha256 of tenant|thread|actor|content, first 32 hex chars (Memory.content_hash). */
+/** Persisted content bucket. Always match the thread and actor separately as either may contain a pipe. */
 export function contentHash(m: Memory): string {
   return createHash("sha256").update(`${m.tenant}|${m.thread}|${m.actor}|${m.content}`).digest("hex").slice(0, 32);
 }
@@ -133,7 +139,7 @@ export function pyCmp(a: string, b: string): number {
 export function dedupKey(m: Memory, writer: string): string {
   const rd = m.readers !== null ? sorted(m.readers) : null;
   // a positioned unit (seq > 0) also keys on its position: the same words said twice in one thread stay two events
-  const key: unknown[] = ["content", m.tenant, writer, rd, sorted(m.labels), contentHash(m)];
+  const key: unknown[] = ["content", m.tenant, writer, rd, sorted(m.labels), indexKey(m.thread, m.actor, m.content)];
   if (m.seq) key.push(m.seq);
   return pyDumps(key);
 }

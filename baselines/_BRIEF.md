@@ -2,7 +2,7 @@
 
 Harness lives in /home/claude/mp/smartware (Python 3.13, numpy/scipy/sklearn/networkx available, no network, no pip installs).
 Read these first: bench/system.py (System/Item interface), bench/encoders.py (shared BM25 + dense embedder),
-bench/text.py (shared tokeniser/stemmer/token counter), bench/data.py (Turn/Corpus/Query), baselines/reference.py (tiny example).
+smartware/text.py (shared tokeniser/stemmer/token counter), bench/data.py (Turn/Corpus/Query), baselines/reference.py (tiny example).
 
 Write ONE file, baselines/<module>.py, defining the class named in your message. Implement section 13 of your own report
 (/home/claude/mp/reports/<slug>.md) as faithfully as possible. Rules:

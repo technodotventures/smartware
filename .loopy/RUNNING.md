@@ -12,7 +12,7 @@ This loop improves Smartware's evidence recall. It runs on GitHub Agentic Workfl
 
 ## Score it yourself
 
-Needs Python 3.12+ with `requirements-dev.txt`, and Node 22.19+.
+Needs Python 3.12+ with `requirements-dev.txt`, and Bun 1.5+.
 
 ```bash
 bash .loopy/setup.sh                     # benchmark data (pinned), TypeScript build, encoder

@@ -74,6 +74,7 @@ test("state survives a lost write acknowledgement: replays are idempotent and ve
   assert.equal(r.updated, 1);
   const rec = await getRec(srv, "alice", clientId("notes", "a"));
   assert.equal(rec.content, content);
+  assert.equal(JSON.parse(readFileSync(statePath)).items.a.version, rec.version);
   assert.equal(rec.version, 2, "the replay did not write a third version");
   // and A -> B -> A is a real change, not mistaken for a replay
   content = "first version of the roadmap note";
@@ -82,6 +83,29 @@ test("state survives a lost write acknowledgement: replays are idempotent and ve
   // the state file belongs to one connector
   const other = defineConnector({ name: "other", scopePrefix: "vault", pull: () => ({ items: [], cursor: 1 }) });
   await assert.rejects(sync(other, opts), /belongs to connector/);
+});
+
+test("an owned secret record can be updated with the saved version while reads stay hidden", async (t) => {
+  const srv = await startServer();
+  t.after(() => srv.close());
+  const statePath = join(srv.dir, "state.json");
+  const opts = { url: srv.url, token: srv.tokens.connector, tenant: srv.tenant, statePath };
+  let source = item("hidden", { labels: ["secret"] });
+  const c = defineConnector({ name: "notes", scopePrefix: "vault", pull: () => ({ items: [source], cursor: 1 }) });
+  const id = (await sync(c, opts)).ids.hidden;
+  assert.equal(await getRec(srv, "connector", id), null);
+  source = item("hidden", { content: "updated note", labels: ["secret"] });
+  const saved = readFileSync(statePath);
+  await sync(c, opts);
+  writeFileSync(statePath, saved);
+  await sync(c, opts);
+  assert.equal(JSON.parse(readFileSync(statePath)).items.hidden.version, 2);
+  assert.equal(await getRec(srv, "connector", id), null);
+  source = item("hidden", { content: "published note" });
+  assert.equal((await sync(c, opts)).conflicts, 0);
+  const record = await getRec(srv, "alice", id);
+  assert.equal(record.version, 3);
+  assert.equal(record.content, "published note");
 });
 
 test("purge mode removes deleted items for good", async (t) => {
@@ -96,4 +120,45 @@ test("purge mode removes deleted items for good", async (t) => {
   assert.equal(r.deleted, 1);
   assert.equal(await getRec(srv, "admin", clientId("notes", "b")), null);
   assert.ok(await getRec(srv, "alice", clientId("notes", "a")));
+  items.push(item("b"));
+  await sync(c, opts);
+  assert.equal((await getRec(srv, "alice", clientId("notes", "b"))).version, 1);
+  assert.equal(JSON.parse(readFileSync(opts.statePath)).items.b.version, 1);
+});
+
+test("moves, reused paths and special source names stay independent through sync and deletion", async (t) => {
+  const srv = await startServer();
+  t.after(() => srv.close());
+  let items = ["a", "__proto__", "constructor", "toString"].map((id) => item(id, { content: "same" }));
+  let deletions = [];
+  const c = defineConnector({ name: "notes", scopePrefix: "vault", pull: () => ({ items, deletions, cursor: 1 }) });
+  const opts = { url: srv.url, token: srv.tokens.connector, tenant: srv.tenant, statePath: join(srv.dir, "state.json") };
+  const initial = await sync(c, opts);
+  assert.equal(new Set(Object.values(initial.ids)).size, 4);
+  items[0] = item("archive", { movedFrom: "a", content: "same" });
+  assert.equal((await sync(c, opts)).moved, 1);
+  items.push(item("a", { content: "same" }));
+  const fresh = await sync(c, opts);
+  assert.notEqual(fresh.ids.a, initial.ids.a);
+  assert.equal((await sync(c, opts)).unchanged, 5);
+  deletions = [items.pop().id, "__proto__"];
+  items.splice(1, 1);
+  assert.equal((await sync(c, opts)).deleted, 2);
+  assert.equal((await getRec(srv, "alice", initial.ids.a)).status, "active");
+  assert.equal((await getRec(srv, "alice", fresh.ids.a)).status, "retracted");
+  assert.equal((await getRec(srv, "alice", initial.ids.__proto__)).status, "retracted");
+  await assert.rejects(sync(c, { ...opts, token: srv.tokens.bob }), /different tenant or principal/);
+});
+
+test("a sync locks the state before pulling and releases it on failure", async (t) => {
+  const srv = await startServer();
+  t.after(() => srv.close());
+  const opts = { url: srv.url, token: srv.tokens.connector, tenant: srv.tenant, statePath: join(srv.dir, "state.json") };
+  const c = defineConnector({ name: "notes", scopePrefix: "vault", async pull() {
+    await assert.rejects(sync(c, opts), { code: "EEXIST" });
+    throw new Error("source unavailable");
+  } });
+  await assert.rejects(sync(c, opts), /source unavailable/);
+  assert.equal(existsSync(opts.statePath + ".lock"), false);
+  await assert.rejects(sync(c, { ...opts, membershipPath: opts.statePath }), /separate files/);
 });

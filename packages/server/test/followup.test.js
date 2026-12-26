@@ -1,14 +1,15 @@
 // An agent on the default (safe) MCP toolset can follow up on a recall: ids are in the text it reads, and get and
 // neighbours take them, under the same read rules as recall.
+import { request } from "./mcp.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { HashingEncoder, Principal, Service } from "@technodotventures/smartware-core";
-import { McpSession } from "../dist/index.js";
+import { McpServer } from "../dist/index.js";
 
 const A = new Principal("alice", [], "acme"), B = new Principal("bob", [], "acme"), OTHER = new Principal("alice", [], "globex");
-const session = (svc, pr) => new McpSession(svc, pr, { toolsets: ["safe"], defaultReaders: "self" });
+const server = (svc, pr) => new McpServer(svc, pr, { toolsets: ["safe"], defaultReaders: "self" });
 const call = async (svc, pr, name, args) =>
-  (await session(svc, pr).handle({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } })).result;
+  (await server(svc, pr).handle(request(1, "tools/call", { name, arguments: args }))).result;
 
 async function seeded() {
   const svc = new Service(new HashingEncoder());

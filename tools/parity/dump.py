@@ -19,7 +19,7 @@ from bench import data  # noqa: E402
 bench, split, config, out = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4]
 limit = int(sys.argv[5]) if len(sys.argv) > 5 else None
 os.makedirs(out, exist_ok=True)
-enc = SIFEmbedder(os.path.join(os.path.dirname(__file__), "..", "..", "results", "cache", "sif-ppmi-256.swenc"),
+enc = SIFEmbedder.load(os.path.join(os.path.dirname(__file__), "..", "..", "results", "cache", "sif-ppmi-256.swenc"),
                   exact=os.environ.get("SMARTWARE_PARITY_BLAS") != "1")
 params = rankers.params("smartware-rrf-1" if config == "fast" else config)
 if config == "fast":

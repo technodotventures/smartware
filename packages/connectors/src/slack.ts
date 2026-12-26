@@ -11,7 +11,7 @@
 // and the gateway gives each user the token channel:<id> for every channel they are in. A member who leaves a
 // channel loses the token on the next sync, and with it every message and every summary derived from the channel.
 import { existsSync, readFileSync, statSync } from "node:fs";
-import { Principal } from "@technodotventures/smartware-core";
+import { Principal, stripTrailingSlashes } from "@technodotventures/smartware-core";
 import { defineConnector, type AclChange, type Connector, type SourceItem } from "./sdk.js";
 
 export interface SlackOptions {
@@ -56,7 +56,7 @@ function checkApiBase(raw: string): string {
   if (u.protocol !== "https:" && !(u.protocol === "http:" && local)) {
     throw new Error("apiBase must be https (plain http only for localhost), so the bot token never crosses the network in clear");
   }
-  return u.toString().replace(/\/+$/, "");
+  return stripTrailingSlashes(u.toString());
 }
 
 interface ChannelCursor { latest: string | null; seen: string[] }
@@ -68,7 +68,7 @@ const tsSeq = (ts: string) => { const [a, b = ""] = ts.split("."); return Number
 export function slackConnector(opt: SlackOptions): Connector {
   if (!opt.tokenEnv || !/^[A-Za-z_][A-Za-z0-9_]*$/.test(opt.tokenEnv)) throw new Error("tokenEnv must name an environment variable");
   const api = checkApiBase(opt.apiBase ?? "https://slack.com/api");
-  const prefix = (opt.scopePrefix ?? "slack").replace(/\/+$/, "");
+  const prefix = stripTrailingSlashes(opt.scopePrefix ?? "slack");
   const pageSize = Math.min(Math.max(opt.pageSize ?? 200, 1), 1000);
   const rescan = opt.rescanSeconds ?? 7 * 86400;
   const maxRetries = opt.maxRetries ?? 5;
@@ -196,11 +196,12 @@ export function slackPrincipalResolver(opt: SlackResolverOptions): (principalId:
   const load = () => {
     if (!existsSync(opt.membershipPath)) { byPrincipal = new Map(); stamp = ""; return; }
     const st = statSync(opt.membershipPath);
-    const s = `${st.ino}:${st.mtimeMs}:${st.size}`;
+    const s = `${st.ino}:${st.ctimeMs}:${st.mtimeMs}:${st.size}`;
     if (s === stamp) return;
     const raw = JSON.parse(readFileSync(opt.membershipPath, "utf8"));
     const m = new Map<string, string[]>();
-    if (raw && raw.format === 1 && raw.connector === (opt.connector ?? "slack") && raw.groups && typeof raw.groups === "object") {
+    if (raw && raw.format === 1 && raw.connector === (opt.connector ?? "slack") && typeof raw.tenant === "string" && raw.tenant
+      && raw.groups && typeof raw.groups === "object" && !Array.isArray(raw.groups)) {
       for (const [g, members] of Object.entries(raw.groups as Record<string, unknown>)) {
         const i = g.indexOf(":");
         if (i <= 0 || !ns.has(g.slice(0, i)) || !Array.isArray(members)) continue;
@@ -211,14 +212,20 @@ export function slackPrincipalResolver(opt: SlackResolverOptions): (principalId:
           a.push(g);
         }
       }
-      fileTenant = typeof raw.tenant === "string" ? raw.tenant : "default";
+      fileTenant = raw.tenant;
     }
     byPrincipal = m;
     stamp = s;
   };
   return (principalId, tenant) => {
-    load();
-    if (tenant !== (opt.tenant ?? fileTenant)) return [];
+    if (opt.tenant !== undefined && tenant !== opt.tenant) return [];
+    try { load(); }
+    catch {
+      stamp = "";
+      byPrincipal.clear();
+      return [];
+    }
+    if (tenant !== fileTenant) return [];
     return [...(byPrincipal.get(principalId) ?? [])].sort();
   };
 }

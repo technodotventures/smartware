@@ -11,6 +11,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
 
+from . import clock
+
 KINDS = ("event", "document", "fact", "preference", "procedure", "observation", "summary", "profile", "entity")
 ORIGINS = ("observed", "extracted", "inferred", "human", "imported", "seed")
 STATUSES = ("active", "superseded", "retracted", "draft", "expired")
@@ -44,6 +46,14 @@ class Principal:
 SYSTEM = Principal("system", frozenset({"*"}))
 
 
+def _index_key(*fields: str) -> str:
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+
+def claim_key(subject: str, predicate: str) -> str:
+    return _index_key(subject.lower().strip(), predicate.lower().strip())
+
+
 @dataclass
 class Claim:
     """Optional structured form of a fact: subject, predicate, object.
@@ -55,7 +65,7 @@ class Claim:
     cardinality: str = "one"
 
     def key(self) -> str:
-        return f"{self.subject.lower().strip()}|{self.predicate.lower().strip()}"
+        return claim_key(self.subject, self.predicate)
 
 
 @dataclass
@@ -107,7 +117,7 @@ class Memory:
         (seq > 0) also keys on its position, so the same words said twice in one thread ("ok", "yes") stay two
         events (P1: the raw tier is lossless); unpositioned writes keep the original key."""
         rd = tuple(sorted(self.readers)) if self.readers is not None else None
-        key = ("content", self.tenant, writer, rd, tuple(sorted(self.labels)), self.content_hash())
+        key = ("content", self.tenant, writer, rd, tuple(sorted(self.labels)), _index_key(self.thread, self.actor, self.content))
         return key + (self.seq,) if self.seq else key
 
     def to_json(self) -> dict:
@@ -124,7 +134,7 @@ class Memory:
         d = dict(d)
         for k in ("observed_at", "event_time", "valid_from", "valid_to", "expires_at"):
             if d.get(k):
-                d[k] = datetime.fromisoformat(d[k])
+                d[k] = clock.parse(d[k])
         for k in ("readers", "writers"):
             if d.get(k) is not None:
                 d[k] = frozenset(d[k])

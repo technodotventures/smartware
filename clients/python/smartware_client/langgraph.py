@@ -11,8 +11,7 @@ What the LangGraph interface cannot carry, and so comes from constructor config 
 time of a run-scoped client), the recall budget, and who may read new items. The principal is never configurable:
 it comes from the client's credential.
 
-This module does not import LangGraph. When ``langgraph`` is importable the store subclasses its ``BaseStore`` and
-returns its ``Item`` and ``SearchItem``; otherwise it defines compatible stand-ins with the same fields.
+Install the langgraph extra for the native BaseStore and operation types.
 """
 from __future__ import annotations
 
@@ -20,7 +19,10 @@ import asyncio
 import datetime as _dt
 import urllib.parse
 import uuid
-from typing import Any, Dict, Iterable, List, NamedTuple, Optional, Sequence, Tuple, Union
+from typing import Any
+from collections.abc import Iterable, Sequence
+
+from langgraph.store.base import BaseStore, GetOp, Item, ListNamespacesOp, PutOp, SearchItem, SearchOp
 
 from .client import SmartwareClient, _UNSET, utc_now
 from .errors import NotFoundError, VersionConflictError
@@ -35,107 +37,24 @@ DECLARED_LOSSES = (
     "get: reads the current record; the HTTP binding has no as_of on get",
 )
 
-try:  # pragma: no cover - exercised only where langgraph is installed
-    from langgraph.store.base import (BaseStore as _Base, GetOp, Item, ListNamespacesOp,  # type: ignore
-                                      MatchCondition, PutOp, SearchItem, SearchOp)
-    try:
-        from langgraph.store.base import NOT_PROVIDED  # type: ignore
-    except ImportError:
-        NOT_PROVIDED = None  # type: ignore
-    HAVE_LANGGRAPH = True
-except ImportError:
-    HAVE_LANGGRAPH = False
-    _Base = object  # type: ignore
-    NOT_PROVIDED = None  # type: ignore
-
-    class Item:  # type: ignore[no-redef]
-        """Stand-in for ``langgraph.store.base.Item``."""
-        __slots__ = ("value", "key", "namespace", "created_at", "updated_at")
-
-        def __init__(self, *, value: Dict[str, Any], key: str, namespace: Tuple[str, ...],
-                     created_at: _dt.datetime, updated_at: _dt.datetime) -> None:
-            self.value = value
-            self.key = key
-            self.namespace = tuple(namespace)
-            self.created_at = created_at
-            self.updated_at = updated_at
-
-        def dict(self) -> Dict[str, Any]:
-            return {"namespace": list(self.namespace), "key": self.key, "value": self.value,
-                    "created_at": self.created_at.isoformat(), "updated_at": self.updated_at.isoformat()}
-
-        def __eq__(self, other: object) -> bool:
-            return isinstance(other, Item) and self.dict() == other.dict()
-
-        def __hash__(self) -> int:
-            return hash((self.namespace, self.key))
-
-        def __repr__(self) -> str:
-            return f"{type(self).__name__}(namespace={self.namespace!r}, key={self.key!r})"
-
-    class SearchItem(Item):  # type: ignore[no-redef]
-        """Stand-in for ``langgraph.store.base.SearchItem``."""
-        __slots__ = ("score",)
-
-        def __init__(self, namespace: Tuple[str, ...], key: str, value: Dict[str, Any], created_at: _dt.datetime,
-                     updated_at: _dt.datetime, score: Optional[float] = None) -> None:
-            super().__init__(value=value, key=key, namespace=namespace, created_at=created_at, updated_at=updated_at)
-            self.score = score
-
-        def dict(self) -> Dict[str, Any]:
-            d = super().dict()
-            d["score"] = self.score
-            return d
-
-    class GetOp(NamedTuple):  # type: ignore[no-redef]
-        namespace: Tuple[str, ...]
-        key: str
-        refresh_ttl: bool = True
-
-    class SearchOp(NamedTuple):  # type: ignore[no-redef]
-        namespace_prefix: Tuple[str, ...]
-        filter: Optional[Dict[str, Any]] = None
-        limit: int = 10
-        offset: int = 0
-        query: Optional[str] = None
-        refresh_ttl: bool = True
-
-    class PutOp(NamedTuple):  # type: ignore[no-redef]
-        namespace: Tuple[str, ...]
-        key: str
-        value: Optional[Dict[str, Any]]
-        index: Union[None, bool, List[str]] = None
-        ttl: Optional[float] = None
-
-    class MatchCondition(NamedTuple):  # type: ignore[no-redef]
-        match_type: str  # "prefix" or "suffix"
-        path: Tuple[str, ...]
-
-    class ListNamespacesOp(NamedTuple):  # type: ignore[no-redef]
-        match_conditions: Optional[Tuple[MatchCondition, ...]] = None
-        max_depth: Optional[int] = None
-        limit: int = 100
-        offset: int = 0
-
-
 def _enc(s: str) -> str:
     # percent-encode a namespace label or key so "/" never splits a segment and "~" (reserved by Smartware ids) never
     # appears; quote() leaves "~" alone, so encode it by hand
     return urllib.parse.quote(s, safe="").replace("~", "%7E")
 
 
-def _ts(s: Optional[str]) -> _dt.datetime:
+def _ts(s: str | None) -> _dt.datetime:
     if not s:
-        return _dt.datetime.now(_dt.timezone.utc)
+        return _dt.datetime.now(_dt.UTC)
     d = _dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
-    return d if d.tzinfo else d.replace(tzinfo=_dt.timezone.utc)
+    return d if d.tzinfo else d.replace(tzinfo=_dt.UTC)
 
 
-def _text(value: Any, fields: Optional[Sequence[str]]) -> str:
+def _text(value: Any, fields: Sequence[str] | None) -> str:
     """The text recall indexes for a value: the named fields, or the whole value, as plain ``key: value`` lines."""
-    def flat(v: Any, prefix: str = "") -> List[str]:
+    def flat(v: Any, prefix: str = "") -> list[str]:
         if isinstance(v, dict):
-            out: List[str] = []
+            out: list[str] = []
             for k, x in v.items():
                 out += flat(x, f"{prefix}{k}: " if not isinstance(x, (dict, list)) else f"{prefix}{k} ")
             return out
@@ -144,7 +63,7 @@ def _text(value: Any, fields: Optional[Sequence[str]]) -> str:
         return [f"{prefix}{v}"] if v is not None and v != "" else []
 
     if fields:
-        parts: List[str] = []
+        parts: list[str] = []
         for f in fields:
             cur: Any = value
             for p in f.split("."):
@@ -159,7 +78,7 @@ _OPS = {"$eq": lambda a, b: a == b, "$ne": lambda a, b: a != b,
         "$lt": lambda a, b: a is not None and a < b, "$lte": lambda a, b: a is not None and a <= b}
 
 
-def _matches(value: Dict[str, Any], flt: Optional[Dict[str, Any]]) -> bool:
+def _matches(value: dict[str, Any], flt: dict[str, Any] | None) -> bool:
     for k, want in (flt or {}).items():
         cur: Any = value
         for p in k.split("."):
@@ -175,14 +94,14 @@ def _matches(value: Dict[str, Any], flt: Optional[Dict[str, Any]]) -> bool:
     return True
 
 
-def _ns_match(ns: Tuple[str, ...], pattern: Tuple[str, ...], suffix: bool) -> bool:
+def _ns_match(ns: tuple[str, ...], pattern: tuple[str, ...], suffix: bool) -> bool:
     if len(pattern) > len(ns):
         return False
     part = ns[len(ns) - len(pattern):] if suffix else ns[:len(pattern)]
     return all(p == "*" or p == n for p, n in zip(pattern, part))
 
 
-class SmartwareStore(_Base):  # type: ignore[misc, valid-type]
+class SmartwareStore(BaseStore):
     """LangGraph store on Smartware.
 
     ``client``: an ``SmartwareClient`` (a run client pins ``as_of`` for searches). ``scope_root``: the scope every
@@ -197,12 +116,12 @@ class SmartwareStore(_Base):  # type: ignore[misc, valid-type]
     level = LEVEL
 
     def __init__(self, client: SmartwareClient, *, scope_root: str = "langgraph", budget_tokens: int = 2000,
-                 as_of: Optional[str] = None, recall_mode: Optional[str] = None, readers: Any = _UNSET,
-                 audience: Optional[str] = None, kind: str = "document", index_fields: Optional[Sequence[str]] = None,
+                 as_of: str | None = None, recall_mode: str | None = None, readers: Any = _UNSET,
+                 audience: str | None = None, kind: str = "document", index_fields: Sequence[str] | None = None,
                  per_principal_keys: bool = True, delete_mode: str = "retract") -> None:
         if not isinstance(client, SmartwareClient):
             raise TypeError("client must be an SmartwareClient")
-        if not scope_root or "~" in scope_root:
+        if not scope_root.strip("/") or "~" in scope_root:
             raise ValueError("scope_root must be a non-empty path without '~'")
         self.client = client
         self.scope_root = scope_root.strip("/")
@@ -217,20 +136,19 @@ class SmartwareStore(_Base):  # type: ignore[misc, valid-type]
         self.delete_mode = delete_mode
 
     # ------------------------------------------------------------------ declared level
-    def capabilities(self) -> Dict[str, Any]:
-        return {"adapter": "langgraph", "level": LEVEL, "losses": list(DECLARED_LOSSES),
-                "langgraph_installed": HAVE_LANGGRAPH}
+    def capabilities(self) -> dict[str, Any]:
+        return {"adapter": "langgraph", "level": LEVEL, "losses": list(DECLARED_LOSSES)}
 
     # ------------------------------------------------------------------ mapping
     def _scope(self, namespace: Sequence[str]) -> str:
         return "/".join([self.scope_root] + [_enc(s) for s in namespace])
 
-    def _id(self, namespace: Tuple[str, ...], key: str) -> str:
+    def _id(self, namespace: tuple[str, ...], key: str) -> str:
         base = f"{self._scope(namespace)}#{_enc(key)}"
         return f"lg:{_enc(self.client.principal)}:{base}" if self.per_principal_keys else f"lg:{base}"
 
     @staticmethod
-    def _check_ns(namespace: Any, allow_empty: bool = False) -> Tuple[str, ...]:
+    def _check_ns(namespace: Any, allow_empty: bool = False) -> tuple[str, ...]:
         if isinstance(namespace, str) or not isinstance(namespace, (tuple, list)):
             raise TypeError("namespace is a tuple of strings")
         ns = tuple(namespace)
@@ -240,35 +158,37 @@ class SmartwareStore(_Base):  # type: ignore[misc, valid-type]
             raise ValueError("namespace labels are non-empty strings")
         return ns
 
-    def _item(self, m: Memory, score: Optional[float] = None, search: bool = False) -> Optional[Item]:
+    def _item(self, m: Memory, score: float | None = None, search: bool = False) -> Item | None:
         lg = m.meta.get("lg")
-        if not isinstance(lg, dict) or "key" not in lg or "namespace" not in lg:
+        if not isinstance(lg, dict) or m.status != "active":
+            return None
+        ns = lg.get("namespace")
+        if (not isinstance(ns, list) or not ns or any(not isinstance(x, str) or not x for x in ns)
+                or not isinstance(lg.get("key"), str) or not isinstance(lg.get("value"), dict)
+                or m.scope != self._scope(ns)):
             return None
         created = _ts(m.observed_at)
         updated = _ts(lg.get("updated_at")) if lg.get("updated_at") else created
-        ns, key, value = tuple(lg["namespace"]), lg["key"], lg.get("value") or {}
+        ns, key, value = tuple(ns), lg["key"], lg["value"]
         if search:
             return SearchItem(namespace=ns, key=key, value=value, created_at=created, updated_at=updated, score=score)
         return Item(value=value, key=key, namespace=ns, created_at=created, updated_at=updated)
 
     # ------------------------------------------------------------------ operations
-    def _get(self, op: Any) -> Optional[Item]:
+    def _get(self, op: GetOp) -> Item | None:
         ns = self._check_ns(op.namespace)
         try:
             m = self.client.advanced.get(self._id(ns, op.key))
         except NotFoundError:
             return None
-        if m.status != "active":
-            return None
         it = self._item(m)
         return it if it is not None and it.namespace == ns and it.key == op.key else None
 
-    def _put(self, op: Any) -> None:
+    def _put(self, op: PutOp) -> None:
         ns = self._check_ns(op.namespace)
         if not isinstance(op.key, str) or not op.key:
             raise ValueError("key is a non-empty string")
-        ttl = getattr(op, "ttl", None)
-        if ttl is not None and ttl is not NOT_PROVIDED:
+        if op.ttl is not None:
             raise NotImplementedError("SmartwareStore does not support ttl (supports_ttl is False)")
         mid = self._id(ns, op.key)
         if op.value is None:  # delete
@@ -279,17 +199,17 @@ class SmartwareStore(_Base):  # type: ignore[misc, valid-type]
             return
         if not isinstance(op.value, dict):
             raise TypeError("value must be a dict")
-        index = getattr(op, "index", None)
+        index = op.index
         fields = list(index) if isinstance(index, (list, tuple)) else self.index_fields
         text = _text(op.value, fields) if index is not False else ""
-        mem: Dict[str, Any] = {
+        mem: dict[str, Any] = {
             "id": mid, "kind": self.kind, "content": text.strip() or op.key, "scope": self._scope(ns),
             # one thread per item: Smartware de-duplicates identical content per thread, and two items may hold the same value
             "thread": mid,
             "meta": {"lg": {"namespace": list(ns), "key": op.key, "value": op.value, "indexed": index is not False,
                             "updated_at": utc_now()}},
         }
-        kw: Dict[str, Any] = {}
+        kw: dict[str, Any] = {}
         if self._readers is not _UNSET:
             kw["readers"] = self._readers
         if self._audience is not None:
@@ -317,13 +237,17 @@ class SmartwareStore(_Base):  # type: ignore[misc, valid-type]
                 if attempt == 2:
                     raise
 
-    def _search(self, op: Any) -> List[SearchItem]:
+    def _search(self, op: SearchOp) -> list[SearchItem]:
         ns = self._check_ns(op.namespace_prefix, allow_empty=True)
         scope = self._scope(ns)
-        limit, offset = int(op.limit), int(op.offset)
+        limit, offset = op.limit, op.offset
+        if limit < 0 or offset < 0:
+            raise ValueError("limit and offset must be nonnegative")
+        if not limit:
+            return []
         flt = op.filter or None
-        out: List[SearchItem] = []
-        if op.query:
+        out: list[SearchItem] = []
+        if op.query and op.query.strip():
             want = 200 if flt else min(200, max(1, offset + limit))
             pack = self.client.recall(op.query, scope=scope, kinds=[self.kind], budget_tokens=self.budget_tokens,
                                       budget_items=want, granularity="unit", as_of=self.as_of, mode=self.recall_mode)
@@ -352,12 +276,16 @@ class SmartwareStore(_Base):  # type: ignore[misc, valid-type]
                 break
         return out[offset:offset + limit]
 
-    def _list_namespaces(self, op: Any) -> List[Tuple[str, ...]]:
+    def _list_namespaces(self, op: ListNamespacesOp) -> list[tuple[str, ...]]:
+        if op.limit < 0 or op.offset < 0 or (op.max_depth is not None and op.max_depth < 1):
+            raise ValueError("invalid namespace pagination")
+        if not op.limit:
+            return []
         found = set()
         for m in self.client.advanced.iter_list(scope=self.scope_root, kinds=[self.kind]):
-            lg = m.meta.get("lg")
-            if isinstance(lg, dict) and isinstance(lg.get("namespace"), list):
-                found.add(tuple(lg["namespace"]))
+            item = self._item(m)
+            if item is not None:
+                found.add(item.namespace)
         res = []
         for ns in found:
             ok = True
@@ -370,74 +298,23 @@ class SmartwareStore(_Base):  # type: ignore[misc, valid-type]
         res = sorted(set(res))
         return res[op.offset:op.offset + op.limit]
 
-    def batch(self, ops: Iterable[Any]) -> List[Any]:
-        out: List[Any] = []
+    def batch(self, ops: Iterable[Any]) -> list[Any]:
+        out: list[Any] = []
         for op in ops:
-            if hasattr(op, "match_conditions"):
+            if isinstance(op, ListNamespacesOp):
                 out.append(self._list_namespaces(op))
-            elif hasattr(op, "namespace_prefix"):
+            elif isinstance(op, SearchOp):
                 out.append(self._search(op))
-            elif hasattr(op, "value"):
+            elif isinstance(op, PutOp):
                 out.append(self._put(op))
-            elif hasattr(op, "namespace") and hasattr(op, "key"):
+            elif isinstance(op, GetOp):
                 out.append(self._get(op))
             else:
                 raise TypeError(f"unknown store operation {type(op).__name__}")
         return out
 
-    async def abatch(self, ops: Iterable[Any]) -> List[Any]:
+    async def abatch(self, ops: Iterable[Any]) -> list[Any]:
         return await asyncio.to_thread(self.batch, list(ops))
 
-    # ------------------------------------------------------------------ the BaseStore convenience surface
-    def get(self, namespace: Tuple[str, ...], key: str, *, refresh_ttl: Optional[bool] = None) -> Optional[Item]:
-        return self.batch([GetOp(tuple(namespace), str(key))])[0]
 
-    def search(self, namespace_prefix: Tuple[str, ...], /, *, query: Optional[str] = None,
-               filter: Optional[Dict[str, Any]] = None, limit: int = 10, offset: int = 0,
-               refresh_ttl: Optional[bool] = None) -> List[SearchItem]:
-        return self.batch([SearchOp(tuple(namespace_prefix), filter, limit, offset, query)])[0]
-
-    def put(self, namespace: Tuple[str, ...], key: str, value: Dict[str, Any],
-            index: Union[None, bool, List[str]] = None, *, ttl: Any = NOT_PROVIDED) -> None:
-        if ttl is not None and ttl is not NOT_PROVIDED:
-            raise NotImplementedError("SmartwareStore does not support ttl (supports_ttl is False)")
-        self.batch([PutOp(tuple(namespace), str(key), value, index)])
-
-    def delete(self, namespace: Tuple[str, ...], key: str) -> None:
-        self.batch([PutOp(tuple(namespace), str(key), None)])
-
-    def list_namespaces(self, *, prefix: Optional[Sequence[str]] = None, suffix: Optional[Sequence[str]] = None,
-                        max_depth: Optional[int] = None, limit: int = 100, offset: int = 0) -> List[Tuple[str, ...]]:
-        conds = []
-        if prefix:
-            conds.append(MatchCondition(match_type="prefix", path=tuple(prefix)))
-        if suffix:
-            conds.append(MatchCondition(match_type="suffix", path=tuple(suffix)))
-        return self.batch([ListNamespacesOp(tuple(conds) or None, max_depth, limit, offset)])[0]
-
-    async def aget(self, namespace: Tuple[str, ...], key: str, *, refresh_ttl: Optional[bool] = None) -> Optional[Item]:
-        return (await self.abatch([GetOp(tuple(namespace), str(key))]))[0]
-
-    async def asearch(self, namespace_prefix: Tuple[str, ...], /, *, query: Optional[str] = None,
-                      filter: Optional[Dict[str, Any]] = None, limit: int = 10, offset: int = 0,
-                      refresh_ttl: Optional[bool] = None) -> List[SearchItem]:
-        return (await self.abatch([SearchOp(tuple(namespace_prefix), filter, limit, offset, query)]))[0]
-
-    async def aput(self, namespace: Tuple[str, ...], key: str, value: Dict[str, Any],
-                   index: Union[None, bool, List[str]] = None, *, ttl: Any = NOT_PROVIDED) -> None:
-        if ttl is not None and ttl is not NOT_PROVIDED:
-            raise NotImplementedError("SmartwareStore does not support ttl (supports_ttl is False)")
-        await self.abatch([PutOp(tuple(namespace), str(key), value, index)])
-
-    async def adelete(self, namespace: Tuple[str, ...], key: str) -> None:
-        await self.abatch([PutOp(tuple(namespace), str(key), None)])
-
-    async def alist_namespaces(self, *, prefix: Optional[Sequence[str]] = None,
-                               suffix: Optional[Sequence[str]] = None, max_depth: Optional[int] = None,
-                               limit: int = 100, offset: int = 0) -> List[Tuple[str, ...]]:
-        return await asyncio.to_thread(self.list_namespaces, prefix=prefix, suffix=suffix, max_depth=max_depth,
-                                       limit=limit, offset=offset)
-
-
-__all__ = ["SmartwareStore", "Item", "SearchItem", "GetOp", "SearchOp", "PutOp", "ListNamespacesOp", "MatchCondition",
-           "HAVE_LANGGRAPH", "LEVEL"]
+__all__ = ["SmartwareStore", "LEVEL"]

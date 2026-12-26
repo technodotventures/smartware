@@ -1,5 +1,5 @@
-// MCP binding (spec §8.1), shared by the stdio and Streamable HTTP transports.
-// The principal is fixed per session by the transport (OS user for stdio, the OAuth token for HTTP) and never comes
+// MCP binding (spec `8.1), shared by the stdio and Streamable HTTP transports.
+// The principal is fixed per request by the transport (OS user for stdio, the OAuth token for HTTP) and never comes
 // from tool arguments. Toolsets:
 //   safe        recall, get, neighbours, remember, forget, profile, history: no identity, audience or provenance
 //               fields, so a prompt injection cannot widen who sees a memory or read someone else's. Writes default to the caller's
@@ -7,22 +7,16 @@
 //               elicitation) or, with rules: "user-stated", when they cite the user's own message they were stated
 //               in; otherwise they go in as drafts that need approval. Rules and preferences load on_scope.
 //   full        every verb with every field (trusted local use).
-//   mcp-memory  the reference MCP memory server's nine tools (entities, relations, observations), mapped onto Smartware
-//               records and edges, so existing client configs keep working.
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { Principal, type Service, SmartwareError } from "@technodotventures/smartware-core";
 
-let policyText: string | null = null;
-/** The memory policy pack (policy/memory-policy.md, shipped in this package), served as the MCP prompt memory_policy. */
-export function memoryPolicy(): string {
-  if (policyText === null) {
-    try { policyText = readFileSync(new URL("../policy/memory-policy.md", import.meta.url), "utf8"); } catch { policyText = INSTRUCTIONS; }
-  }
-  return policyText;
-}
-
-export const PROTOCOLS = ["2025-06-18", "2025-03-26", "2024-11-05"];
-export const LATEST = "2025-06-18";
+const policyText = readFileSync(new URL("../policy/memory-policy.md", import.meta.url), "utf8");
+export const PROTOCOL = "2026-07-28";
+export const VERSION_META_KEY = "io.modelcontextprotocol/protocolVersion";
+const CLIENT_CAPS = "io.modelcontextprotocol/clientCapabilities";
+const SERVER_META = { "io.modelcontextprotocol/serverInfo": { name: "smartware", title: "Smartware memory", version: "2.0.0" } };
+const CACHEABLE = new Set(["server/discover", "tools/list", "resources/list", "resources/templates/list", "resources/read", "prompts/list"]);
 
 export const INSTRUCTIONS = `Smartware memory server. Policy:
 - Call smartware_recall before answering anything that may depend on past conversations, user preferences, decisions or project facts. Pass the user's question as \`query\`. Use \`as_of\` for questions about the past.
@@ -59,12 +53,12 @@ export const TOOLS: Tool[] = [
       claim: obj({ subject: str, predicate: str, object: str }, ["subject", "predicate", "object"]),
       event_time: str, thread: str, actor: str, idempotency_key: str,
       source_id: { type: "string", description: "For a rule or preference: the id of the user's own message it was stated in" } }, ["content"]),
-    annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint: false } },
+    annotations: { readOnlyHint: false, idempotentHint: false, destructiveHint: false } },
   { name: "smartware_remember", title: "Remember", set: ["full"],
     description: "Store one or more memories. Use idempotency_key to make retries safe.",
     inputSchema: obj({ memories: { type: "array", items: MEM_FULL }, mode: { type: "string", enum: ["append", "upsert", "supersede", "propose"] },
       idempotency_key: str, if_version: { type: "integer" } }, ["memories"]),
-    annotations: { readOnlyHint: false, idempotentHint: true, destructiveHint: false } },
+    annotations: { readOnlyHint: false, idempotentHint: false, destructiveHint: false } },
   { name: "smartware_forget", title: "Forget", set: ["safe"],
     description: "Retract memories (and memories derived from them). Use dry_run first and confirm with the user.",
     inputSchema: obj({ ids: strArr, dry_run: { type: "boolean" }, reason: str }, ["ids"]),
@@ -89,29 +83,9 @@ export const TOOLS: Tool[] = [
     annotations: { readOnlyHint: false, idempotentHint: false } },
   { name: "smartware_reflect", title: "Reflect", set: ["full"], description: "Consolidate threads into summaries with lineage.",
     inputSchema: obj({ threads: strArr }, []), annotations: { readOnlyHint: false, idempotentHint: true } },
-  // ---- reference MCP memory server compatibility
-  ...memoryCompatTools(),
 ];
 
-function memoryCompatTools(): Tool[] {
-  const entity = obj({ name: str, entityType: str, observations: strArr }, ["name", "entityType", "observations"]);
-  const relation = obj({ from: str, to: str, relationType: str }, ["from", "to", "relationType"]);
-  const t = (name: string, description: string, inputSchema: Json, ro: boolean, destructive = false): Tool =>
-    ({ name, title: name, description, inputSchema, set: ["mcp-memory"], annotations: { readOnlyHint: ro, destructiveHint: destructive, idempotentHint: ro || destructive, openWorldHint: false } });
-  return [
-    t("create_entities", "Create multiple new entities in the knowledge graph", obj({ entities: { type: "array", items: entity } }, ["entities"]), false),
-    t("create_relations", "Create multiple new relations between entities (active voice)", obj({ relations: { type: "array", items: relation } }, ["relations"]), false),
-    t("add_observations", "Add new observations to existing entities", obj({ observations: { type: "array", items: obj({ entityName: str, contents: strArr }, ["entityName", "contents"]) } }, ["observations"]), false),
-    t("delete_entities", "Delete entities and their relations", obj({ entityNames: strArr }, ["entityNames"]), false, true),
-    t("delete_observations", "Delete specific observations from entities", obj({ deletions: { type: "array", items: obj({ entityName: str, observations: strArr }, ["entityName", "observations"]) } }, ["deletions"]), false, true),
-    t("delete_relations", "Delete multiple relations", obj({ relations: { type: "array", items: relation } }, ["relations"]), false, true),
-    t("read_graph", "Read the knowledge graph you can see", obj({}, []), true),
-    t("search_nodes", "Search for nodes; ranked recall over names, types and observations", obj({ query: { type: "string", maxLength: 2048 } }, ["query"]), true),
-    t("open_nodes", "Open specific nodes by name", obj({ names: strArr }, ["names"]), true),
-  ];
-}
-
-export interface SessionOptions {
+export interface McpOptions {
   toolsets: string[];
   /** Audience for writes through the safe toolset: "self" (principal only), "tenant" (everyone in the tenant), or
    * an explicit token list. Default "self": fail closed. */
@@ -121,13 +95,11 @@ export interface SessionOptions {
    * source_id, a message the user wrote (role user or human) that this principal can read. An agent's own inference
    * is a draft either way. */
   rules?: "draft" | "user-stated";
-  elicit?: (message: string) => Promise<boolean>;
-  notify?: (msg: Json) => void;
 }
 
 /** The subset of JSON Schema the tool definitions use: type, enum, items, properties, required, minimum, maximum,
  * minLength. Arguments that do not match are rejected as invalid_parameter before any verb runs. */
-export function checkSchema(v: unknown, sch: Json | undefined, path: string): void {
+function checkSchema(v: unknown, sch: Json | undefined, path: string): void {
   if (!sch) return;
   const bad = (why: string) => { throw new SmartwareError("invalid_parameter", `${path}: ${why}`); };
   const types: string[] = sch.type === undefined ? [] : Array.isArray(sch.type) ? sch.type : [sch.type];
@@ -155,22 +127,40 @@ export function checkSchema(v: unknown, sch: Json | undefined, path: string): vo
   if (Array.isArray(v) && sch.items) v.forEach((x, i) => checkSchema(x, sch.items, `${path}[${i}]`));
   if (v !== null && typeof v === "object" && !Array.isArray(v) && sch.properties) {
     const o = v as Json;
-    for (const r of (sch.required ?? []) as string[]) if (!(r in o)) bad(`missing ${r}`);
+    for (const r of (sch.required ?? []) as string[]) if (!Object.hasOwn(o, r)) bad(`missing ${r}`);
     for (const [k, x] of Object.entries(o)) {
-      if (k in sch.properties) checkSchema(x, sch.properties[k], `${path}.${k}`);
+      if (Object.hasOwn(sch.properties, k)) checkSchema(x, sch.properties[k], `${path}.${k}`);
       else if (sch.additionalProperties === false) bad(`unexpected ${k}`);
     }
   }
 }
 
-export class McpSession {
-  clientCaps: Json = {};
-  protocol = LATEST;
-  readonly subs = new Set<string>();
-  private cursor = 0;
+function object(value: unknown): value is Json {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function reply(id: string | number, result: Json, meta: Json = {}) {
+  return { jsonrpc: "2.0", id, result: { resultType: "complete", ...result, _meta: { ...SERVER_META, ...meta } } };
+}
+
+export interface Subscription {
+  id: string | number;
+  acknowledged: Json;
+  poll: () => Promise<Json[]>;
+  complete: Json;
+}
+
+function digest(data: unknown): string {
+  const encoded = JSON.stringify(data, (_, v) => object(v)
+    ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, v[k]])) : v);
+  return createHash("sha256").update(encoded).digest("hex");
+}
+
+export class McpServer {
   readonly tools: Tool[];
 
-  constructor(readonly svc: Service, readonly pr: Principal, readonly opt: SessionOptions) {
+  constructor(readonly svc: Service, readonly pr: Principal, readonly opt: McpOptions,
+    private readonly approvals = new Map<string, { expires: number; digest: string }>()) {
     const seen = new Set<string>();
     this.tools = [];
     for (const tool of TOOLS) {
@@ -187,30 +177,45 @@ export class McpSession {
     return r === "tenant" ? null : r === "self" ? [`principal:${this.pr.id}`] : r;
   }
 
-  /** Handle one JSON-RPC message; returns the response, or null for notifications. */
-  async handle(msg: Json): Promise<Json | null> {
-    const id = msg.id, method = msg.method as string | undefined, params = (msg.params ?? {}) as Json;
-    if (method === undefined) return null; // a response to one of our requests: handled by the transport
+  async handle(msg: unknown, listen?: (sub: Subscription) => void): Promise<Json | null> {
+    const invalid = (code: number, message: string, id: unknown = null, data?: Json) =>
+      ({ jsonrpc: "2.0", id, error: { code, message, ...(data && { data }) } });
+    if (!object(msg) || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") return invalid(-32600, "Invalid request");
+    const { id, method, params } = msg;
+    if (id === undefined) return null;
+    if (typeof id !== "string" && !Number.isSafeInteger(id)) return invalid(-32600, "Invalid request ID");
+    const version = params?._meta?.[VERSION_META_KEY];
+    if (typeof version !== "string" || !object(params._meta[CLIENT_CAPS])) return invalid(-32602, "Missing request metadata", id);
+    if (version !== PROTOCOL) return invalid(-32022, "Unsupported protocol version", id, { supported: [PROTOCOL], requested: version });
     try {
       let res: Json;
       switch (method) {
-        case "initialize":
-          this.clientCaps = params.capabilities ?? {};
-          this.protocol = PROTOCOLS.includes(params.protocolVersion) ? params.protocolVersion : LATEST;
-          res = { protocolVersion: this.protocol, capabilities: { tools: { listChanged: false }, resources: { subscribe: true, listChanged: false }, prompts: { listChanged: false } },
-            serverInfo: { name: "smartware", title: "Smartware memory", version: "2.0.0" }, instructions: INSTRUCTIONS };
+        case "server/discover":
+          res = { supportedVersions: [PROTOCOL], capabilities: { tools: {}, resources: { subscribe: true }, prompts: {} }, instructions: INSTRUCTIONS };
           break;
-        case "notifications/initialized": case "notifications/cancelled": case "notifications/roots/list_changed":
+        case "subscriptions/listen": {
+          const filter = params.notifications;
+          if (!listen || !object(filter)) return invalid(-32602, "Expected a subscription filter", id);
+          const uris = filter.resourceSubscriptions ?? [];
+          if (!Array.isArray(uris) || uris.length > 64 || uris.some((uri) => typeof uri !== "string")) {
+            return invalid(-32602, "Expected up to 64 resource URIs", id);
+          }
+          listen(await this.subscribe(id, [...new Set<string>(uris)]));
           return null;
-        case "ping": res = {}; break;
+        }
         case "tools/list": res = { tools: this.tools.map(({ set: _s, ...t }) => t) }; break;
-        case "tools/call": res = await this.call(params.name, params.arguments ?? {}); break;
+        case "tools/call":
+          if (typeof params.name !== "string" || (params.arguments !== undefined && !object(params.arguments))) {
+            return invalid(-32602, "Expected a tool name and arguments object", id);
+          }
+          res = await this.call(params.name, params.arguments ?? {}, params);
+          break;
         case "prompts/list":
           res = { prompts: [{ name: "memory_policy", title: "Memory policy", description: "When to recall, what to remember, what never to store." }] };
           break;
         case "prompts/get":
           if (params.name !== "memory_policy") throw new SmartwareError("not_found", `prompt ${params.name}`);
-          res = { description: "Memory policy", messages: [{ role: "user", content: { type: "text", text: memoryPolicy() } }] };
+          res = { description: "Memory policy", messages: [{ role: "user", content: { type: "text", text: policyText } }] };
           break;
         case "resources/templates/list":
           res = { resourceTemplates: [
@@ -218,89 +223,129 @@ export class McpSession {
             { uriTemplate: "smartware://{tenant}/thread/{thread}", name: "thread", mimeType: "text/markdown" }] };
           break;
         case "resources/list":
-          res = { resources: [{ uri: `smartware://${this.pr.tenant}/capabilities`, name: "capabilities", mimeType: "application/json" }] };
+          res = { resources: [{ uri: `smartware://${encodeURIComponent(this.pr.tenant)}/capabilities`, name: "capabilities", mimeType: "application/json" }] };
           break;
         case "resources/read": res = await this.read(params.uri); break;
-        case "resources/subscribe": await this.read(params.uri); this.subs.add(params.uri); res = {}; break;
-        case "resources/unsubscribe": this.subs.delete(params.uri); res = {}; break;
         default:
-          return id === undefined ? null : { jsonrpc: "2.0", id, error: { code: -32601, message: `unknown method ${method}` } };
+          return invalid(-32601, `unknown method ${method}`, id);
       }
-      return id === undefined ? null : { jsonrpc: "2.0", id, result: res };
+      if (CACHEABLE.has(method)) Object.assign(res, { ttlMs: 0, cacheScope: "private" });
+      return reply(id, res);
     } catch (e) {
       if (e instanceof SmartwareError) {
-        if (method === "tools/call") { // tool errors are results the model can read, not protocol errors
-          return { jsonrpc: "2.0", id, result: { content: [{ type: "text", text: `${e.code}: ${e.message}` }], structuredContent: e.toJSON(), isError: true } };
+        if (method === "tools/call") {
+          return reply(id, { content: [{ type: "text", text: `${e.code}: ${e.message}` }], structuredContent: e.toJSON(), isError: true });
         }
-        return { jsonrpc: "2.0", id, error: { code: -32602, message: e.message, data: e.toJSON().error } };
+        return invalid(-32602, e.message, id, e.toJSON().error);
       }
-      return { jsonrpc: "2.0", id, error: { code: -32603, message: "internal error" } };
+      return invalid(-32603, "internal error", id);
     }
   }
 
   async read(uri: unknown): Promise<Json> {
     if (typeof uri !== "string" || !uri.startsWith("smartware://")) throw new SmartwareError("not_found", String(uri));
-    const parts = uri.slice(6).split("/");
+    let parts: string[];
+    try { parts = uri.slice("smartware://".length).split("/").map(decodeURIComponent); }
+    catch { throw new SmartwareError("invalid_parameter", "malformed resource URI"); }
     if (parts[0] !== this.pr.tenant) throw new SmartwareError("forbidden", "tenant mismatch");
-    if (parts[1] === "capabilities") {
+    if (parts.length === 2 && parts[1] === "capabilities") {
       return { contents: [{ uri, mimeType: "application/json", text: JSON.stringify(await this.svc.capabilities(this.pr)) }] };
     }
     if (parts[1] === "mem" && parts[2]) {
-      const r = await this.svc.get([decodeURIComponent(parts.slice(2).join("/"))], this.pr);
+      const r = await this.svc.get([parts.slice(2).join("/")], this.pr);
       if (!r.memories.length) throw new SmartwareError("not_found", uri);
       return { contents: [{ uri, mimeType: "application/json", text: JSON.stringify(r.memories[0]) }] };
     }
     if (parts[1] === "thread" && parts[2]) {
-      const r = await this.svc.thread(decodeURIComponent(parts.slice(2).join("/")), this.pr);
+      const r = await this.svc.thread(parts.slice(2).join("/"), this.pr);
       return { contents: [{ uri, mimeType: "text/markdown", text: r.memories.map((m: Json) => `${m.actor}: ${m.content}`).join("\n") }] };
     }
     throw new SmartwareError("not_found", uri);
   }
 
-  /** After a write: notify subscribers of readable, real changes. */
-  async notifyChanges() {
-    const feed = await this.svc.changes(this.cursor, this.pr, 10_000);
-    this.cursor = feed.cursor;
-    if (!this.subs.size || !this.opt.notify) return;
-    const touched = new Set<string>();
-    for (const c of feed.changes as Json[]) {
-      touched.add(`smartware://${this.pr.tenant}/mem/${c.id}`);
-      const g = await this.svc.get([c.id], this.pr);
-      const th = g.memories[0]?.thread;
-      if (th) touched.add(`smartware://${this.pr.tenant}/thread/${th}`);
-    }
-    for (const uri of [...touched].filter((u) => this.subs.has(u)).sort()) {
-      this.opt.notify({ jsonrpc: "2.0", method: "notifications/resources/updated", params: { uri } });
-    }
+  private async subscribe(id: string | number, uris: string[]): Promise<Subscription> {
+    const meta = { "io.modelcontextprotocol/subscriptionId": id };
+    const notify = (method: string, params: Json) => ({ jsonrpc: "2.0", method: "notifications/" + method, params: { _meta: meta, ...params } });
+    const seen = new Map<string, string>();
+    let cursor = this.svc.changeCount.get(this.pr.tenant);
+    for (const uri of uris) seen.set(uri, digest(await this.read(uri)));
+    return {
+      id, complete: reply(id, {}, meta),
+      acknowledged: notify("subscriptions/acknowledged", { notifications: { resourceSubscriptions: uris } }),
+      poll: async () => {
+        const next = this.svc.changeCount.get(this.pr.tenant);
+        if (cursor === next) return [];
+        cursor = next;
+        const updates = [];
+        for (const uri of uris) {
+          let value;
+          try { value = digest(await this.read(uri)); }
+          catch (e) {
+            if (!(e instanceof SmartwareError && e.code === "not_found")) throw e;
+            value = "";
+          }
+          if (value !== seen.get(uri)) {
+            seen.set(uri, value);
+            updates.push(notify("resources/updated", { uri }));
+          }
+        }
+        return updates;
+      },
+    };
   }
 
-  async primeCursor() {
-    this.cursor = (await this.svc.changes(0, this.pr, 1)).cursor;
-    const all = await this.svc.changes(0, this.pr, 100_000);
-    this.cursor = all.cursor;
+  /** The opaque retry handle is single-use and binds the authenticated caller, inputs and preview. */
+  private confirm(params: Json, message: string, preview?: unknown): Json | null {
+    const { requestState, inputResponses } = params;
+    const key = digest([this.pr.tenant, this.pr.id, this.readers(), params.name, params.arguments, preview]);
+    const now = Date.now();
+    if (requestState !== undefined || inputResponses !== undefined) {
+      const pending = this.approvals.get(requestState);
+      if (!pending || pending.expires <= now || pending.digest !== key) {
+        throw new SmartwareError("invalid_parameter", "invalid or expired confirmation");
+      }
+      this.approvals.delete(requestState);
+      const answer = inputResponses?.confirm;
+      if (answer?.action === "accept" && answer.content?.confirm === true) return null;
+      return this.result({ cancelled: true }, "Cancelled by user.");
+    }
+    for (const [token, approval] of this.approvals) {
+      if (approval.expires > now && this.approvals.size < 1024) break;
+      this.approvals.delete(token);
+    }
+    const token = randomUUID();
+    this.approvals.set(token, { expires: now + 300_000, digest: key });
+    return { resultType: "input_required", requestState: token, inputRequests: {
+      confirm: { method: "elicitation/create", params: { mode: "form", message,
+        requestedSchema: { type: "object", properties: { confirm: { type: "boolean" } }, required: ["confirm"] } } },
+    } };
   }
 
   private result(out: Json, text?: string): Json {
     return { content: [{ type: "text", text: text ?? JSON.stringify(out) }], structuredContent: out, isError: false };
   }
 
-  async call(name: unknown, a: Json): Promise<Json> {
+  async call(name: unknown, a: Json, params: Json = {}): Promise<Json> {
+    const form = object(params._meta?.[CLIENT_CAPS]?.elicitation?.form);
+    const retry = params.requestState !== undefined || params.inputResponses !== undefined;
     const tool = this.tools.find((t) => t.name === name);
     if (!tool) throw new SmartwareError("not_found", `tool ${String(name)}`);
     const props = tool.inputSchema.properties as Json;
-    const extra = Object.keys(a).filter((k) => !(k in props));
-    const missing = (tool.inputSchema.required as string[]).filter((k) => !(k in a));
+    const extra = Object.keys(a).filter((k) => !Object.hasOwn(props, k));
+    const missing = (tool.inputSchema.required as string[]).filter((k) => !Object.hasOwn(a, k));
     if (extra.length || missing.length) {
       throw new SmartwareError(extra.length ? "unsupported_parameter" : "invalid_parameter", `${tool.name}: unexpected ${JSON.stringify(extra)} missing ${JSON.stringify(missing)}`);
     }
     for (const k of Object.keys(a)) checkSchema(a[k], props[k], `${tool.name}.${k}`); // types as the tool declares them
     const s = this.svc, pr = this.pr, full = tool.set.includes("full");
+    if (retry && !(form && ((name === "smartware_remember" && !full && a.kind === "procedure") ||
+      (name === "smartware_forget" && !a.dry_run)))) throw new SmartwareError("invalid_parameter", "unexpected confirmation");
     let out: Json;
     switch (tool.name) {
       case "smartware_recall": {
         const body: Json = { query: a.query, budget: { tokens: Math.min(8000, Math.trunc(a.budget_tokens ?? 1500)) },
           include: { history: Boolean(a.include_history) } };
-        for (const k of ["as_of", "kinds", "min_coverage"]) if (k in a) body[k] = a[k];
+        for (const k of ["as_of", "kinds", "min_coverage"]) if (Object.hasOwn(a, k)) body[k] = a[k];
         out = await s.recall(body, pr);
         // ids go in the text too: not every client shows the model structuredContent, and without them it cannot follow up
         let text = (out.items as Json[]).map((i) => `${i.text} [id: ${i.memory_ids.join(", ")}]`).join("\n\n") || "(no relevant memory)";
@@ -312,20 +357,19 @@ export class McpSession {
         else {
           const kind = a.kind ?? (a.claim ? "fact" : "event");
           const m: Json = { content: a.content, kind, readers: this.readers(), meta: { via: "mcp" } };
-          for (const k of ["claim", "event_time", "thread", "actor"]) if (k in a) m[k] = a[k];
-          if (kind === "procedure" || kind === "preference") m.load = "on_scope"; // standing context (§5.12)
+          for (const k of ["claim", "event_time", "thread", "actor"]) if (Object.hasOwn(a, k)) m[k] = a[k];
+          if (kind === "procedure" || kind === "preference") m.load = "on_scope"; // standing context (`5.12)
           if ("source_id" in a) {
             if (kind !== "procedure" && kind !== "preference") throw new SmartwareError("invalid_parameter", "source_id is for rules and preferences");
             m.origin = "extracted";
-            m.derived_from = [a.source_id]; // also narrows the audience to the source's (closure, §6.3)
+            m.derived_from = [a.source_id]; // also narrows the audience to the source's (closure, `6.3)
           }
           const key = a.idempotency_key ? { idempotency_key: a.idempotency_key } : {};
           let mode = "append";
           if (kind === "procedure") {
-            if (this.opt.elicit && "elicitation" in this.clientCaps) {
-              if (!(await this.opt.elicit(`Save this standing rule? It will apply from now on: "${String(a.content).slice(0, 300)}"`))) {
-                return this.result({ cancelled: true }, "Not saved: the user declined the rule.");
-              }
+            if (form) {
+              const result = this.confirm(params, `Save this standing rule? It will apply from now on: "${a.content}"`);
+              if (result) return result;
               if (!("source_id" in a)) m.origin = "human"; // a person approved it as written
             } else if (!(this.opt.rules === "user-stated" && "source_id" in a && (await this.userStated(a.source_id)))) {
               mode = "propose";
@@ -337,10 +381,10 @@ export class McpSession {
         break;
       case "smartware_forget": {
         const body: Json = full ? { ...a } : { ids: a.ids, mode: "retract", ...(a.dry_run ? { dry_run: true } : {}), ...(a.reason ? { reason: a.reason } : {}) };
-        if (!body.dry_run && this.opt.elicit && "elicitation" in this.clientCaps) {
+        if (!body.dry_run && form) {
           const preview = await s.forget({ ...body, dry_run: true }, pr);
-          const ok = await this.opt.elicit(`Forget ${preview.affected.length} memories (including derived ones)?`);
-          if (!ok) return this.result({ cancelled: true }, "Cancelled by user.");
+          const result = this.confirm(params, `Forget ${preview.affected.length} memories (including derived ones)?`, preview.affected);
+          if (result) return result;
         }
         out = await s.forget(body, pr);
         break;
@@ -353,9 +397,8 @@ export class McpSession {
       case "smartware_neighbours": out = await s.neighbours(a.id, a.before ?? 2, a.after ?? 2, pr); break;
       case "smartware_feedback": out = await s.feedback(a, pr); break;
       case "smartware_reflect": out = await s.reflect(a, pr); break;
-      default: return this.memoryCompat(tool.name, a);
+      default: throw new SmartwareError("not_found", `tool ${tool.name}`);
     }
-    if (["smartware_remember", "smartware_forget", "smartware_feedback", "smartware_reflect"].includes(tool.name)) await this.notifyChanges();
     return this.result(out);
   }
 
@@ -369,158 +412,6 @@ export class McpSession {
       src.status === "active");
   }
 
-  // ------------------------------------------------------------ reference memory server compatibility
-  private entId(name: string) {
-    return "entity:" + encodeURIComponent(name).replace(/~/g, "%7E");
-  }
-
-  private async entities(names: string[] | null): Promise<{ entities: Json[]; relations: Json[] }> {
-    const s = this.svc, pr = this.pr;
-    let ents: Json[];
-    if (names) ents = (await s.get(names.map((n) => this.entId(n)), pr)).memories;
-    else {
-      ents = [];
-      let cursor: number | null = 0;
-      while (cursor !== null) {
-        const page: Json = await s.list({ kinds: ["entity"], limit: 1000, cursor }, pr);
-        ents.push(...page.memories);
-        cursor = page.cursor;
-      }
-      ents.reverse(); // creation order, as the reference server returns it
-    }
-    const out: Json[] = [];
-    const ids = new Set<string>();
-    for (const e of ents) {
-      const name = e.meta?.name ?? e.content;
-      const obs: Json[] = [];
-      let cursor: number | null = 0;
-      while (cursor !== null) {
-        const page: Json = await s.list({ kinds: ["observation"], thread: `entity:${name}`, limit: 1000, cursor }, pr);
-        obs.push(...page.memories);
-        cursor = page.cursor;
-      }
-      obs.reverse();
-      out.push({ name, entityType: e.meta?.entityType ?? "", observations: obs.map((o) => o.content) });
-      ids.add(e.id);
-    }
-    const rels: Json[] = [];
-    const seen = new Set<string>();
-    for (const e of ents) {
-      for (const ed of await s.edges(e.id, pr)) {
-        if (seen.has(ed.id) || !String(ed.type).startsWith("x-")) continue;
-        seen.add(ed.id);
-        rels.push({ from: decodeURIComponent(String(ed.from).slice(7)), to: decodeURIComponent(String(ed.to).slice(7)), relationType: String(ed.type).slice(2) });
-      }
-    }
-    return { entities: out, relations: rels };
-  }
-
-  private async memoryCompat(name: string, a: Json): Promise<Json> {
-    const s = this.svc, pr = this.pr;
-    const readers = this.readers();
-    switch (name) {
-      case "create_entities": {
-        const created: Json[] = [];
-        for (const e of a.entities as Json[]) {
-          const got = await s.get([this.entId(e.name)], pr);
-          if (got.memories.length) continue; // existing names are ignored, as the reference server does
-          await s.remember({ memories: [{ id: this.entId(e.name), kind: "entity", content: `${e.name} (${e.entityType})`, readers,
-            thread: `entity:${e.name}`, meta: { name: e.name, entityType: e.entityType, via: "mcp-memory" } },
-          ...(e.observations as string[]).map((o) => ({ kind: "observation", content: o, readers, thread: `entity:${e.name}`, meta: { entity: e.name } }))] }, pr);
-          created.push(e);
-        }
-        await this.notifyChanges();
-        return this.result({ entities: created });
-      }
-      case "create_relations": {
-        const made: Json[] = [];
-        for (const r of a.relations as Json[]) {
-          const existing = (await s.edges(this.entId(r.from), pr)).some((e) => e.type === "x-" + r.relationType && e.to === this.entId(r.to) && e.from === this.entId(r.from));
-          if (existing) continue;
-          await s.link({ type: "x-" + r.relationType, from: this.entId(r.from), to: this.entId(r.to) }, pr);
-          made.push(r);
-        }
-        return this.result({ relations: made });
-      }
-      case "add_observations": {
-        const results: Json[] = [];
-        for (const o of a.observations as Json[]) {
-          const ent = await s.get([this.entId(o.entityName)], pr);
-          if (!ent.memories.length) throw new SmartwareError("not_found", `Entity with name ${o.entityName} not found`);
-          const have = new Set((await this.entities([o.entityName])).entities[0]?.observations ?? []);
-          const add = [...new Set(o.contents as string[])].filter((c) => !have.has(c));
-          if (add.length) {
-            await s.remember({ memories: add.map((c) => ({ kind: "observation", content: c, readers, thread: `entity:${o.entityName}`, meta: { entity: o.entityName } })), allow_reingest: true }, pr);
-          }
-          results.push({ entityName: o.entityName, addedObservations: add });
-        }
-        await this.notifyChanges();
-        return this.result({ results });
-      }
-      case "delete_entities": {
-        for (const n of a.entityNames as string[]) {
-          const obs = await this.listThread(`entity:${n}`);
-          const ids = [this.entId(n), ...obs.map((o) => o.id)];
-          const got = await s.get(ids, pr);
-          const mine = got.memories.map((m: Json) => m.id);
-          for (const ed of await s.edges(this.entId(n), pr)) await s.unlink(ed.id, pr);
-          if (mine.length) await s.forget({ ids: mine, mode: "purge", allow_reingest: true }, pr);
-        }
-        await this.notifyChanges();
-        return this.result({ success: true, message: "Entities deleted successfully" });
-      }
-      case "delete_observations": {
-        for (const d of a.deletions as Json[]) {
-          const drop = new Set(d.observations as string[]);
-          const ids = (await this.listThread(`entity:${d.entityName}`)).filter((o) => drop.has(o.content)).map((o) => o.id);
-          if (ids.length) await s.forget({ ids, mode: "purge", allow_reingest: true }, pr);
-        }
-        await this.notifyChanges();
-        return this.result({ success: true, message: "Observations deleted successfully" });
-      }
-      case "delete_relations": {
-        for (const r of a.relations as Json[]) {
-          for (const ed of await s.edges(this.entId(r.from), pr)) {
-            if (ed.type === "x-" + r.relationType && ed.from === this.entId(r.from) && ed.to === this.entId(r.to)) await s.unlink(ed.id, pr);
-          }
-        }
-        return this.result({ success: true, message: "Relations deleted successfully" });
-      }
-      case "read_graph": return this.result(await this.entities(null));
-      case "open_nodes": return this.result(await this.entities(a.names as string[]));
-      case "search_nodes": {
-        // ranked recall instead of a whole-string substring match, then the matching entities
-        const q = String(a.query);
-        const names: string[] = [];
-        if (q.trim()) {
-          const r = await s.recall({ query: q, kinds: ["entity", "observation"], budget: { tokens: 4000, items: 50 }, granularity: "unit" }, pr);
-          for (const it of r.items as Json[]) {
-            const g = await s.get(it.memory_ids.slice(0, 1), pr);
-            const th = g.memories[0]?.thread as string | undefined;
-            if (th?.startsWith("entity:")) { const n = th.slice(7); if (!names.includes(n)) names.push(n); }
-          }
-        }
-        const all = await this.entities(null);
-        const ql = q.toLowerCase();
-        for (const e of all.entities) {
-          if ((e.name.toLowerCase().includes(ql) || e.entityType.toLowerCase().includes(ql) || e.observations.some((o: string) => o.toLowerCase().includes(ql))) && !names.includes(e.name)) names.push(e.name);
-        }
-        return this.result(names.length ? await this.entities(names) : { entities: [], relations: [] });
-      }
-    }
-    throw new SmartwareError("not_found", `tool ${name}`);
-  }
-
-  private async listThread(thread: string): Promise<Json[]> {
-    const out: Json[] = [];
-    let cursor: number | null = 0;
-    while (cursor !== null) {
-      const page: Json = await this.svc.list({ thread, limit: 1000, cursor }, this.pr);
-      out.push(...page.memories);
-      cursor = page.cursor;
-    }
-    return out;
-  }
 }
 
 /** Principal for a local stdio server: the OS-level user configuring it (env), never tool arguments. */

@@ -1,3 +1,4 @@
+import { z } from "zod";
 // Tests for @technodotventures/smartware-ai-sdk: the middleware is driven the way wrapLanguageModel drives it, with a stand-in model.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -23,13 +24,13 @@ const userPrompt = (text, extra = {}) => ({
 async function generate(mw, params, reply) {
   const p = await mw.transformParams({ type: "generate", params });
   let seen;
-  const result = await mw.wrapGenerate({ params: p, doGenerate: async () => { seen = p; return { content: [{ type: "text", text: reply }], finishReason: "stop" }; } });
+  const result = await mw.wrapGenerate({ params: p, doGenerate: async () => { seen = p; return { content: [{ type: "text", text: reply }], finishReason: { unified: "stop", raw: "stop" } }; } });
   return { result, seen };
 }
 
 test("transformParams injects recalled context as a system message after the leading system prompt", async () => {
   const mw = memoryMiddleware(alice, { thread: "ai-1" });
-  assert.equal(mw.middlewareVersion, "v2");
+  assert.equal(mw.specificationVersion, "v4");
   const p = await mw.transformParams({ type: "generate", params: userPrompt("When are Zara's swimming lessons?") });
   assert.equal(p.prompt.length, 3);
   assert.deepEqual(p.prompt.map((m) => m.role), ["system", "system", "user"]);
@@ -61,7 +62,7 @@ test("wrapStream records after the stream is consumed, passing every chunk throu
   const mw = memoryMiddleware(alice, { recordReply: true });
   const params = await mw.transformParams({ type: "stream", params: userPrompt("Stream me a haiku about laksa", { providerOptions: { memory: { thread: "ai-stream" } } }) });
   const parts = [{ type: "stream-start" }, { type: "text-start", id: "1" }, { type: "text-delta", id: "1", delta: "Coconut broth, " },
-    { type: "text-delta", id: "1", delta: "chilli rising." }, { type: "text-end", id: "1" }, { type: "finish", finishReason: "stop" }];
+    { type: "text-delta", id: "1", delta: "chilli rising." }, { type: "text-end", id: "1" }, { type: "finish", finishReason: { unified: "stop", raw: "stop" } }];
   const { stream, response } = await mw.wrapStream({ params, doStream: async () => ({
     stream: new ReadableStream({ start(c) { for (const p of parts) c.enqueue(p); c.close(); } }), response: { id: "r1" } }) });
   assert.deepEqual(response, { id: "r1" });
@@ -70,13 +71,18 @@ test("wrapStream records after the stream is consumed, passing every chunk throu
   assert.deepEqual(got, parts);
   const t = await alice.advanced.thread("ai-stream");
   assert.deepEqual(t.memories.map((m) => m.content), ["Stream me a haiku about laksa", "Coconut broth, chilli rising."]);
-  // AI SDK 4 (v1) stream parts use textDelta
-  const v1 = memoryMiddleware(alice, { recordReply: true, version: "v1" });
-  assert.equal(v1.middlewareVersion, undefined);
-  const s1 = await v1.wrapStream({ params: userPrompt("v1 question", { providerMetadata: { memory: { thread: "ai-v1" } } }),
-    doStream: async () => ({ stream: new ReadableStream({ start(c) { c.enqueue({ type: "text-delta", textDelta: "v1 answer" }); c.close(); } }) }) });
-  for await (const _ of s1.stream) { /* drain */ }
-  assert.deepEqual((await alice.advanced.thread("ai-v1")).memories.map((m) => m.content), ["v1 question", "v1 answer"]);
+});
+
+test("failed and truncated streams never record a partial reply", async () => {
+  const mw = memoryMiddleware(alice, { recordReply: true, thread: "interrupted" });
+  for (const end of [[], [{ type: "error", error: "interrupted" }, { type: "finish", finishReason: { unified: "error" } }]]) {
+    const { stream } = await mw.wrapStream({ params: userPrompt("interrupted"), doStream: async () => ({
+      stream: ReadableStream.from([{ type: "text-delta", delta: "partial" }, ...end]),
+    }) });
+    for await (const _ of stream) { /* drain */ }
+  }
+  assert.deepEqual((await alice.advanced.thread("interrupted")).memories, []);
+
 });
 
 test("identity cannot ride in providerOptions; a failed recall is reported, not hidden", async () => {
@@ -112,9 +118,6 @@ test("generic helpers for the OpenAI Agents SDK and the Claude Agent SDK", async
 
   // Claude Agent SDK: tool(name, description, zodRawShape, handler)
   const shapes = {};
-  const z = { object: (s) => ({ s, strict() { return this; }, optional() { return this; }, describe() { return this; } }),
-    string: () => chain("string"), number: () => chain("number"), boolean: () => chain("boolean"), array: () => chain("array"), enum: () => chain("enum") };
-  function chain(t) { const n = { t }; for (const m of ["optional", "describe", "max", "min", "int"]) n[m] = () => n; return n; }
   const ct = claudeAgentTools(alice, (name, description, shape, handler) => { shapes[name] = shape; return { name, handler }; }, z);
   assert.deepEqual(Object.keys(shapes.memory_recall).sort(), ["as_of", "budget_tokens", "include_history", "kinds", "min_coverage", "query"]);
   const out = await ct[0].handler({ query: "swimming lessons" });

@@ -1,7 +1,7 @@
 // Core engine tests that need no Python: schema drift, persistence round trips, lazy tenant loading, secret scan.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HashingEncoder, Principal, Service, SqliteStore, schema, MEM_KEYS, REMEMBER_KEYS, RECALL_KEYS, FORGET_KEYS,
@@ -9,7 +9,7 @@ import { HashingEncoder, Principal, Service, SqliteStore, schema, MEM_KEYS, REME
 
 const A = new Principal("alice", ["sales"], "acme");
 const ROOT = new Principal("root", ["*"], "acme");
-const strip = (o) => { const { request_id, ...r } = o; return r; };
+const strip = (o) => { const { request_id: _requestId, ...r } = o; return r; };
 
 test("validators match the schema pack", () => {
   const keys = (n) => new Set(Object.keys(schema.SCHEMAS[n].properties));

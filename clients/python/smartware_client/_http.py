@@ -23,7 +23,8 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, Mapping, Optional, Tuple
+from typing import Any
+from collections.abc import Callable, Mapping
 
 from .errors import TransportError, UnauthorizedError, error_from_response
 
@@ -46,8 +47,8 @@ def _is_loopback(host: str) -> bool:
 
 
 class Transport:
-    def __init__(self, url: str, *, token: Optional[str] = None, token_env: Optional[str] = None,
-                 get_token: Optional[Callable[[], str]] = None, timeout: float = 30, retries: int = 3,
+    def __init__(self, url: str, *, token: str | None = None, token_env: str | None = None,
+                 get_token: Callable[[], str] | None = None, timeout: float = 30, retries: int = 3,
                  allow_insecure_http: bool = False, backoff_base: float = 0.2, backoff_cap: float = 5.0,
                  sleep: Callable[[float], None] = time.sleep, rng: Callable[[], float] = random.random) -> None:
         sources = [x for x in (token, token_env, get_token) if x is not None]
@@ -83,13 +84,13 @@ class Transport:
         self._opener = urllib.request.build_opener()  # honours the usual proxy environment variables
 
     # ------------------------------------------------------------------ credentials
-    def clone_with_token(self, token: str) -> "Transport":
+    def clone_with_token(self, token: str) -> Transport:
         t = Transport(self.base, token=token, timeout=self.timeout, retries=self.retries,
                       allow_insecure_http=self.allow_insecure_http, backoff_base=self.backoff_base,
                       backoff_cap=self.backoff_cap, sleep=self._sleep, rng=self._rng)
         return t
 
-    def _bearer(self) -> Optional[str]:
+    def _bearer(self) -> str | None:
         if self._token is not None:
             tok = self._token
         elif self._token_env is not None:
@@ -112,7 +113,7 @@ class Transport:
         return f"Transport({self.base!r}, credentials={src})"
 
     # ------------------------------------------------------------------ requests
-    def url(self, path: str, query: Optional[Mapping[str, Any]] = None) -> str:
+    def url(self, path: str, query: Mapping[str, Any] | None = None) -> str:
         u = self.base + path
         if query:
             q = {k: v for k, v in query.items() if v is not None}
@@ -120,7 +121,7 @@ class Transport:
                 u += "?" + urllib.parse.urlencode(q)
         return u
 
-    def _delay(self, attempt: int, retry_after: Optional[str]) -> float:
+    def _delay(self, attempt: int, retry_after: str | None) -> float:
         d = self._rng() * min(self.backoff_cap, self.backoff_base * (2 ** attempt))
         if retry_after:
             try:
@@ -129,9 +130,9 @@ class Transport:
                 pass
         return d
 
-    def request(self, method: str, path: str, *, verb: str, body: Any = None, query: Optional[Mapping[str, Any]] = None,
-                retry: bool = False, headers: Optional[Dict[str, str]] = None,
-                raw_response: bool = False) -> Tuple[Any, Dict[str, str]]:
+    def request(self, method: str, path: str, *, verb: str, body: Any = None, query: Mapping[str, Any] | None = None,
+                retry: bool = False, headers: dict[str, str] | None = None,
+                raw_response: bool = False) -> tuple[Any, dict[str, str]]:
         """Send one request; returns ``(json_body, response_headers)`` or raises a typed ``SmartwareError``."""
         data = None if body is None else json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
         url = self.url(path, query)
@@ -146,10 +147,10 @@ class Transport:
             if tok is not None:
                 hdrs["authorization"] = "Bearer " + tok
             req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
-            status: Optional[int] = None
-            resp_headers: Dict[str, str] = {}
+            status: int | None = None
+            resp_headers: dict[str, str] = {}
             payload = b""
-            failure: Optional[BaseException] = None
+            failure: BaseException | None = None
             try:
                 with self._opener.open(req, timeout=self.timeout) as r:
                     status = r.status

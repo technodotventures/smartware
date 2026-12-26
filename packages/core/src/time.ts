@@ -6,7 +6,6 @@ export type Micros = number;
 export const US = 1_000_000;
 export const DAY = 86_400 * US;
 export const MIN_TIME: Micros = -62135596800 * US; // datetime.min (0001-01-01)
-const EPOCH_DATE = Date.UTC(1970, 0, 1);
 
 let lastNow = 0;
 /** Wall-clock microseconds, strictly increasing within a process (the oracle stamps microseconds too, so records
@@ -45,7 +44,7 @@ export function parts(t: Micros): Parts {
   };
 }
 
-const ISO = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2})(?::(\d{2})(?::(\d{2})(?:[.,](\d{1,6})\d*)?)?)?)?\s*(Z|[+-]\d{2}(?::?\d{2})?)?$/;
+const ISO = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2})(?::(\d{2})(?::(\d{2})(?:[.,](\d{1,6})\d{0,3})?)?)?)?\s*(Z|[+-]\d{2}(?::?\d{2})?)?$/;
 
 /** Parse an ISO 8601 timestamp. Offsets are converted to UTC (never just dropped). Throws on bad input. */
 export function parseTime(v: string): Micros {
@@ -60,8 +59,10 @@ export function parseTime(v: string): Micros {
     const sign = off[0] === "-" ? -1 : 1;
     const digits = off.slice(1).replace(":", "");
     const oh = +digits.slice(0, 2), om = +(digits.slice(2, 4) || 0);
+    if (oh > 23 || om > 59) throw new RangeError(`bad timestamp ${JSON.stringify(v)}`);
     t -= sign * (oh * 3600 + om * 60) * US;
   }
+  if (t < MIN_TIME || t >= 253402300800 * US) throw new RangeError(`bad timestamp ${JSON.stringify(v)}`);
   return t;
 }
 
@@ -114,8 +115,4 @@ export function replace(t: Micros, f: { y?: number; mo?: number; d?: number }): 
   const y = f.y ?? p.y, mo = f.mo ?? p.mo, d = f.d ?? p.d;
   if (!isValidDate(y, mo, d)) throw new RangeError("day is out of range for month");
   return fromParts(y, mo, d, p.h, p.mi, p.s, p.us);
-}
-
-export function dateOnlyEpochDays(t: Micros): number {
-  return Math.floor((t / 1000 - EPOCH_DATE) / 86_400_000);
 }

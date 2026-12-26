@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HashingEncoder, Service, SqliteStore, chooseRanker } from "@technodotventures/smartware-core";
-import { Authenticator, Gateway, KeyStore, Log } from "smartware";
+import { Authenticator, Gateway, KeyStore, Log } from "../../server/dist/index.js";
 import { slackPrincipalResolver, withMembership } from "../dist/index.js";
 
 export const TENANT = "acme";

@@ -27,7 +27,7 @@ FAITHFUL
   budget or validity filtering (Cognee's hybrid has none). q.time is never used.
 
 APPROXIMATED (no LLM)
-- LLM graph extraction -> regex entities per sentence (bench.text.sentences): capitalised spans (leading
+- LLM graph extraction -> regex entities per sentence (smartware.text.sentences): capitalised spans (leading
   stopwords stripped, function words / months / greetings dropped) and explicit dates; plus the speaker name
   (when it is a proper name) for every sentence of that speaker's message, standing in for the LLM's
   coreference of "I". Relations -> one co-occurrence edge per entity pair per sentence, edge text = the sentence.
@@ -74,7 +74,7 @@ from collections import defaultdict
 import numpy as np
 
 from bench.system import Item, System
-from bench.text import STOPWORDS, sentences
+from smartware.text import STOPWORDS, sentences
 
 CK, EK, MAX_EDGES, FACTS_K = 20, 20, 10, 5
 MIN_FACT_WORD_COUNT = 3

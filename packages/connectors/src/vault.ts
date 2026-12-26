@@ -8,8 +8,9 @@
 // Render: renderVault writes the bundle's Markdown rendering (spec §8.3 render/): one file per thread, frontmatter
 // carrying the record fields, so a vault can be rebuilt from Smartware. "Two-way" is at the file level: see the README.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
+import { stripTrailingSlashes } from "@technodotventures/smartware-core";
 import { SmartwareHttp, type Json } from "./http.js";
 import { formatFrontmatter, parseNote, type FrontValue, type Frontmatter } from "./frontmatter.js";
 import { defineConnector, type Connector, type SourceItem } from "./sdk.js";
@@ -40,7 +41,7 @@ const sha = (s: string) => createHash("sha256").update(s).digest("hex");
 
 export function slug(s: string): string {
   const x = s.toLowerCase().normalize("NFKD").replace(/[^\p{L}\p{N}]+/gu, "-").replace(/^-+|-+$/g, "");
-  return x.slice(0, 64) || "section";
+  return x.slice(0, 64).replace(/[\ud800-\udbff]$/, "") || "section";
 }
 
 export interface Section { key: string; content: string }
@@ -51,10 +52,14 @@ export function splitSections(body: string): Section[] {
   const text = body.replace(MARKER, "");
   const lines = text.split(/\r?\n/);
   const chunks: { heading: string | null; lines: string[] }[] = [{ heading: null, lines: [] }];
-  let fence = false;
+  let fence: string | undefined;
   for (const line of lines) {
-    if (/^(```|~~~)/.test(line)) fence = !fence;
-    if (!fence && /^## /.test(line)) chunks.push({ heading: line.slice(3).trim(), lines: [line] });
+    const delimiter = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (delimiter) {
+      if (!fence) fence = delimiter[1]!;
+      else if (delimiter[1]!.startsWith(fence) && !delimiter[2]!.trim()) fence = undefined;
+    }
+    if (!fence && line.startsWith('## ')) chunks.push({ heading: line.slice(3).trim(), lines: [line] });
     else chunks[chunks.length - 1]!.lines.push(line);
   }
   const seen = new Map<string, number>();
@@ -62,20 +67,21 @@ export function splitSections(body: string): Section[] {
   for (const c of chunks) {
     const content = c.lines.join("\n").replace(/^\s*\n/, "").trimEnd();
     if (!content.trim()) continue;
-    let key = c.heading === null ? "_" : slug(c.heading);
-    const n = (seen.get(key) ?? 0) + 1;
-    seen.set(key, n);
-    if (n > 1) key = `${key}-${n}`;
+    const base = c.heading === null ? "_" : slug(c.heading);
+    let key = base, n = seen.get(base) ?? 1;
+    while (seen.has(key)) key = `${base}-${++n}`;
+    seen.set(base, n);
+    if (key !== base) seen.set(key, 1);
     out.push({ key, content });
   }
   return out;
 }
 
 function readersFrom(v: FrontValue | undefined): string[] | null {
-  if (v === undefined || v === null) return null;
+  if (v === undefined) return null;
   if (Array.isArray(v)) return v.map(String);
   if (typeof v === "string") return v.split(",").map((x) => x.trim()).filter(Boolean);
-  return null;
+  throw new Error("readers must be a list or a string");
 }
 
 function scopeSegment(s: string): string {
@@ -90,7 +96,7 @@ export function vaultConnector(opt: VaultOptions): Connector {
   if (!opt.dir) throw new Error("vault dir is required");
   if (!Array.isArray(opt.defaultReaders)) throw new Error("defaultReaders is required (use [\"public\"] to share with the whole tenant)");
   const root = resolve(opt.dir);
-  const prefix = (opt.scopePrefix ?? "vault").replace(/\/+$/, "");
+  const prefix = stripTrailingSlashes(opt.scopePrefix ?? "vault");
   const ignore = new Set(opt.ignore ?? [".git", ".obsidian", ".trash", "node_modules"]);
   const maxBytes = opt.maxFileBytes ?? 1 << 20;
   const split = opt.split ?? "sections";
@@ -101,13 +107,15 @@ export function vaultConnector(opt: VaultOptions): Connector {
     if (hit) return hit;
     const p = join(root, relDir, ACL_FILE);
     let out: { readers: string[] | null; mtime: number };
-    if (existsSync(p) && lstatSync(p).isFile()) {
+    const acl = lstatSync(p, { throwIfNoEntry: false });
+    if (acl) {
+      if (!acl.isFile()) throw new Error(`${p} must be a regular ACL file`);
       let parsed: any;
       try { parsed = JSON.parse(readFileSync(p, "utf8")); } catch { throw new Error(`${join(relDir, ACL_FILE)} is not valid JSON; fix it before syncing (failing closed)`); }
       if (!parsed || !Array.isArray(parsed.readers) || !parsed.readers.every((x: unknown) => typeof x === "string")) {
         throw new Error(`${join(relDir, ACL_FILE)} must be {"readers": ["..."]} (failing closed)`);
       }
-      out = { readers: parsed.readers, mtime: lstatSync(p).mtimeMs };
+      out = { readers: parsed.readers, mtime: acl.mtimeMs };
     } else if (relDir === "" || relDir === ".") {
       out = { readers: null, mtime: 0 };
     } else {
@@ -151,6 +159,7 @@ export function vaultConnector(opt: VaultOptions): Connector {
         const { frontmatter, body } = parseNote(raw);
         const relDir = rel.split(sep).slice(0, -1).join(sep);
         const folder = folderAcl(relDir);
+        if (frontmatter.smartware_readers === "mixed") throw new Error(`${path} needs explicit readers for each section`);
         const acl = readersFrom(frontmatter.readers) ?? folder.readers ?? opt.defaultReaders;
         const fm: Frontmatter = {};
         for (const [k, v] of Object.entries(frontmatter)) if (!RECORD_KEYS.has(k) && !k.startsWith("smartware_")) fm[k] = v;
@@ -168,7 +177,7 @@ export function vaultConnector(opt: VaultOptions): Connector {
           ids.push(id);
           items.push({
             id, content: s.content, acl, kind: "document", scope, thread: path, seq: i,
-            uri: `file://${encodeURI(path)}${s.key ? "#" + encodeURIComponent(s.key) : ""}`,
+            uri: `file://${path.split("/").map(encodeURIComponent).join("/")}${s.key ? "#" + encodeURIComponent(s.key) : ""}`,
             changedAt, ...(eventTime ? { eventTime } : {}),
             ...(movedFrom ? { movedFrom: s.key ? `${movedFrom}#${s.key}` : movedFrom } : {}),
             meta: { "x-vault": { path, section: s.key || null, ...(Object.keys(fm).length ? { frontmatter: fm } : {}) } },
@@ -192,7 +201,7 @@ export interface RenderResult { files: string[]; records: number }
 
 /** A thread name is used as a file path only when it is a plain relative .md path; anything else is slugged. */
 function safeRelPath(thread: string): string | null {
-  if (!/\.md$/i.test(thread) || thread.length > 240) return null;
+  if (!/\.md$/i.test(thread) || Buffer.byteLength(thread) > 240 || /\.md\//i.test(thread)) return null;
   const segs = thread.split("/");
   if (segs.some((s) => !s || s === "." || s === ".." || s.startsWith(".") || /[\\\0:]/.test(s))) return null;
   return segs.join("/");
@@ -215,25 +224,28 @@ export async function renderVault(url: string, token: string, outDir: string, op
   const statuses = new Set(opt.statuses ?? ["active"]);
   const recs: Json[] = String(bundle["memories.jsonl"] ?? "").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l))
     .filter((r) => statuses.has(r.status));
-  const groups = new Map<string, Json[]>();
+  const groups = new Map<string, { key: string; readers: string[]; records: Json[] }>();
   for (const r of recs) {
     const evidence = r.kind === "document" || r.kind === "event";
-    const k = !evidence ? `d:${r.thread || r.id}` : r.thread ? `t:${r.thread}` : `r:${r.id}`;
-    let a = groups.get(k);
-    if (!a) groups.set(k, (a = []));
-    a.push(r);
+    const key = evidence ? (r.thread ? `t:${r.thread}` : `r:${r.id}`) : `d:${r.thread || r.id}`;
+    const readers = r.readers === null ? ["public"] : [...r.readers].sort();
+    const group = JSON.stringify([key, readers]);
+    let entry = groups.get(group);
+    if (!entry) groups.set(group, (entry = { key, readers, records: [] }));
+    entry.records.push(r);
   }
   const root = resolve(outDir);
-  mkdirSync(root, { recursive: true });
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  if (!lstatSync(root).isDirectory() || readdirSync(root).length) throw new Error("render requires an empty directory without symlinks");
   const used = new Set<string>();
   const files: string[] = [];
-  for (const [k, rs] of [...groups].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    rs.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || String(a.observed_at).localeCompare(String(b.observed_at)) || String(a.id).localeCompare(String(b.id)));
+  for (const [, { key: k, readers, records: rs }] of [...groups].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
+    rs.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || String(a.observed_at).localeCompare(String(b.observed_at)));
     const thread = k.startsWith("t:") ? k.slice(2) : null;
     let rel = k.startsWith("d:") ? `.smartware/derived/${slug(k.slice(2))}.md`
       : thread ? safeRelPath(thread) ?? `threads/${slug(thread)}.md` : `records/${slug(String(rs[0]!.id))}.md`;
-    for (let n = 2; used.has(rel.toLowerCase()); n++) rel = rel.replace(/(-\d+)?\.md$/i, `-${n}.md`);
-    used.add(rel.toLowerCase());
+    for (let n = 2; used.has(rel.normalize("NFC").toLowerCase()); n++) rel = rel.replace(/(-\d+)?\.md$/i, `-${n}.md`);
+    used.add(rel.normalize("NFC").toLowerCase());
     const target = resolve(root, rel);
     if (!target.startsWith(root + sep)) throw new Error("refusing to write outside the output directory");
     const fm: Frontmatter = {};
@@ -251,9 +263,7 @@ export async function renderVault(url: string, token: string, outDir: string, op
     if (sc) fm.scope = sc;
     const kind = uniform(rs.map((r) => r.kind));
     if (kind) fm.kind = kind;
-    const readers = uniform(rs.map((r) => (r.readers === null ? null : [...r.readers].sort())));
-    if (readers !== undefined) fm.readers = readers === null ? ["public"] : readers;
-    else fm.smartware_readers = "mixed";
+    fm.readers = readers;
     const parts = rs.map((r) => {
       const mk = { id: r.id, version: r.version, kind: r.kind, status: r.status, readers: r.readers, actor: r.actor || undefined,
         origin: r.origin, observed_at: r.observed_at, event_time: r.event_time ?? undefined,
@@ -261,8 +271,7 @@ export async function renderVault(url: string, token: string, outDir: string, op
       return `<!-- smartware ${markerJson(mk)} -->\n${String(r.content).trimEnd()}`;
     });
     mkdirSync(resolve(target, ".."), { recursive: true });
-    if (existsSync(target) && lstatSync(target).isSymbolicLink()) throw new Error(`refusing to write through a symlink: ${rel}`);
-    writeFileSync(target, formatFrontmatter(fm) + "\n" + parts.join("\n\n") + "\n", { mode: 0o600 });
+    writeFileSync(target, formatFrontmatter(fm) + "\n" + parts.join("\n\n") + "\n", { mode: 0o600, flag: "wx" });
     files.push(relative(root, target).split(sep).join("/"));
   }
   return { files, records: recs.length };

@@ -9,9 +9,10 @@
 //   deleted item    -> forget (retract by default, purge if configured), cascading to derived memories
 // It keeps its cursor and an id -> version map in a JSON state file written atomically, and measures sync lag
 // (source change time to acknowledged write) per item.
-import { createHash } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
-import { dirname } from "node:path";
+import { createHash, randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
+import { writeJsonAtomic } from "@technodotventures/smartware-core";
+import { dirname, resolve } from "node:path";
 import { SmartwareHttp, SmartwareHttpError, type Json } from "./http.js";
 
 // ------------------------------------------------------------ types
@@ -108,7 +109,7 @@ export function defineConnector(def: ConnectorDefinition): Connector {
   if (typeof def.pull !== "function") throw new Error("connector needs a pull(cursor) function");
   return Object.freeze({
     name: def.name,
-    scopePrefix: def.scopePrefix.replace(/\/+$/, ""),
+    scopePrefix: def.scopePrefix,
     principalResolver: def.principalResolver ?? ((s: string) => s),
     pull: def.pull,
   });
@@ -151,13 +152,11 @@ export interface ItemState {
   /** Writes so far; part of the idempotency key, so A -> B -> A content is never mistaken for a replay. */
   n: number;
   deleted?: boolean;
-  /** The engine de-duplicated this item into an identical record (same writer, thread, actor, content, readers)
-   * instead of creating it. The other record is not this item's to update or forget. */
-  aliasOf?: string;
 }
 
 export interface SyncState {
   format: 1;
+  binding?: { tenant: string; principal: string; generation: string };
   connector: string;
   scopePrefix: string;
   cursor: unknown;
@@ -169,30 +168,17 @@ export interface SyncState {
   updatedAt: string | null;
 }
 
-export function emptyState(c: Connector): SyncState {
-  return { format: 1, connector: c.name, scopePrefix: c.scopePrefix, cursor: null, items: {}, groups: {}, lag: [], updatedAt: null };
+function emptyState(c: Connector): SyncState {
+  return { format: 1, connector: c.name, scopePrefix: c.scopePrefix, cursor: null, items: Object.create(null), groups: {}, lag: [], updatedAt: null };
 }
 
-export function loadState(path: string, c: Connector): SyncState {
+function loadState(path: string, c: Connector): SyncState {
   if (!existsSync(path)) return emptyState(c);
   const raw = JSON.parse(readFileSync(path, "utf8"));
-  if (!raw || raw.format !== 1 || typeof raw.items !== "object") throw new Error(`${path} is not a connector state file`);
+  if (!raw || raw.format !== 1 || !raw.items || typeof raw.items !== "object" || Array.isArray(raw.items)) throw new Error(`${path} is not a connector state file`);
   if (raw.connector !== c.name) throw new Error(`${path} belongs to connector ${JSON.stringify(raw.connector)}, not ${JSON.stringify(c.name)}`);
-  return { ...emptyState(c), ...raw };
-}
-
-/** Write JSON atomically: a temporary file in the same directory, fsync, then rename over the target. Owner-only. */
-export function writeJsonAtomic(path: string, value: unknown) {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  const fd = openSync(tmp, "w", 0o600);
-  try {
-    writeSync(fd, JSON.stringify(value, null, 1) + "\n");
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  renameSync(tmp, path);
+  raw.items = Object.assign(Object.create(null), raw.items);
+  return raw;
 }
 
 // ------------------------------------------------------------ the scoped writer
@@ -251,8 +237,6 @@ export interface SyncReport {
   deleted: number;
   unchanged: number;
   conflicts: number;
-  /** Items the engine folded into an identical existing record instead of creating (see ItemState.aliasOf). */
-  deduplicated: number;
   groupsChanged: number;
   /** Lag for items written in this run. */
   lag: LagReport;
@@ -295,7 +279,7 @@ function prepare(c: Connector, it: SourceItem, self: string): Prepared {
     id: clientId(c.name, it.id), kind: it.kind ?? "document", content: it.content, scope, readers, origin: "observed",
     role: it.role ?? "connector",
     sources: [{ uri: it.uri, hash: "sha256:" + sha256(it.content) }],
-    meta: { ...(it.meta ?? {}), "x-connector": { name: c.name } },
+    meta: { ...it.meta, "x-connector": { name: c.name } },
   };
   if (actor !== undefined) body.actor = actor;
   if (it.thread !== undefined) body.thread = it.thread;
@@ -316,7 +300,19 @@ function stableJson(v: unknown): string {
 
 /** Run one sync pass: pull from the source and apply the changes to the Smartware server. */
 export async function sync(connector: Connector, opt: SyncOptions): Promise<SyncReport> {
-  const c = connector;
+  const path = resolve(opt.statePath);
+  if (opt.membershipPath && resolve(opt.membershipPath) === path) throw new Error("membership and state need separate files");
+  mkdirSync(dirname(path), { recursive: true });
+  const lock = `${path}.lock`;
+  mkdirSync(lock, { mode: 0o700 });
+  try {
+    return await runSync(connector, opt);
+  } finally {
+    rmdirSync(lock);
+  }
+}
+
+async function runSync(c: Connector, opt: SyncOptions): Promise<SyncReport> {
   const log = opt.log ?? (() => {});
   const http = new SmartwareHttp({ url: opt.url, token: opt.token, tenant: opt.tenant });
   const state = loadState(opt.statePath, c);
@@ -327,10 +323,14 @@ export async function sync(connector: Connector, opt: SyncOptions): Promise<Sync
   if (opt.refusePrivileged !== false && (me.groups ?? []).some((g: string) => g === "*" || g === "admin")) {
     throw new ScopeError(`connector principal ${me.id} holds a privileged group; give each connector its own unprivileged key`);
   }
+  if (state.binding && (state.binding.tenant !== me.tenant || state.binding.principal !== me.id)) {
+    throw new ScopeError("state file belongs to a different tenant or principal");
+  }
   const owned = new Set(Object.values(state.items).map((s) => s.id));
+  if (owned.size !== Object.keys(state.items).length) throw new Error("multiple source items claim the same record in the state file");
   const w = new ScopedWriter(http, c.scopePrefix, (id) => owned.has(id));
   const report: SyncReport = { created: 0, updated: 0, aclUpdated: 0, moved: 0, deleted: 0, unchanged: 0, conflicts: 0,
-    deduplicated: 0, groupsChanged: 0, lag: lagReport([]), lagRolling: lagReport([]), ids: {} };
+    groupsChanged: 0, lag: lagReport([]), lagRolling: lagReport([]), ids: Object.create(null) };
   const runLag: number[] = [];
 
   const pulled = await c.pull(state.cursor ?? null);
@@ -370,16 +370,22 @@ export async function sync(connector: Connector, opt: SyncOptions): Promise<Sync
     if (++sinceSave >= 50) save(false);
   };
 
-  // the current version: read it when this principal can (it may not be among the readers), else the state's
-  const currentVersion = async (id: string, fallback: number) => (await http.get(id))?.version ?? fallback;
+  // Persist the generation before sending any writes, so a restart replays only this state's operations.
+  if (!state.binding) {
+    state.binding = { tenant: me.tenant, principal: me.id, generation: randomUUID() };
+    save(false);
+  }
+  const generation = state.binding.generation;
+  const writeKey = (st: ItemState, p: Prepared) => `${generation}:${st.id}:${st.n + 1}:${p.hash.slice(0, 12)}${p.acl.slice(0, 8)}`;
 
   const upsert = async (p: Prepared, st: ItemState, extra: Json = {}) => {
-    const key = `${c.name}:${st.id}:${st.n + 1}:${p.hash.slice(0, 12)}${p.acl.slice(0, 8)}`;
-    let v = await currentVersion(st.id, st.version);
+    const key = writeKey(st, p);
+    // A label can hide an owned record from GET. Keep the last acknowledged version as the write guard.
+    let v = (await http.get(st.id))?.version ?? st.version;
     for (let attempt = 0; ; attempt++) {
       try {
-        const r = await w.remember({ memories: [p.body], mode: "upsert", if_version: v, idempotency_key: key, ...extra });
-        st.version = r.replayed ? Math.max(st.version, v + 1) : v + 1;
+        const r = await w.remember({ memories: [p.body], mode: "upsert", if_version: v || undefined, idempotency_key: key, ...extra });
+        st.version = r.replayed ? (await http.get(st.id))?.version ?? (v + 1) : v + 1;
         break;
       } catch (e) {
         // the source is the truth for records this connector owns: one retry against the server's current version
@@ -395,17 +401,15 @@ export async function sync(connector: Connector, opt: SyncOptions): Promise<Sync
   };
 
   const create = async (p: Prepared): Promise<ItemState> => {
+    // A move keeps the old record id. Reusing the vacated path must create a separate record.
+    const base = p.body.id;
+    for (let n = 2; owned.has(p.body.id); n++) p.body.id = `${base}-${n}`;
     const st: ItemState = { id: p.body.id, version: 0, hash: p.hash, acl: p.acl, n: 0 };
     owned.add(st.id);
-    const key = `${c.name}:${st.id}:1:${p.hash.slice(0, 12)}${p.acl.slice(0, 8)}`;
+    const key = writeKey(st, p);
     try {
       const r = await w.remember({ memories: [p.body], mode: "append", idempotency_key: key });
-      if (r.ids?.[0] !== st.id) { // content de-duplication (M70) resolved the write to another record
-        owned.delete(st.id);
-        st.aliasOf = r.ids?.[0];
-        report.deduplicated++;
-        return st;
-      }
+      if (r.ids?.[0] !== st.id) throw new Error("server did not preserve the connector record id");
       st.version = 1;
     } catch (e) {
       if (!(e instanceof SmartwareHttpError)) throw e;
@@ -428,17 +432,15 @@ export async function sync(connector: Connector, opt: SyncOptions): Promise<Sync
   for (const p of prepared) {
     const sid = p.item.id;
     let st = state.items[sid];
-    if (!st && p.item.movedFrom && state.items[p.item.movedFrom] && !state.items[p.item.movedFrom]!.deleted && !seenIds.has(p.item.movedFrom)) {
+    if ((!st || st.deleted) && p.item.movedFrom && state.items[p.item.movedFrom] && !state.items[p.item.movedFrom]!.deleted && !seenIds.has(p.item.movedFrom)) {
       st = state.items[sid] = state.items[p.item.movedFrom]!; // keep the record id: derived memories stay attached
       delete state.items[p.item.movedFrom];
       p.body.id = st.id;
       report.moved++;
     }
     if (st) p.body.id = st.id;
-    if (st?.aliasOf && st.hash === p.hash && st.acl === p.acl) { report.unchanged++; continue; }
-    if (!st || st.aliasOf) {
-      const made = state.items[sid] = await create(p);
-      if (made.aliasOf) { log("deduplicated", { id: p.body.id }); continue; }
+    if (!st) {
+      state.items[sid] = await create(p);
       report.created++;
       log("created", { id: p.body.id });
     } else if (st.deleted) {
@@ -464,7 +466,6 @@ export async function sync(connector: Connector, opt: SyncOptions): Promise<Sync
   for (const sid of deletions) {
     const st = state.items[sid];
     if (!st || st.deleted) continue;
-    if (st.aliasOf) { delete state.items[sid]; continue; } // never forget a record this item does not own
     try {
       await w.forget({ ids: [st.id], mode: opt.deleteMode ?? "retract", cascade: true, reason: `source deleted (${c.name})` });
       st.version++;
@@ -488,6 +489,7 @@ export async function sync(connector: Connector, opt: SyncOptions): Promise<Sync
     }
   }
   if (opt.membershipPath && (report.groupsChanged || !existsSync(opt.membershipPath))) {
+    mkdirSync(dirname(opt.membershipPath), { recursive: true });
     writeJsonAtomic(opt.membershipPath, { format: 1, connector: c.name, tenant: opt.tenant ?? "default", updated_at: new Date().toISOString(), groups: state.groups });
   }
 

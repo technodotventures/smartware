@@ -5,12 +5,12 @@
 //   smartware doctor <url> --tenant <t> --token alice=ENV_A --token bob=ENV_B --token admin=ENV_ADMIN --token auditor=ENV_AUD
 //              [--token other=ENV_OTHER@<other-tenant>] [--json report.json]
 //   smartware doctor --self                      spin up an in-process server on a scratch store and run every check
-//   smartware doctor <url> --principals p.json --admin admin=ENV --as-of <iso> --encoder <spec>   integration: M67 per principal
+//   smartware doctor <url> --principals p.json --admin ENV --as-of <iso> --encoder <spec>   integration: M67 per principal
 //
 // Principals the suite expects (create them in a scratch tenant; "smartware doctor --setup --keys k.json" prints commands):
 //   alice: groups [sales]   bob: groups [eng]   admin: groups [admin]   auditor: groups [auditor]   other: another tenant
 import { randomBytes } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -24,7 +24,6 @@ interface Ctx {
   tokens: Partial<Record<Who, string>>;
   run: string; // unique per run, so checks never collide with existing data
   call(who: Who, method: string, path: string, body?: unknown, headers?: Record<string, string>): Promise<{ status: number; body: any; headers: Headers }>;
-  caps?: Json;
 }
 
 interface Check { id: string; level: "L1" | "L2" | "L3" | "L4"; musts: string[]; title: string; needs?: Who[]; fn: (c: Ctx) => Promise<void> }
@@ -59,7 +58,6 @@ export const CHECKS: Check[] = [
       const r = await c.call("alice", "GET", v1(c, "capabilities"));
       must(r.status === 200, `capabilities: ${r.status}`);
       const k = r.body;
-      c.caps = k;
       must(typeof k.tokenizer === "string" && k.tokenizer, "no tokenizer declared (M23)");
       must(k.defaults && k.defaults["budget.tokens"], "no default budget declared (M24)");
       must(k.modes && k.modes.fast && k.modes.deep, "modes not declared (M25)");
@@ -376,6 +374,9 @@ export const CHECKS: Check[] = [
 export interface DoctorResult { url: string; level: string | null; checks: Array<{ id: string; level: string; musts: string[]; title: string; status: "pass" | "fail" | "skip"; error?: string; ms: number }> }
 
 export async function runChecks(url: string, tenant: string, tokens: Partial<Record<Who, string>>, otherTenant: string | null, only?: string[]): Promise<DoctorResult> {
+  if (only) {
+    for (const key of only) if (!CHECKS.some(ch => ch.id === key || ch.level === key)) throw new Error(`unknown doctor check ${key}`);
+  }
   const c: Ctx = {
     url, tenant, otherTenant, tokens, run: randomBytes(4).toString("hex"),
     async call(who, method, path, body, headers = {}) {
@@ -402,7 +403,7 @@ export async function runChecks(url: string, tenant: string, tokens: Partial<Rec
   let level: string | null = null;
   for (const L of ["L1", "L2", "L3", "L4"]) {
     const at = out.checks.filter((x) => x.level === L);
-    if (!at.length || at.some((x) => x.status !== "pass")) break;
+    if (at.length !== CHECKS.filter(ch => ch.level === L).length || at.some((x) => x.status !== "pass")) break;
     level = L;
   }
   out.level = level;
@@ -434,10 +435,11 @@ export async function selfTest(f: Record<string, any>): Promise<DoctorResult> {
   const gw = new Gateway(svc, new Authenticator(ks, null), { host: "127.0.0.1", port: 0, mcp: { toolsets: ["safe"], defaultReaders: "self" } }, new Log("silent"));
   await gw.listen();
   try {
-    return await runChecks(gw.url, "doctor", tokens, "elsewhere");
+    return await runChecks(gw.url, "doctor", tokens, "elsewhere", f.only ? String(f.only).split(",") : undefined);
   } finally {
     await gw.close();
     await svc.close();
+    rmSync(dir, { recursive: true, force: true });
   }
 }
 
@@ -460,6 +462,7 @@ export async function doctor(pos: string[], f: Record<string, any>): Promise<num
     let otherTenant: string | null = null;
     for (const spec of ([] as string[]).concat(f.token ?? [])) {
       const [who, rest] = String(spec).split("=", 2) as [Who, string];
+      if (!["alice", "bob", "admin", "auditor", "other"].includes(who) || !rest || tokens[who]) throw new Error("expected a unique --token role=ENV");
       const [env, ot] = rest.split("@");
       const tok = process.env[env!];
       if (!tok) { process.stderr.write(`environment variable ${env} is not set\n`); return 2; }
@@ -477,13 +480,14 @@ export async function doctor(pos: string[], f: Record<string, any>): Promise<num
  * equal recall over a clean engine holding only the records that principal can read (M67), and every returned
  * record must be readable by that principal. Needs an admin token (for the full records) and the server's encoder. */
 async function integration(url: string, f: Record<string, any>): Promise<number> {
-  const { Engine, Principal, loadEncoder, chooseRanker, memoryFromJson, recallRequest, parseTime } = await import("@technodotventures/smartware-core");
+  const { Service, Principal, loadEncoder, chooseRanker, memoryFromJson } = await import("@technodotventures/smartware-core");
   const spec = JSON.parse(readFileSync(String(f.principals), "utf8")) as { tenant: string; principals: Array<{ name: string; token_env: string; id: string; groups: string[] }>; queries: string[] };
-  const adminTok = process.env[String(f.admin).split("=").pop()!];
+  const adminTok = typeof f.admin === "string" ? process.env[f.admin] : undefined;
   if (!adminTok) { process.stderr.write("--admin <ENV> with an admin token is required\n"); return 2; }
   const asOf = typeof f["as-of"] === "string" ? f["as-of"] : new Date().toISOString();
   const get = async (tok: string, path: string, body?: unknown) => {
     const r = await fetch(url.replace(/\/$/, "") + path, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    if (!r.ok) throw new Error(`doctor: ${path} returned HTTP ${r.status}`);
     return r.json() as Promise<any>;
   };
   const caps = await get(adminTok, `/v1/${spec.tenant}/capabilities`);
@@ -499,8 +503,8 @@ async function integration(url: string, f: Record<string, any>): Promise<number>
     const tok = process.env[p.token_env];
     if (!tok) { process.stderr.write(`${p.token_env} not set\n`); return 2; }
     const pr = new Principal(p.id, p.groups, spec.tenant);
-    const clean = new Engine(enc, params);
-    const visible = all.filter((d) => clean.readable(memoryFromJson(d), pr, ["secret"]));
+    const clean = new Service(enc, { params });
+    const visible = all.filter((d) => clean.engine.readable(memoryFromJson(d), pr, ["secret"]));
     // the export must hold everything this principal can see, or the comparison is meaningless
     let seen = 0, cursor: number | null = 0;
     while (cursor !== null) {
@@ -514,15 +518,16 @@ async function integration(url: string, f: Record<string, any>): Promise<number>
       process.stderr.write(`the admin export holds fewer records than ${p.name} can read (${visibleNow} < ${seen}): use a token in the "*" group\n`);
       return 2;
     }
-    clean.remember(visible.map((d) => { const m = memoryFromJson(d); m.id = d.id.includes("~") || d.id.startsWith("mem_") ? d.id : `${d.id}~${spec.tenant}`; return m; }), pr, true);
+    clean.engine.remember(visible.map((d) => { const m = memoryFromJson(d); m.id = d.id.includes("~") || d.id.startsWith("mem_") ? d.id : `${d.id}~${spec.tenant}`; return m; }), pr, true);
     for (const q of spec.queries) {
       const server = await get(tok, `/v1/${spec.tenant}/recall`, { query: q, as_of: asOf, budget: { tokens: 2000 } });
-      const local = clean.recall(recallRequest({ query: q, principal: pr, tenant: spec.tenant, as_of: parseTime(asOf), budget_tokens: 2000 }));
-      const a = (server.items as any[]).map((i) => i.text), b = local.items.map((i) => i.text);
+      const local = await clean.recall({ query: q, as_of: asOf, budget: { tokens: 2000 } }, pr);
+      const a = (server.items as any[]).map((i) => i.text), b = local.items.map((i: Json) => i.text);
       const ok = JSON.stringify(a) === JSON.stringify(b);
       if (!ok) fails++;
       process.stdout.write(`  ${ok ? "PASS" : "FAIL"}  ${p.name.padEnd(12)} ${q.slice(0, 60)}${ok ? "" : `  (server ${a.length} items vs clean ${b.length})`}\n`);
     }
+    await clean.close();
   }
   process.stdout.write(fails ? `removal equivalence violated in ${fails} case(s): check how principals and readers are mapped\n` : "removal equivalence holds for every principal and query\n");
   return fails ? 1 : 0;

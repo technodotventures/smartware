@@ -1,21 +1,25 @@
-// Shared helpers for the audit repros and fuzzers.
-import { Service, SqliteStore, PgStore, Principal, HashingEncoder, rankerParams, chooseRanker } from "../../packages/core/dist/index.js";
+// Storage fixtures shared by the persistence fuzzer and its operation generator.
+import { Service, SqliteStore, PgStore, Principal, HashingEncoder, chooseRanker } from "../../packages/core/dist/index.js";
 import { randomBytes } from "node:crypto";
 
 // SMARTWARE_FUZZ_PG=postgres://... runs the same checks against the Postgres store (one fresh schema per run)
 const PG = process.env.SMARTWARE_FUZZ_PG;
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export { Service, SqliteStore, Principal, HashingEncoder };
-export const enc = new HashingEncoder();
-export const params = chooseRanker("auto", enc.name).params;
+export { Principal };
+const enc = new HashingEncoder();
+const params = chooseRanker("auto", enc.name).params;
 
-export function tmpdb(tag = "db") {
+let scratch;
+export function tmpdb(tag) {
   if (PG) return `pg:fuzz_${tag.replace(/[^a-z0-9_]/gi, "").toLowerCase()}_${randomBytes(4).toString("hex")}`;
-  const d = mkdtempSync(join(tmpdir(), "smartware-fuzz-"));
-  return join(d, tag + ".sqlite");
+  if (!scratch) {
+    scratch = mkdtempSync(join(tmpdir(), "smartware-fuzz-"));
+    process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
+  }
+  return join(scratch, tag + ".sqlite");
 }
 
 function storeFor(path) {
@@ -32,19 +36,7 @@ export function open(path, opts = {}) {
   return new Service(enc, { params, store: storeFor(path), secretScan: false, ...opts });
 }
 
-export const P = (id, groups = [], tenant = "t1") => new Principal(id, groups, tenant);
 export const star = (tenant) => new Principal("root", ["*"], tenant);
-export const auditor = (tenant) => new Principal("aud", ["auditor", "*"], tenant);
-
-export async function attempt(fn) {
-  try {
-    const r = await fn();
-    if (r && typeof r === "object") delete r.request_id;
-    return { ok: r };
-  } catch (e) {
-    return { err: e.code ?? String(e) , msg: e.message };
-  }
-}
 
 const TABLES = ["meta", "memories", "claims", "dedup", "idem", "blocked", "edges", "tombstones", "changes", "audit", "jobs", "feedback", "counters"];
 

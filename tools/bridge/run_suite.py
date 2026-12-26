@@ -15,7 +15,7 @@ import smartware.api as api  # noqa: E402
 from smartware.engine import Engine as PyEngine, Params  # noqa: E402
 from smartware.model import Memory  # noqa: E402
 
-_proc = subprocess.Popen(["node", os.path.join(ROOT, "tools", "bridge", "server.mjs")], stdin=subprocess.PIPE,
+_proc = subprocess.Popen(["bun", os.path.join(ROOT, "tools", "bridge", "server.mjs")], stdin=subprocess.PIPE,
                          stdout=subprocess.PIPE, text=True, bufsize=1)
 _n = [0]
 
@@ -118,10 +118,6 @@ class _EngineProxy:
         pack = rpc(op="engine_recall", h=self.h, req=d)
         pack["items"] = [_Item(i) for i in pack["items"]]
         return _Item(pack)
-
-
-class _EdgesProxy(dict):
-    pass
 
 
 class TSService:

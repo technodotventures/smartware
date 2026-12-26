@@ -150,6 +150,7 @@ All verbs take a `principal` (bound server-side from credentials, never from mod
 ```
 
 - `mode`: `append` (default) · `upsert` (by client id, requires `if_version` when the record exists) · `supersede` (explicitly replaces `supersedes[]`) · `propose` (creates `draft` for approval; a proposal MAY name `supersedes[]`, checked as for `supersede`, and the records it names change only when the draft is approved, at which point those still `active` are superseded [M83]).
+- If supplied, a non-null `if_version` is a positive integer. Every target must already exist at that version, or the entire batch fails with `version_conflict`. To create a record, omit `if_version` or set it to `null`.
 - Engines MUST be idempotent on `idempotency_key` (or, absent one, on content) and MUST return the original ids on replay. [M17] Content de-duplication of a positioned unit (`seq` set) includes its position, so the same words said twice in one thread are two events. Idempotency and content de-duplication MUST be scoped to the tenant and the authenticated writer, and content de-duplication also to the record's `readers` and `labels`: a write never resolves to, replaces or reveals a record another principal wrote, and never crosses tenants; the window MUST be declared in `capabilities.dedup`. [M70]
 - Engines MUST reject unknown fields and unsupported enum values, at every nesting level, with `unsupported_parameter`, and values of the wrong type with `invalid_parameter`; they never ignore or coerce them (P5). [M18]
 - `wait`: `accepted \| stored \| indexed`. The response states which stage was reached, so clients get read-your-writes when they need it.
@@ -250,7 +251,7 @@ Extraction is a reflect job over named messages (`kinds` any of `fact`, `prefere
 
 ### 4.7 changes and subscriptions
 
-`changes(cursor)` returns an ordered, gap-free feed `{cursor, op, id, version, status}` per tenant. Subscriptions are per session, fire only on real change, and never deliver records the subscriber cannot read.
+`changes(cursor)` returns an ordered, gap-free feed `{cursor, op, id, version, status}` per tenant. Subscriptions are per listen request, fire only on real change, and never deliver records the subscriber cannot read.
 
 ## 5. Recall semantics (normative)
 
@@ -349,32 +350,31 @@ Every write, forget, approval and ACL change is appended to a tenant audit log `
 
 ### 8.1 MCP binding
 
-Smartware over MCP maps verbs to tools with JSON Schema `inputSchema` and `outputSchema` returning `structuredContent` plus a text rendering:
+Smartware uses [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/changelog).
+Each request carries `params._meta` with `"io.modelcontextprotocol/protocolVersion": "2026-07-28"` and
+`"io.modelcontextprotocol/clientCapabilities": {}` or the client's advertised capabilities. Use `server/discover`
+for capabilities and instructions. Tool definitions and annotations are published in [the schema pack](../schema/mcp-tools.json).
 
-| Tool | Annotations |
-|---|---|
-| `smartware_recall` | `readOnlyHint, idempotentHint` |
-| `smartware_profile` | `readOnlyHint, idempotentHint` |
-| `smartware_remember` | `idempotentHint` |
-| `smartware_forget` | `destructiveHint` (engine SHOULD confirm through elicitation) |
-| `smartware_feedback`, `smartware_link`, `smartware_reflect` | — |
-| `smartware_history`, `smartware_get`, `smartware_neighbours` | `readOnlyHint` |
-
-- Resources: `smartware://{tenant}/mem/{id}`, `smartware://{tenant}/thread/{thread}`, `smartware://{tenant}/entity/{key}`, `smartware://{tenant}/profile/{subject}` with resource templates and completions (entity names). Recall MAY return `resource_link` blocks instead of full bodies when `granularity: thread` would exceed the budget.
-- Content annotations: `priority` = normalised score, `lastModified` = `observed_at`, `audience: ["assistant"]`.
-- Subscriptions: per MCP session, `notifications/resources/updated` only on real change, ACL-filtered.
-- Sampling: engines MAY ask the client's model to extract facts or write observations (`reflect`), so no server-side model key is needed. Outputs are `origin: extracted` with `derived_from`.
-- Tasks: `remember` with `wait: accepted`, `reflect` and `import` return MCP tasks with progress notifications.
-- Server `instructions` carry the memory policy (when to recall, what to store, what never to store) instead of a README.
-- Principal binding comes from the authenticated MCP session (Streamable HTTP + OAuth), never from tool arguments.
+- **Identity** comes from the configured stdio principal or the authenticated HTTP request. HTTP clients POST
+  to `/mcp`, accept both `application/json` and `text/event-stream`, and send `MCP-Protocol-Version` and
+  `Mcp-Method` matching the body. `Mcp-Name` carries the name for `tools/call` or `prompts/get` and the URI for `resources/read`.
+- **Tools** return text and structured content. The safe set includes recall, remember, forget, profile, history,
+  get and neighbours. The full set also exposes feedback and reflect. Use `idempotency_key` for retries of remember.
+- **Confirmation** uses `resultType: "input_required"` when form elicitation is advertised. Resubmit the same call
+  with the returned `requestState` and the user's `inputResponses`. Confirmation state is single-use.
+- **Resources** include `smartware://{tenant}/capabilities`, `smartware://{tenant}/mem/{id}` and
+  `smartware://{tenant}/thread/{thread}`. Percent-encode each variable separately.
+- **Subscriptions** use `subscriptions/listen` with `notifications.resourceSubscriptions`. The server acknowledges
+  the subscription and sends `notifications/resources/updated` for changes visible to the principal.
+- **Jobs** are scoped to the requesting principal. Read job status through the HTTP binding.
 
 ### 8.2 HTTP binding
 
-`POST /v1/{tenant}/recall`, `/remember`, `/forget`, `/feedback`, `/reflect`, `/profile`, `/link`; `GET /v1/{tenant}/memories/{id}`, `/memories/{id}/history`, `/threads/{thread}/neighbours`, `/changes?cursor=`, `/jobs/{id}`, `/capabilities`. JSON bodies as in §4. `ETag`/`If-Match` carry `version`. Errors use `{code, message, details}` with codes `unsupported_parameter`, `version_conflict`, `forbidden`, `not_found`, `budget_too_small`, `degraded`, `rate_limited`.
+`POST /v1/{tenant}/recall`, `/remember`, `/forget`, `/feedback`, `/reflect`, `/profile`, `/link`; `GET /v1/{tenant}/memories/{id}`, `/memories/{id}/history`, `/threads/{thread}/neighbours`, `/changes?cursor=`, `/jobs/{id}`, `/capabilities`. JSON bodies as in §4. `ETag` and `If-Match` carry a single strong quoted version such as `"2"`. On `remember`, a non-null `if_version` must match the supplied header. Errors use `{code, message, details}` with codes `unsupported_parameter`, `version_conflict`, `forbidden`, `not_found`, `budget_too_small`, `degraded`, `rate_limited`.
 
 ### 8.3 Bundle format
 
-An Smartware bundle is a directory or `.smartware` zip containing `manifest.json` (spec version, tenant, counts, hashes, engine capabilities, consolidation config), `memories.jsonl` (records, all tiers, all statuses including tombstones), `edges.jsonl`, `audit.jsonl` (optional) and `render/` (optional Markdown rendering: one file per thread or entity, frontmatter = record fields). Import is restricted to tenant administrators, because bundles carry engine-set fields such as `observed_at`; every record and edge MUST belong to the importing tenant, edges MUST connect records of that tenant, and closure, labels, de-duplication and claim chains MUST be re-applied. [M71] Import MUST be lossless: `export → import → export` yields identical `memories.jsonl` modulo engine-assigned ids, which are remapped through `manifest.id_map`. [M62] Secrets in `meta` are scrubbed unless the exporter holds `label:secret`.
+A Smartware bundle is a directory or `.smartware` zip containing `manifest.json` (spec version, tenant, counts, hashes, engine capabilities, consolidation config), `memories.jsonl` (records in insertion order to preserve ranking ties), `edges.jsonl`, `audit.jsonl` (optional) and `render/` (optional Markdown rendering: one file per thread or entity, frontmatter = record fields). Import is restricted to tenant administrators, because bundles carry engine-set fields such as `observed_at`; every record and edge MUST belong to the importing tenant, edges MUST connect records of that tenant, and closure, labels, de-duplication and claim chains MUST be re-applied. [M71] Import MUST be lossless: `export → import → export` yields identical `memories.jsonl` modulo engine-assigned ids, which are remapped through `manifest.id_map`. [M62] Secrets in `meta` are scrubbed unless the exporter holds `label:secret`.
 
 ## 9. Conformance
 
@@ -382,7 +382,7 @@ An Smartware bundle is a directory or `.smartware` zip containing `manifest.json
 |---|---|---|
 | L1 | Core | Record model, `remember`, `recall` (lexical + dense, independent nomination), `get`, `forget(retract)`, idempotency, budget cap, `capabilities`, unknown-parameter rejection |
 | L2 | Temporal | `observed_at`/`event_time`/validity, `as_of`, `known_at`, explicit supersession with links, `history`, relative-time resolution |
-| L3 | Governed | Pre-ranking admissibility on every channel and verb, removal equivalence, provenance-closed ACL, read/write separation, redact with cascade, `dry_run`, audit, per-session subscriptions |
+| L3 | Governed | Pre-ranking admissibility on every channel and verb, removal equivalence, provenance-closed ACL, read/write separation, redact with cascade, `dry_run`, audit, per-request subscriptions |
 | L4 | Adaptive | `reflect` jobs with lineage, `feedback` incl. draft→final, `profile` with budget, rule proposals via `draft`, bundle export/import round-trip |
 
 `spec/MUSTS.md` lists every requirement in this document with its stable id, level and the conformance tests (`tests/conformance/`) that check it, and marks requirements without a test as untested. An engine claims a level only if it passes every test at that level, and MUST NOT claim a level containing a MUST it knowingly violates. [M65]

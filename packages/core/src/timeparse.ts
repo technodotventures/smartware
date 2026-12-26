@@ -9,7 +9,7 @@ const MONTH_LIST = ["january", "february", "march", "april", "may", "june", "jul
 // order decides matches, so it must not change.
 export const MONTHS = new Map<string, number>();
 MONTH_LIST.forEach((m, i) => MONTHS.set(m, i + 1));
-for (const [k, v] of [...MONTHS]) if (!MONTHS.has(k.slice(0, 3))) MONTHS.set(k.slice(0, 3), v);
+MONTH_LIST.forEach((m, i) => MONTHS.set(m.slice(0, 3), i + 1));
 MONTHS.set("sept", 9);
 const MONTH_ALT = [...MONTHS.keys()].join("|");
 const MONTH_LONG_ALT = [...MONTHS.keys()].filter((k) => k.length > 3).join("|");
@@ -29,10 +29,6 @@ export interface TimeIntent {
   count: boolean;
   span: boolean;
   matched: string[];
-}
-
-export function isTemporal(t: TimeIntent): boolean {
-  return Boolean(t.window || t.order || t.when || t.span);
 }
 
 function monthWindow(y: number, m: number): [Micros, Micros] {

@@ -3,7 +3,6 @@ regularisation and packing as the shipped Smartware ranker, on dev only. Writes 
 from __future__ import annotations
 
 import json
-import os
 import sys
 from dataclasses import replace
 
@@ -11,7 +10,7 @@ import numpy as np
 
 from smartware.engine import Engine
 
-from .encoders import DenseEncoder, Encoders
+from .encoders import Encoders
 from .ltr import collect, fit, fit_gbdt
 from .train_smartware import ABLATE, R, eval_runs
 from .tune import objective
@@ -21,7 +20,7 @@ def main():
     shipped = json.load(open(R("smartware_params.json")))
     kind, cfg = shipped["model"]
     base = json.load(open(R("tuned_params.json")))["params"]
-    runs = collect(base, Encoders(DenseEncoder.load()))
+    runs = collect(base, Encoders.load())
     idx = [i for i, n in enumerate(Engine.FEATURES) if n in ABLATE]
     abl = []
     for r in runs:

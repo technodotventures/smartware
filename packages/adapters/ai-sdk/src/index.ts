@@ -10,19 +10,17 @@ export { formatContext, lastUserText, messageText } from "@technodotventures/sma
 
 // ---------------------------------------------------------------- AI SDK middleware
 
-/** The parts of LanguageModelV2CallOptions (AI SDK 5) / V1 (AI SDK 4) this middleware reads and writes. */
+/** The AI SDK 7 model middleware fields used here. */
 export interface CallParams {
-  prompt: Array<{ role: string; content: unknown; [k: string]: unknown }>;
+  prompt: Array<{ role: string; content: unknown }>;
   providerOptions?: Record<string, Record<string, unknown> | undefined>;
-  providerMetadata?: Record<string, Record<string, unknown> | undefined>;
-  [k: string]: unknown;
 }
 
 export interface Middleware {
-  middlewareVersion?: "v2";
-  transformParams(args: { type: "generate" | "stream"; params: CallParams; model?: unknown }): Promise<CallParams>;
-  wrapGenerate(args: { doGenerate: () => Promise<any>; doStream?: () => Promise<any>; params: CallParams; model?: unknown }): Promise<any>;
-  wrapStream(args: { doGenerate?: () => Promise<any>; doStream: () => Promise<{ stream: ReadableStream<any>; [k: string]: unknown }>; params: CallParams; model?: unknown }): Promise<any>;
+  readonly specificationVersion: "v4";
+  transformParams<P extends CallParams>(args: { type: "generate" | "stream"; params: P }): Promise<P>;
+  wrapGenerate(args: { doGenerate: () => PromiseLike<any>; params: CallParams }): Promise<any>;
+  wrapStream(args: { doStream: () => PromiseLike<{ stream: ReadableStream<any> }>; params: CallParams }): Promise<any>;
 }
 
 export interface MiddlewareOptions {
@@ -47,8 +45,6 @@ export interface MiddlewareOptions {
   failOpen?: boolean;
   /** Called when recording a turn fails (the reply is still returned). Default: console.warn with the error code. */
   onError?: (err: unknown) => void;
-  /** AI SDK middleware version. "v2" (AI SDK 5, default) or "v1" (AI SDK 4). */
-  version?: "v1" | "v2";
   header?: string;
 }
 
@@ -57,9 +53,9 @@ export interface CallMemoryOptions { thread?: string; scope?: string; asOf?: str
 const CALL_KEYS = new Set(["thread", "scope", "asOf"]);
 
 function callOptions(params: CallParams, key: string): CallMemoryOptions {
-  const raw = params.providerOptions?.[key] ?? params.providerMetadata?.[key];
+  const raw = params.providerOptions?.[key];
   if (raw === undefined) return {};
-  if (!raw || typeof raw !== "object") throw new SmartwareError("invalid_parameter", `providerOptions.${key} must be an object`);
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) throw new SmartwareError("invalid_parameter", `providerOptions.${key} must be an object`);
   const extra = Object.keys(raw).filter((k) => !CALL_KEYS.has(k));
   if (extra.length) {
     // principal, user, tenant, readers ...: identity and audience come from credentials and config, never a call
@@ -67,13 +63,6 @@ function callOptions(params: CallParams, key: string): CallMemoryOptions {
   }
   for (const k of Object.keys(raw)) if (typeof raw[k] !== "string") throw new SmartwareError("invalid_parameter", `providerOptions.${key}.${k} must be a string`);
   return raw as CallMemoryOptions;
-}
-
-function replyText(result: any): string {
-  if (!result || typeof result !== "object") return "";
-  if (typeof result.text === "string") return result.text; // V1
-  if (Array.isArray(result.content)) return result.content.filter((p: any) => p?.type === "text").map((p: any) => p.text).join(""); // V2
-  return "";
 }
 
 /** Recall before the model call, record the turn after. Use with wrapLanguageModel({ model, middleware }). */
@@ -99,7 +88,7 @@ export function memoryMiddleware(client: MemoryApi, opts: MiddlewareOptions = {}
     }
   };
   return {
-    ...(opts.version === "v1" ? {} : { middlewareVersion: "v2" as const }),
+    specificationVersion: "v4",
     async transformParams({ params }) {
       const hooks = hooksFor(params); // validates providerOptions first, even on failOpen
       let text = "";
@@ -118,18 +107,22 @@ export function memoryMiddleware(client: MemoryApi, opts: MiddlewareOptions = {}
     },
     async wrapGenerate({ doGenerate, params }) {
       const result = await doGenerate();
-      await record(params, replyText(result));
+      const reply = opts.recordReply && result.finishReason?.unified !== "error"
+        ? result.content.filter((part: { type: string }) => part.type === "text").map((part: { text: string }) => part.text).join("") : "";
+      await record(params, reply);
       return result;
     },
     async wrapStream({ doStream, params }) {
       const { stream, ...rest } = await doStream();
-      let text = "";
-      const tap = new TransformStream<any, any>({
+      let text = "", finished = false, failed = false;
+      const tap = new TransformStream({
         transform(chunk, ctl) {
-          if (chunk && chunk.type === "text-delta") text += typeof chunk.delta === "string" ? chunk.delta : typeof chunk.textDelta === "string" ? chunk.textDelta : "";
+          if (chunk.type === "error" || chunk.type === "abort") failed = true;
+          if (chunk.type === "finish") finished = chunk.finishReason?.unified !== "error";
+          if (opts.recordReply && chunk.type === "text-delta") text += chunk.delta;
           ctl.enqueue(chunk);
         },
-        async flush() { await record(params, text); },
+        async flush() { if (finished && !failed) await record(params, text); },
       });
       return { stream: stream.pipeThrough(tap), ...rest };
     },
@@ -156,16 +149,16 @@ export async function recordTurn(client: MemoryApi, turn: { user?: string; reply
 export interface OpenAIToolConfig {
   name: string;
   description: string;
-  parameters: unknown;
-  strict: boolean;
+  parameters: MemoryTool["inputSchema"] & { additionalProperties: true };
+  strict: false;
   execute: (input: any) => Promise<string>;
 }
 
 /** Memory tools for the OpenAI Agents SDK: pass its tool() function in. Parameters are JSON Schema with
- * strict: false, because the memory tools have optional fields. */
+ * strict: false for optional fields. The tool validates every key before executing. */
 export function openAIAgentsTools<T>(client: MemoryApi, tool: (config: OpenAIToolConfig) => T, opts: ToolOptions = {}): T[] {
   return (Object.values(createMemoryTools(client, opts)) as MemoryTool[]).map((t) => tool({
-    name: t.name, description: t.description, parameters: t.inputSchema, strict: false,
+    name: t.name, description: t.description, parameters: { ...t.inputSchema, additionalProperties: true }, strict: false,
     execute: async (input: unknown) => JSON.stringify(await t.execute(typeof input === "string" ? JSON.parse(input) : input)),
   }));
 }

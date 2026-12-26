@@ -5,7 +5,7 @@ import json
 import os
 
 from .devtune import evaluate
-from .encoders import DenseEncoder, Encoders
+from .encoders import Encoders
 from .smartware_variants import SmartwareLtr
 from .tune import objective
 
@@ -14,7 +14,7 @@ GRID = {"long_unit_tokens": [150, 350, 500], "snippet_sentences": [3, 6], "promp
 
 
 def main():
-    enc = Encoders(DenseEncoder.load())
+    enc = Encoders.load()
     best = {}
     bj = objective(evaluate(lambda: SmartwareLtr(), enc=enc))
     print("start", round(bj, 4), flush=True)

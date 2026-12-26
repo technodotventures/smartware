@@ -13,7 +13,7 @@ smartware serve --http 8787 --host 127.0.0.1 --store /var/lib/smartware/smartwar
 ```
 
 ## Postgres, and several nodes
-For a hosted service, point `--store` at Postgres (14 or later; tested on 16). The tables (prefix `smartware_`, schema
+For a hosted service, point `--store` at Postgres with SCRAM-SHA-256 authentication (tested on PostgreSQL 19). The tables (prefix `smartware_`, schema
 `public` or `?schema=<name>`) are created on first start. Put the password in `PGPASSWORD`, not the URL, and use
 `sslmode=verify-full` (with `sslrootcert=<ca.pem>` for a private CA) outside a private network.
 
@@ -30,8 +30,9 @@ write commits only if the writing node still holds the lease (checked in the sam
 stalls past its lease cannot overwrite the node that took over; it answers 503 with `retry-after` and lets go. A
 node releases tenants it has not served for 10 minutes (`--idle-tenant-s`), and all of them on shutdown, so
 tenants spread across nodes as traffic comes in. Without `--node-url`, other nodes answer 503 for tenants this node
-holds: route by tenant at the load balancer instead (any stable hash of the tenant). MCP sessions live on one node;
-a client whose session moves gets 404 and starts a new session, as the MCP specification provides. Keys files and
+holds: route by tenant at the load balancer instead (any stable hash of the tenant). MCP authenticates every request. After failover, reopen any
+`subscriptions/listen` streams. A pending confirmation is bound to its node and expires after five minutes.
+If the node changes, restart the operation and ask for confirmation again. Keys files and
 OIDC settings must be the same on every node: a forwarded request is authenticated again by the node that serves it.
 Give each node its own `--node-url` (each process also gets a random suffix on its node id, so two processes never
 share a lease); a node restarted at the same URL takes its old tenants back at once instead of waiting for the leases
@@ -44,8 +45,12 @@ well. Restoring one tenant elsewhere: `smartware export` / `smartware import` (b
 
 ## Authentication
 - **API keys** (`smartware keys add`): the file stores only SHA-256 hashes, is written with mode 0600, and is re-read when
-  it changes (no restart to add or revoke). Give each agent, connector and service its own key. Connector keys take
+  it changes (no restart to add or revoke). Replace plaintext key files with new credentials before starting. Give each agent, connector and service its own key. Connector keys take
   `--write-scope <prefix>` so they can only create records under their own scope; the server enforces it.
+  Use `smartware keys revoke --keys <file> --id <principal> --tenant <tenant>` to revoke keys in one tenant.
+  If multiple tenants match, the command requires `--tenant`. Key and connector file writes reserve a sibling
+  `.pending` file until publication. After a crash, verify the writer has stopped before removing its leftover
+  `.pending` file and retrying the command.
 - **OIDC / OAuth 2.1**: the server is an OAuth resource server. Tokens must be signed (RS256, PS256, ES256 or EdDSA)
   by the issuer's JWKS, name this server as audience, and be in date. Claims map to a principal: `sub` (id), `groups`,
   `tenant` (configurable with `--principal-claim`, `--groups-claim`, `--tenant-claim`), and optional
@@ -69,7 +74,8 @@ well. Restoring one tenant elsewhere: `smartware export` / `smartware import` (b
 - `sif:<file.swenc>`: the benchmarked encoder; `--ranker auto` then uses the learned `smartware-linear-1` it was fitted
   with. Check the training data's licence before shipping this file in a product (it was fitted on benchmark text).
 - `openai:<model>:<dim>[:<url>]`: any OpenAI-compatible embeddings API; key from `SMARTWARE_EMBED_KEY`. Vectors are cached
-  in the store so restarts do not re-embed. The learned ranker was not fitted for it, so `auto` picks `smartware-rrf-1`;
+  in the store by endpoint, model and dimension. Switching any of these, or upgrading from a cache without
+  this identity, can trigger paid re-embedding on the first index rebuild. Plan the cost before enabling the encoder. The learned ranker was not fitted for it, so `auto` picks `smartware-rrf-1`;
   measure with `smartware eval` before switching.
 - Changing the encoder of an existing store rebuilds each tenant's index on next use.
 
@@ -78,7 +84,8 @@ well. Restoring one tenant elsewhere: `smartware export` / `smartware import` (b
 - Bundles move one tenant between engines losslessly (M62): `smartware export --store smartware.db --tenant acme --out acme.smartware
   [--render]` writes a zip (or a directory, without the `.smartware` suffix) with `manifest.json` (counts, sha256 of every
   file, capabilities), `memories.jsonl`, `edges.jsonl`, `audit.jsonl` and, with `--render`, a Markdown view per thread
-  and entity. `smartware import acme.smartware --store other.db --tenant acme` checks the file hashes before writing anything (they catch a damaged or truncated file; they are not a signature, so import only bundles you trust). Over
+  and entity. Use a new destination for each export. The CLI refuses existing files and directories.
+  `smartware import acme.smartware --store other.db --tenant acme` checks the file hashes before writing anything (they catch a damaged or truncated file; they are not a signature, so import only bundles you trust). Over
   HTTP: `GET /v1/<tenant>/export`, `POST /v1/<tenant>/import` as a tenant admin.
 - From other projects: `smartware import-from mcp-memory memory.json|mem0 export.json|letta agent.af --tenant acme --as
   alice [--readers tenant]`. Records belong to `--as` and are readable by them only unless `--readers` widens it;
@@ -89,13 +96,6 @@ well. Restoring one tenant elsewhere: `smartware export` / `smartware import` (b
 See [results/PERFORMANCE.md](../results/PERFORMANCE.md). Up to about 10,000 units per tenant, recall stays under about
 100 ms on two cores. Split very large tenants by scope.
 
-## mem0-compatible REST
-`/mem0/v1/memories/` (add, list, delete all), `/mem0/v1/memories/{id}/` (get, update, delete),
-`/mem0/v1/memories/{id}/history/`, `/mem0/v1/memories/search/` and `/mem0/v2/memories/search/`. Send
-`Authorization: Token <smartware key>`. `user_id`, `agent_id` and `run_id` are scope, never identity: a key cannot read
-another key's memories by naming their user. Fact extraction (`infer`) is not supported and is reported in
-`degraded`.
-
 ## Releasing
 
 Releases go out from a `v*` tag through `.github/workflows/release.yml`, with two human gates: a reviewer approves
@@ -105,17 +105,16 @@ anywhere.
 
 Do these on the same day, because a new npm trusted publisher expires if it is not used within 2 days:
 
-1. Make sure `main` is green, including the committed `package-lock.json`.
+1. Make sure `main` is green, including the committed `bun.lock`.
 2. New package names only (the first release of each `@technodotventures/smartware-*` name): the name has to exist
    before a trusted publisher can be attached. From a clean checkout, logged in with your own npm account, run
-   `npm stage publish <tarball> --access public` once per new package. This claims the name with a public
-   `0.0.0-stage` placeholder. Then reject that locally built staged version (`npm stage list`, then reject it on
+   `bunx --ignore-scripts npm@12.2.3 stage publish <tarball> --access public` once per new package. This claims the name with a public
+   `0.0.0-stage` placeholder. Then reject that locally built staged version (`bunx --ignore-scripts npm@12.2.3 stage list`, then reject it on
    npmjs.com under Staged Packages) so the real one comes from CI with provenance.
 3. For each package on npmjs.com, Settings > Trusted publishing: organisation `technodotventures`, repository
    `smartware`, workflow `release.yml`, environment `release`. Leave "Allow npm publish" and "Allow npm dist-tag"
    unticked.
 4. Push the tag (`git tag v2.0.0 && git push origin v2.0.0`) and approve the `release` environment in GitHub Actions.
 5. On npmjs.com, open each package's Staged Packages tab, check the version and provenance, and approve it with your
-   key (or `npm stage approve <stage-id>`).
-6. Check: `npm view smartware@2.0.0 dist.integrity` matches `INTEGRITY` in the workflow artefact, and
-   `npm audit signatures` passes in a project that installs it.
+   key (or `bunx --ignore-scripts npm@12.2.3 stage approve <stage-id>`).
+6. Compare `bun pm view smartware@2.0.0 dist.integrity` with `INTEGRITY` in the workflow artefact.

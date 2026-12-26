@@ -23,7 +23,7 @@ FAITHFUL
     1.6 per term instead of about 1.0, which roughly doubles the raw score against the midpoint of 5.
   - The query sparse vector holds each unique term with weight 1.
   - IDF is ln(1 + (N - df + 0.5)/(df + 0.5)), the same as the shared BM25.
-  - Tokens come from the shared ``bench.text.terms`` (stopwords removed, shared stemmer), standing in for
+  - Tokens come from the shared ``smartware.text.terms`` (stopwords removed, shared stemmer), standing in for
     spaCy lemmas re-stemmed by fastembed's snowball stemmer.
   - lemmatize_for_bm25 also appends the raw "-ing" token when it differs from its lemma. After fastembed
     stemming that only doubles the stem's tf, so a non-stopword "-ing" word whose stem differs gets tf + 1.
@@ -124,7 +124,7 @@ import numpy as np
 import scipy.sparse as sp
 
 from bench.system import Item, System
-from bench.text import STOPWORDS, sentences, stem, terms, words
+from smartware.text import STOPWORDS, sentences, stem, terms, words
 
 # ---------------------------------------------------------------- mem0 constants
 ENTITY_BOOST_WEIGHT = 0.5             # utils/scoring.py

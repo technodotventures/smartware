@@ -12,5 +12,6 @@
   "exports": { ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" } },
   "files": ["dist", "README.md", "conformance.json"],
   "dependencies": { "@technodotventures/smartware-client": "2.0.0" },
+  "peerDependencies": { "@langchain/langgraph-checkpoint": "^1.2.3" },
   "engines": { "node": ">=22.13" }
 }

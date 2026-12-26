@@ -10,16 +10,15 @@ from __future__ import annotations
 
 import json
 import os
-import sys
-from dataclasses import asdict, replace
+from dataclasses import replace
 
 import numpy as np
 from sklearn.linear_model import LogisticRegression
 
-from smartware.engine import Engine, SmartwareSystem, Params
+from smartware.engine import Engine, SmartwareSystem
 
 from .devtune import tasks
-from .encoders import DenseEncoder, Encoders
+from .encoders import Encoders
 from .metrics import score_query
 from .tune import objective
 
@@ -98,7 +97,7 @@ def evaluate(runs, params_override):
 
 def main():
     base = json.load(open(os.path.join(ROOT, "results", "tuned_params.json")))["params"]
-    enc = Encoders(DenseEncoder.load())
+    enc = Encoders.load()
     runs = collect(base, enc)
     print(f"collected {len(runs)} dev queries, {sum(len(r[6]) for r in runs)} candidates, "
           f"{sum(r[6].sum() for r in runs)} positives", flush=True)
