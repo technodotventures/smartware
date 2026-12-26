@@ -120,10 +120,6 @@ class _EngineProxy:
         return _Item(pack)
 
 
-class _EdgesProxy(dict):
-    pass
-
-
 class TSService:
     def __init__(self, embedder=None, params: Params | None = None, tokenizer="smartware-approx-1"):
         name = type(embedder).__name__ if embedder is not None else "HashEmbedder"

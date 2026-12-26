@@ -31,10 +31,6 @@ export interface TimeIntent {
   matched: string[];
 }
 
-export function isTemporal(t: TimeIntent): boolean {
-  return Boolean(t.window || t.order || t.when || t.span);
-}
-
 function monthWindow(y: number, m: number): [Micros, Micros] {
   return [fromParts(y, m, 1), fromParts(y + (m === 12 ? 1 : 0), (m % 12) + 1, 1)];
 }

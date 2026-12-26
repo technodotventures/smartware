@@ -6,7 +6,6 @@ export type Micros = number;
 export const US = 1_000_000;
 export const DAY = 86_400 * US;
 export const MIN_TIME: Micros = -62135596800 * US; // datetime.min (0001-01-01)
-const EPOCH_DATE = Date.UTC(1970, 0, 1);
 
 let lastNow = 0;
 /** Wall-clock microseconds, strictly increasing within a process (the oracle stamps microseconds too, so records
@@ -114,8 +113,4 @@ export function replace(t: Micros, f: { y?: number; mo?: number; d?: number }): 
   const y = f.y ?? p.y, mo = f.mo ?? p.mo, d = f.d ?? p.d;
   if (!isValidDate(y, mo, d)) throw new RangeError("day is out of range for month");
   return fromParts(y, mo, d, p.h, p.mi, p.s, p.us);
-}
-
-export function dateOnlyEpochDays(t: Micros): number {
-  return Math.floor((t / 1000 - EPOCH_DATE) / 86_400_000);
 }

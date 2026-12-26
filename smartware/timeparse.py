@@ -35,10 +35,6 @@ class TimeIntent:
     span: bool = False  # "how long", "how many days between"
     matched: list[str] = field(default_factory=list)
 
-    @property
-    def temporal(self) -> bool:
-        return bool(self.window or self.order or self.when or self.span)
-
 
 def _month_window(y: int, m: int) -> tuple[datetime, datetime]:
     s = datetime(y, m, 1)

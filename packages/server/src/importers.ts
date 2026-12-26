@@ -3,10 +3,9 @@
 import { createHash } from "node:crypto";
 import { SmartwareError, type Principal, type Service } from "@technodotventures/smartware-core";
 type Json = Record<string, any>;
-export const IMPORT_FORMATS = ["mcp-memory", "mem0", "letta"] as const;
-export type ImportFormat = (typeof IMPORT_FORMATS)[number];
+const IMPORT_FORMATS = ["mcp-memory", "mem0", "letta"] as const;
 
-export interface ImportOptions {
+interface ImportOptions {
   /** Readers for every record: a token list, or null for everyone in the tenant. Default: the importing principal. */
   readers?: string[] | null;
   batchSize?: number;

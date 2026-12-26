@@ -46,9 +46,6 @@ class BM25:
         self.mat = sp.csc_matrix((w.astype(np.float32), (tf.row, tf.col)), shape=tf.shape)
         self.n = len(docs)
 
-    def query_terms(self, q: str) -> list[int]:
-        return [self.vocab[t] for t in terms(q) if t in self.vocab]
-
     def score(self, q: str, weights: dict[str, float] | None = None) -> np.ndarray:
         out = np.zeros(self.n, dtype=np.float32)
         if weights is None:
