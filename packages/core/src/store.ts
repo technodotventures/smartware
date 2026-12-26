@@ -5,8 +5,27 @@
 // Writes are incremental: each verb collects a journal of what it changed and flush() writes exactly that, in one
 // transaction. Tenants load lazily, so a hosted instance holds only the tenants it is serving.
 import { backup, DatabaseSync, type StatementSync } from "node:sqlite";
-import { chmodSync, existsSync, mkdirSync } from "node:fs";
+import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+
+/** Publish a complete private file. Only the writer that created the staging file may replace or remove it. */
+export function writeJsonAtomic(path: string, value: unknown, beforeRename?: () => void) {
+  const tmp = `${path}.pending`;
+  const fd = openSync(tmp, "wx", 0o600);
+  try {
+    try {
+      writeFileSync(fd, JSON.stringify(value, null, 1) + "\n");
+      fsyncSync(fd);
+    } finally {
+      closeSync(fd);
+    }
+    beforeRename?.();
+    renameSync(tmp, path);
+  } catch (error) {
+    rmSync(tmp, { force: true });
+    throw error;
+  }
+}
 
 export const SCHEMA = "smartware-store-1";
 

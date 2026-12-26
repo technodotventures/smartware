@@ -47,6 +47,10 @@ well. Restoring one tenant elsewhere: `smartware export` / `smartware import` (b
 - **API keys** (`smartware keys add`): the file stores only SHA-256 hashes, is written with mode 0600, and is re-read when
   it changes (no restart to add or revoke). Replace plaintext key files with new credentials before starting. Give each agent, connector and service its own key. Connector keys take
   `--write-scope <prefix>` so they can only create records under their own scope; the server enforces it.
+  Use `smartware keys revoke --keys <file> --id <principal> --tenant <tenant>` to revoke keys in one tenant.
+  If multiple tenants match, the command requires `--tenant`. Key and connector file writes reserve a sibling
+  `.pending` file until publication. After a crash, verify the writer has stopped before removing its leftover
+  `.pending` file and retrying the command.
 - **OIDC / OAuth 2.1**: the server is an OAuth resource server. Tokens must be signed (RS256, PS256, ES256 or EdDSA)
   by the issuer's JWKS, name this server as audience, and be in date. Claims map to a principal: `sub` (id), `groups`,
   `tenant` (configurable with `--principal-claim`, `--groups-claim`, `--tenant-claim`), and optional

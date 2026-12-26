@@ -3,8 +3,8 @@
 //   - OIDC / OAuth 2.1 access tokens (JWT): verified against the issuer's JWKS; claims map to a principal.
 // MCP over Streamable HTTP acts as an OAuth resource server (RFC 9728 protected-resource metadata).
 import { constants, createHash, createPublicKey, randomBytes, verify as cverify, type KeyObject } from "node:crypto";
-import { readFileSync, writeFileSync, existsSync, renameSync, statSync, rmSync } from "node:fs";
-import { Principal } from "@technodotventures/smartware-core";
+import { readFileSync, existsSync, statSync } from "node:fs";
+import { Principal, writeJsonAtomic } from "@technodotventures/smartware-core";
 
 export class AuthError extends Error {
   constructor(message: string, readonly status = 401, readonly wwwError = "invalid_token") {
@@ -95,11 +95,13 @@ export class KeyStore {
     return token;
   }
 
-  revoke(id: string, label?: string): number {
-    const next = this.list().filter((entry) => entry.id !== id || (label !== undefined && entry.label !== label));
-    const removed = this.size - next.length;
-    if (removed) this.save(next);
-    return removed;
+  revoke(id: string, label?: string, tenant?: string): number {
+    const keys = this.list();
+    const matches = new Set(keys.filter((key) => key.id === id && (label === undefined || key.label === label)
+      && (tenant === undefined || (key.tenant ?? "default") === tenant)));
+    if (new Set([...matches].map((key) => key.tenant ?? "default")).size > 1) throw new Error("multiple tenants match, specify --tenant");
+    if (matches.size) this.save(keys.filter((key) => !matches.has(key)));
+    return matches.size;
   }
 
   list(): KeyEntry[] {
@@ -109,12 +111,9 @@ export class KeyStore {
   private save(keys: KeyEntry[]) {
     const path = this.path;
     if (!path) throw new Error("no keys file path");
-    const tmp = `${path}.${randomBytes(12).toString("hex")}.tmp`;
-    try {
-      writeFileSync(tmp, JSON.stringify({ keys }, null, 1) + "\n", { mode: 0o600, flag: "wx" });
+    writeJsonAtomic(path, { keys }, () => {
       if ((existsSync(path) ? stamp(path) : "") !== this.stamp) throw new Error("keys changed, retry with the current file");
-      renameSync(tmp, path);
-    } finally { rmSync(tmp, { force: true }); }
+    });
     this.load(path);
   }
 }

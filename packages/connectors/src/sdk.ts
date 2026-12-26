@@ -10,7 +10,8 @@
 // It keeps its cursor and an id -> version map in a JSON state file written atomically, and measures sync lag
 // (source change time to acknowledged write) per item.
 import { createHash } from "node:crypto";
-import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { writeJsonAtomic } from "@technodotventures/smartware-core";
 import { dirname } from "node:path";
 import { SmartwareHttp, SmartwareHttpError, type Json } from "./http.js";
 
@@ -181,20 +182,6 @@ export function loadState(path: string, c: Connector): SyncState {
   return { ...emptyState(c), ...raw };
 }
 
-/** Write JSON atomically: a temporary file in the same directory, fsync, then rename over the target. Owner-only. */
-export function writeJsonAtomic(path: string, value: unknown) {
-  mkdirSync(dirname(path), { recursive: true });
-  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  const fd = openSync(tmp, "w", 0o600);
-  try {
-    writeSync(fd, JSON.stringify(value, null, 1) + "\n");
-    fsyncSync(fd);
-  } finally {
-    closeSync(fd);
-  }
-  renameSync(tmp, path);
-}
-
 // ------------------------------------------------------------ the scoped writer
 
 /** The only way the runner writes. It refuses any record outside the connector's scope prefix, any record without
@@ -357,6 +344,7 @@ export async function sync(connector: Connector, opt: SyncOptions): Promise<Sync
   const save = (withCursor: boolean) => {
     if (withCursor) state.cursor = pulled.cursor ?? null;
     state.updatedAt = new Date().toISOString();
+    mkdirSync(dirname(opt.statePath), { recursive: true });
     writeJsonAtomic(opt.statePath, state);
     sinceSave = 0;
   };
@@ -488,6 +476,7 @@ export async function sync(connector: Connector, opt: SyncOptions): Promise<Sync
     }
   }
   if (opt.membershipPath && (report.groupsChanged || !existsSync(opt.membershipPath))) {
+    mkdirSync(dirname(opt.membershipPath), { recursive: true });
     writeJsonAtomic(opt.membershipPath, { format: 1, connector: c.name, tenant: opt.tenant ?? "default", updated_at: new Date().toISOString(), groups: state.groups });
   }
 

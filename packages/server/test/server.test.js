@@ -4,7 +4,7 @@ import { request, forms, accepted, version } from "./mcp.js";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -75,6 +75,21 @@ test("key updates preserve restrictions and reject stale writers and invalid fil
   assert.equal(stale.resolve(token), null);
   writeFileSync(path, JSON.stringify({ invalid: { id: "alice" } }));
   assert.throws(() => new KeyStore(path), /hashed credentials/);
+});
+
+test("key writers respect a pending update and revoke within one tenant", () => {
+  const path = join(dir, "shared.json");
+  const store = new KeyStore(path);
+  const alice = store.add({ id: "alice" });
+  const other = store.add({ id: "alice", tenant: "other" });
+  assert.throws(() => store.revoke("alice"), /multiple tenants/);
+  assert.equal(store.revoke("alice", undefined, "default"), 1);
+  assert.equal(store.resolve(alice), null);
+  assert.equal(store.resolve(other).tenant, "other");
+  writeFileSync(path + ".pending", "in progress");
+  assert.throws(() => store.revoke("alice"), { code: "EEXIST" });
+  assert.equal(readFileSync(path + ".pending", "utf8"), "in progress");
+  assert.equal(new KeyStore(path).resolve(other).tenant, "other");
 });
 
 test("CLI keeps equals signs and rejects ambiguous security flags", () => {

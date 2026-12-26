@@ -49,7 +49,7 @@ export function parseFlags(argv: string[]): { pos: string[]; f: Flags } {
     serve: `${engine} memory idle-tenant-s tools default-readers rules extract-model extract-key-env extract-body` +
       (f.http === undefined ? "" : " http host keys oidc-issuer oidc-audience jwks public-url principal-claim groups-claim tenant-claim" +
         " default-tenant require-scopes dev rate membership membership-connector membership-tenant allowed-origin metrics-token-env preload no-preload"),
-    keys: pos[1] === "add" ? "keys id tenant groups write-scope read-only label" : pos[1] === "revoke" ? "keys id label" : "keys",
+    keys: pos[1] === "add" ? "keys id tenant groups write-scope read-only label" : pos[1] === "revoke" ? "keys id label tenant" : "keys",
     backup: `${store} out`,
     export: `${engine} tenant out render no-audit`,
     import: `${engine} tenant`,
@@ -213,7 +213,8 @@ const HELP = `smartware ${VERSION}: the Smartware memory kit
       Smartware HTTP binding at /v1/<tenant>/... and MCP Streamable HTTP at /mcp, on one port.
 
   smartware keys add --keys <keys.json> --id <principal> --tenant <tenant> [--groups a,b] [--write-scope <prefix> | --read-only] [--label <name>]
-  smartware keys list|revoke --keys <keys.json> [--id <principal>]
+  smartware keys list --keys <keys.json>
+  smartware keys revoke --keys <keys.json> --id <principal> [--tenant <tenant>] [--label <name>]
   smartware backup [--store <db>|postgres://...] --out <file.db>      a consistent SQLite copy (also from Postgres)
   smartware export [--store <db>] --tenant <t> --out <bundle.smartware|dir> [--render] [--no-audit]
       A lossless bundle (spec 8.3): manifest.json with hashes, memories.jsonl, edges.jsonl, audit.jsonl, render/ Markdown.
@@ -275,7 +276,7 @@ export async function main(argv: string[]) {
     } else if (sub === "revoke") {
       const id = s(f, "id");
       if (!id) throw new Error("--id is required");
-      process.stdout.write(`revoked ${ks.revoke(id, s(f, "label"))}\n`);
+      process.stdout.write(`revoked ${ks.revoke(id, s(f, "label"), s(f, "tenant"))}\n`);
     } else throw new Error("keys: add | list | revoke");
     return;
   }
