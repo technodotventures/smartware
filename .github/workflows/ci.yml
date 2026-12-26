@@ -13,7 +13,7 @@ jobs:
       fail-fast: false
       matrix:
         node: ["22", "24", "26"]
-        python: ["3.12", "3.14"]  # the pinned numpy and scipy need 3.12 or later
+        python: ["3.12", "3.13", "3.14"]  # the pinned numpy and scipy need 3.12 or later
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
@@ -29,6 +29,7 @@ jobs:
       - name: release gate (lifecycle scripts, dependency allowlist, payload signatures, credentials)
         run: bun tools/release-check.mjs
       - run: bun run check:schemas
+      - run: bun tools/gen-blake2b.mjs --check
       - run: bun test
       - name: oracle suite, oracle suite against the TypeScript engine, Python client
         run: bun run test:py

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { blake2b } from "../dist/blake2b.js";
 import { SparseCols } from "../dist/sparse.js";
 import { PairDots, pairwiseDot32 } from "../dist/pairdots.js";
-import { dot32, nonZero4, dot32Sparse4, pairwiseSum32, f } from "../dist/f32.js";
+import { dot32, nonZero, nonZero4, dot32Sparse4, pairwiseSum32, f } from "../dist/f32.js";
 import { countTokens, wordsAtMost } from "../dist/text.js";
 
 let seed = 12345;
@@ -38,9 +38,11 @@ test("SparseCols.dotAll equals dot32 and dot32Sparse4 for dense and sparse queri
     for (const r of rows) sc.add(r);
     for (let t = 0; t < 8; t++) {
       const q = sparseVec(D, t < 4 ? 0.1 : 0.9);
-      const out = sc.dotAll(q, null);
+      const nz = nonZero(q), lanes = nonZero4(q);
+      const out = sc.dotAll(q, nz);
       rows.forEach((r, k) => {
         const want = r ? dot32(r, 0, q, 0, D) : 0;
+        if (r && lanes) assert.equal(dot32Sparse4(r, 0, q, lanes), want);
         assert.equal(out[k], want, `D=${D} row ${k}`);
       });
     }
@@ -64,12 +66,11 @@ test("pairwiseDot32 and PairDots match the reference pairwise dot", () => {
 });
 
 test("countTokens and wordsAtMost agree with a regex tokeniser", () => {
-  const re = /\w+|[^\w\s]/gu;
+  const re = /[\p{L}\p{N}_]+|[^\p{L}\p{N}_\s]/gu;
   const samples = ["", "hello world", "a,b;c", "naïve café 東京 ok", "x".repeat(300), "emoji 😀 test", "snake_case and 42nd"];
   for (const s of samples) {
     const ws = (s.match(/\S+/g) ?? []).length;
     for (const lim of [0, 1, 2, 5, 20]) assert.equal(wordsAtMost(s, lim), ws <= lim, `${JSON.stringify(s)} ${lim}`);
-    assert.ok(countTokens(s) >= 0 && Number.isInteger(countTokens(s)));
-    assert.ok(re);
+    assert.equal(countTokens(s), Math.max(1, Math.trunc((s.match(re) ?? []).length * 1.1)));
   }
 });
