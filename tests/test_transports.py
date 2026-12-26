@@ -26,7 +26,7 @@ class HTTPBinding(unittest.TestCase):
                 "tok_e": {"id": "eve", "groups": [], "tenant": "other"}}
         kp = os.path.join(cls.tmp, "keys.json")
         with open(kp, "w") as f:
-            json.dump(keys, f)
+            json.dump({"keys": [dict(spec, hash=http_server.token_hash(token)) for token, spec in keys.items()]}, f)
         cls.store = os.path.join(cls.tmp, "store.json")
         svc, k = http_server.build(kp, cls.store, "hashing")
         cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), http_server.make_handler(svc, k, cls.store))

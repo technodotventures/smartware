@@ -2,14 +2,16 @@
 
     python -m smartware.http_server --port 8787 --keys keys.json [--store smartware.db] [--embedder sif:path.swenc] [--ranker auto]
 
-keys.json maps bearer tokens to principals, which is how the principal is bound
-server-side (spec §6.1):
-    {"tok_alice": {"id": "alice", "groups": ["sales"], "tenant": "acme"}}
+Create keys with smartware keys add. This reference server accepts unrestricted hashed keys.
+Use the gateway for credentials restricted to particular write scopes.
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
+import re
+import unicodedata
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -20,6 +22,10 @@ from .api import Service, SmartwareError
 from .model import Principal
 
 _LOCK = threading.RLock()
+
+
+def token_hash(token: str) -> str:
+    return "sha256:" + hashlib.sha256(token.encode()).hexdigest()
 
 
 def make_handler(svc: Service, keys: dict[str, Principal], store: str | None):
@@ -33,7 +39,7 @@ def make_handler(svc: Service, keys: dict[str, Principal], store: str | None):
         def _principal(self) -> Principal:
             auth = self.headers.get("Authorization", "")
             tok = auth[7:] if auth.startswith("Bearer ") else ""
-            p = keys.get(tok)
+            p = keys.get(token_hash(tok)) if tok else None
             if p is None:
                 raise SmartwareError("unauthorized", "missing or unknown bearer token")
             return p
@@ -65,12 +71,16 @@ def make_handler(svc: Service, keys: dict[str, Principal], store: str | None):
                 body = {}
                 if method == "POST":
                     n = int(self.headers.get("Content-Length", "0") or 0)
+                    if n < 0 or n > (64 << 20 if verb == "import" else 1 << 20):
+                        return self._send(413, {"error": {"code": "payload_too_large", "message": "invalid body length"}})
                     body = json.loads(self.rfile.read(n) or b"{}")
+                    if not isinstance(body, dict):
+                        raise ValueError("body must be an object")
                 q = {k: v[0] for k, v in parse_qs(u.query).items()}
                 with _LOCK:
-                    if method == "GET" and verb == "capabilities":
+                    if method == "GET" and len(parts) == 3 and verb == "capabilities":
                         out = svc.capabilities(pr)
-                    elif method == "POST" and verb in ("recall", "remember", "forget", "feedback", "reflect",
+                    elif method == "POST" and len(parts) == 3 and verb in ("recall", "remember", "forget", "feedback", "reflect",
                                                        "profile", "link"):
                         if verb == "remember" and "If-Match" in self.headers:
                             body.setdefault("if_version", int(self.headers["If-Match"].strip('"')))
@@ -85,18 +95,18 @@ def make_handler(svc: Service, keys: dict[str, Principal], store: str | None):
                         etag = str(out.get("version"))
                     elif method == "GET" and verb == "memories" and len(parts) == 5 and parts[4] == "neighbours":
                         out = svc.neighbours(parts[3], int(q.get("before", 2)), int(q.get("after", 2)), pr)
-                    elif method == "GET" and verb == "history":
+                    elif method == "GET" and len(parts) == 3 and verb == "history":
                         out = svc.history(q["subject"], q["predicate"], pr)
-                    elif method == "GET" and verb == "changes":
+                    elif method == "GET" and len(parts) == 3 and verb == "changes":
                         out = svc.changes(int(q.get("cursor", 0)), pr)
                     elif method == "GET" and verb == "jobs" and len(parts) == 4:
                         out = svc.job(parts[3], pr)
                     elif method == "POST" and verb == "approve" and len(parts) == 4:
                         out = svc.approve(parts[3], pr)
                         persist()
-                    elif method == "GET" and verb == "export":
+                    elif method == "GET" and len(parts) == 3 and verb == "export":
                         out = svc.export(pr)
-                    elif method == "POST" and verb == "import":
+                    elif method == "POST" and len(parts) == 3 and verb == "import":
                         out = svc.import_(body, pr)
                         persist()
                     elif method == "GET" and verb == "memories" and len(parts) == 5 and parts[4] == "history":
@@ -129,16 +139,27 @@ def make_handler(svc: Service, keys: dict[str, Principal], store: str | None):
     return H
 
 
-def build(keys_path: str | None, store: str | None, embedder: str | None, ranker: str | None = "auto"):
-    if keys_path:
-        with open(keys_path) as f:
-            raw = json.load(f)
-    else:
-        raw = {"dev": {"id": "dev", "groups": ["*"], "tenant": "default"}}
-    keys = {k: Principal(v["id"], frozenset(v.get("groups", [])), tenant=v.get("tenant", "default"))
-            for k, v in raw.items()}
+def build(keys_path: str, store: str | None, embedder: str | None, ranker: str | None = "auto"):
+    with open(keys_path, encoding="utf8") as f:
+        raw = json.load(f)
+    if not isinstance(raw, dict) or not isinstance(raw.get("keys"), list):
+        raise ValueError("expected a keys array of hashed credentials")
+    keys = {}
+    for entry in raw["keys"]:
+        key = entry["hash"]
+        if not re.fullmatch(r"sha256:[0-9a-f]{64}", key) or key in keys:
+            raise ValueError("invalid or duplicate key hash")
+        if "scopes" in entry or entry.get("readOnly", False) is not False:
+            raise ValueError("use the gateway to enforce write scopes")
+        name, tenant, groups = entry["id"], entry.get("tenant", "default"), entry.get("groups", [])
+        if not isinstance(groups, list) or not all(
+            isinstance(v, str) and v.strip() and not any(unicodedata.category(c) == "Cc" for c in v)
+            for v in [name, tenant, *groups]
+        ):
+            raise ValueError("invalid principal, tenant or groups")
+        keys[key] = Principal(name, frozenset(groups), tenant=tenant)
     emb = embedders.load(embedder)
-    name, params, notes = rankers.choose(ranker, emb)
+    _, params, notes = rankers.choose(ranker, emb)
     svc = Service(emb, params)
     svc.encoder_name, svc.ranker_notes = getattr(emb, "name", ""), notes
     if store and os.path.exists(store):
@@ -150,7 +171,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", type=int, default=8787)
     ap.add_argument("--host", default="127.0.0.1")
-    ap.add_argument("--keys")
+    ap.add_argument("--keys", required=True)
     ap.add_argument("--store")
     ap.add_argument("--embedder", default="hashing")
     ap.add_argument("--ranker", default="auto", help="auto | smartware-linear-1 | smartware-rrf-1")

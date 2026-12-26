@@ -2,8 +2,8 @@
 //   - API keys: a keys file holds only SHA-256 hashes of tokens (a leaked file does not leak keys).
 //   - OIDC / OAuth 2.1 access tokens (JWT): verified against the issuer's JWKS; claims map to a principal.
 // MCP over Streamable HTTP acts as an OAuth resource server (RFC 9728 protected-resource metadata).
-import { createHash, createPublicKey, randomBytes, timingSafeEqual, verify as cverify, type KeyObject } from "node:crypto";
-import { readFileSync, writeFileSync, existsSync, renameSync, statSync } from "node:fs";
+import { constants, createHash, createPublicKey, randomBytes, verify as cverify, type KeyObject } from "node:crypto";
+import { readFileSync, writeFileSync, existsSync, renameSync, statSync, rmSync } from "node:fs";
 import { Principal } from "@technodotventures/smartware-core";
 
 export class AuthError extends Error {
@@ -26,9 +26,26 @@ export function newToken(): string {
   return "smartware_" + randomBytes(24).toString("base64url");
 }
 
+function identifier(v: unknown): v is string {
+  return typeof v === "string" && Boolean(v.trim()) && !/\p{Cc}/u.test(v);
+}
+
+function validateSpec(spec: PrincipalSpec) {
+  if (!identifier(spec.id) || (spec.tenant !== undefined && !identifier(spec.tenant))) throw new Error("invalid principal or tenant");
+  for (const entries of [spec.groups, spec.scopes]) {
+    if (entries !== undefined && (!Array.isArray(entries) || !entries.every(identifier))) throw new Error("invalid groups or write scopes");
+  }
+  if (spec.readOnly !== undefined && typeof spec.readOnly !== "boolean") throw new Error("readOnly must be a boolean");
+  if (spec.readOnly && spec.scopes?.length) throw new Error("read-only keys cannot grant scopes");
+}
+
+function stamp(path: string) {
+  const st = statSync(path);
+  return `${st.ino}:${st.mtimeMs}:${st.size}`;
+}
+
 export class KeyStore {
   private byHash = new Map<string, KeyEntry>();
-  readonly warnings: string[] = [];
   private stamp = "";
   private checkedAt = 0;
 
@@ -36,44 +53,20 @@ export class KeyStore {
     if (path && existsSync(path)) this.load(path);
   }
 
-  /** Pick up added and revoked keys without a restart (checked at most every 2 seconds). */
-  private maybeReload() {
-    if (!this.path || Date.now() - this.checkedAt < 2000) return;
-    this.checkedAt = Date.now();
-    try {
-      const st = statSync(this.path);
-      const s = `${st.ino}:${st.mtimeMs}:${st.size}`;
-      if (s !== this.stamp) this.load(this.path);
-    } catch { /* keep the last good set */ }
-  }
-
   private load(path: string) {
-    const st = statSync(path);
-    this.stamp = `${st.ino}:${st.mtimeMs}:${st.size}`;
-    const next = new Map<string, KeyEntry>();
-    const prev = this.byHash;
-    this.byHash = next;
-    try {
-      this.parse(path);
-    } catch (e) {
-      this.byHash = prev; // a half-written or broken file never empties the key set
-      throw e;
-    }
-  }
-
-  private parse(path: string) {
+    const current = stamp(path);
+    if (current === this.stamp) return;
     const raw = JSON.parse(readFileSync(path, "utf8"));
-    if (Array.isArray(raw.keys)) {
-      for (const k of raw.keys as KeyEntry[]) {
-        if (!/^sha256:[0-9a-f]{64}$/.test(k.hash ?? "")) throw new Error(`${path}: every key needs hash "sha256:<hex>"`);
-        if (!k.id) throw new Error(`${path}: every key needs an id`);
-        this.byHash.set(k.hash, k);
-      }
-    } else {
-      // legacy reference-server format {"<token>": {id, groups, tenant}}: plain tokens on disk
-      for (const [tok, v] of Object.entries(raw as Record<string, PrincipalSpec>)) this.byHash.set(hashToken(tok), { ...v, hash: hashToken(tok) });
-      this.warnings.push(`${path} stores plain tokens; run "smartware keys migrate" to keep only hashes`);
+    if (!Array.isArray(raw?.keys)) throw new Error(`${path}: expected a keys array of hashed credentials`);
+    const next = new Map<string, KeyEntry>();
+    for (const entry of raw.keys as KeyEntry[]) {
+      if (typeof entry?.hash !== "string" || !/^sha256:[0-9a-f]{64}$/.test(entry.hash)) throw new Error(`${path}: invalid key hash`);
+      if (next.has(entry.hash)) throw new Error(`${path}: duplicate key hash`);
+      validateSpec(entry);
+      next.set(entry.hash, entry);
     }
+    this.byHash = next;
+    this.stamp = current;
   }
 
   get size(): number {
@@ -81,46 +74,50 @@ export class KeyStore {
   }
 
   resolve(token: string): Principal | null {
-    this.maybeReload();
-    const h = hashToken(token);
-    for (const [k, v] of this.byHash) {
-      // constant-time comparison over the hash text
-      if (k.length === h.length && timingSafeEqual(Buffer.from(k), Buffer.from(h))) return new Principal(v.id, v.groups ?? [], v.tenant ?? "default", v.readOnly ? [] : v.scopes ?? null);
+    if (this.path && Date.now() - this.checkedAt >= 2000) {
+      this.checkedAt = Date.now();
+      try { this.load(this.path); }
+      catch {
+        // A removed or malformed file must not keep revoked credentials live.
+        this.byHash.clear();
+        this.stamp = "";
+      }
     }
-    return null;
+    const v = this.byHash.get(hashToken(token));
+    return v ? new Principal(v.id, v.groups ?? [], v.tenant ?? "default", v.readOnly ? [] : v.scopes ?? null) : null;
   }
 
   /** Add a key; returns the new token (shown once, never stored). */
   add(spec: PrincipalSpec & { label?: string }): string {
-    for (const v of [spec.id, spec.tenant ?? "default", ...(spec.groups ?? [])]) {
-      if (!v || /\p{Cc}/u.test(v)) throw new Error(`invalid id, tenant or group ${JSON.stringify(v)}`);
-    }
+    validateSpec(spec);
     const token = newToken();
-    const e: KeyEntry = { hash: hashToken(token), id: spec.id, groups: spec.groups ?? [], tenant: spec.tenant ?? "default",
-      ...(spec.scopes?.length ? { scopes: spec.scopes } : {}), ...(spec.readOnly ? { readOnly: true } : {}), label: spec.label, created: new Date().toISOString() };
-    this.byHash.set(e.hash, e);
-    this.save();
+    const e: KeyEntry = { hash: hashToken(token), id: spec.id, groups: [...(spec.groups ?? [])], tenant: spec.tenant ?? "default",
+      ...(spec.scopes ? { scopes: [...spec.scopes] } : {}), ...(spec.readOnly ? { readOnly: true } : {}), label: spec.label, created: new Date().toISOString() };
+    this.save([...this.list(), e]);
     return token;
   }
 
   revoke(id: string, label?: string): number {
-    let n = 0;
-    for (const [h, e] of this.byHash) if (e.id === id && (label === undefined || e.label === label)) { this.byHash.delete(h); n++; }
-    this.save();
-    return n;
+    const next = this.list().filter((entry) => entry.id !== id || (label !== undefined && entry.label !== label));
+    const removed = this.size - next.length;
+    if (removed) this.save(next);
+    return removed;
   }
 
   list(): KeyEntry[] {
-    return [...this.byHash.values()];
+    return structuredClone([...this.byHash.values()]);
   }
 
-  save() {
-    if (!this.path) throw new Error("no keys file path");
-    const tmp = this.path + ".tmp";
-    writeFileSync(tmp, JSON.stringify({ keys: this.list() }, null, 1) + "\n", { mode: 0o600 });
-    renameSync(tmp, this.path);
-    const st = statSync(this.path);
-    this.stamp = `${st.ino}:${st.mtimeMs}:${st.size}`;
+  private save(keys: KeyEntry[]) {
+    const path = this.path;
+    if (!path) throw new Error("no keys file path");
+    const tmp = `${path}.${randomBytes(12).toString("hex")}.tmp`;
+    try {
+      writeFileSync(tmp, JSON.stringify({ keys }, null, 1) + "\n", { mode: 0o600, flag: "wx" });
+      if ((existsSync(path) ? stamp(path) : "") !== this.stamp) throw new Error("keys changed, retry with the current file");
+      renameSync(tmp, path);
+    } finally { rmSync(tmp, { force: true }); }
+    this.load(path);
   }
 }
 
@@ -155,9 +152,11 @@ export class JwtVerifier {
 
   private async jwksUrl(): Promise<string> {
     if (this.cfg.jwks) return this.cfg.jwks;
-    const res = await fetch(this.cfg.issuer.replace(/\/$/, "") + "/.well-known/openid-configuration");
+    const res = await fetch(this.cfg.issuer.replace(/\/$/, "") + "/.well-known/openid-configuration", { signal: AbortSignal.timeout(10_000) });
     if (!res.ok) throw new Error(`OIDC discovery failed: ${res.status}`);
-    return ((await res.json()) as { jwks_uri: string }).jwks_uri;
+    const metadata = await res.json() as { issuer: string; jwks_uri: string };
+    if (metadata.issuer !== this.cfg.issuer || new URL(metadata.jwks_uri).protocol !== "https:") throw new Error("invalid OIDC discovery metadata");
+    return metadata.jwks_uri;
   }
 
   private async refresh(force = false) {
@@ -165,7 +164,12 @@ export class JwtVerifier {
     if (this.pending) return this.pending;
     this.pending = (async () => {
       const src = await this.jwksUrl();
-      const body = /^https?:/.test(src) ? await (await fetch(src)).json() : JSON.parse(readFileSync(src, "utf8"));
+      let body;
+      if (/^https?:/.test(src)) {
+        const response = await fetch(src, { signal: AbortSignal.timeout(10_000), redirect: "error" });
+        if (!response.ok) throw new Error(`JWKS returned ${response.status}`);
+        body = await response.json();
+      } else body = JSON.parse(readFileSync(src, "utf8"));
       const next = new Map<string, KeyObject>();
       for (const jwk of ((body as { keys: Jwk[] }).keys ?? [])) {
         if (jwk.use && jwk.use !== "sig") continue;
@@ -189,6 +193,8 @@ export class JwtVerifier {
     } catch {
       throw new AuthError("malformed token");
     }
+    if (!header || !claims || typeof claims !== "object" || Array.isArray(claims) || typeof header.alg !== "string" ||
+        (header.kid !== undefined && typeof header.kid !== "string") || header.crit !== undefined) throw new AuthError("malformed token");
     if (!this.algs.has(header.alg)) throw new AuthError(`algorithm ${header.alg} not allowed`);
     await this.refresh();
     let key = header.kid ? this.keys.get(header.kid) : this.keys.values().next().value;
@@ -201,8 +207,11 @@ export class JwtVerifier {
     const sig = b64(parts[2]!);
     const alg = header.alg as string;
     let ok = false;
+    if ((alg === "RS256" || alg === "PS256") && key.asymmetricKeyType !== "rsa" ||
+        alg === "ES256" && key.asymmetricKeyDetails?.namedCurve !== "prime256v1" ||
+        alg === "EdDSA" && !["ed25519", "ed448"].includes(key.asymmetricKeyType ?? "")) throw new AuthError("wrong signing key type");
     if (alg === "RS256") ok = cverify("sha256", data, key, sig);
-    else if (alg === "PS256") ok = cverify("sha256", data, { key, padding: 6, saltLength: 32 }, sig); // RSA_PKCS1_PSS_PADDING
+    else if (alg === "PS256") ok = cverify("sha256", data, { key, padding: constants.RSA_PKCS1_PSS_PADDING, saltLength: 32 }, sig);
     else if (alg === "ES256") ok = cverify("sha256", data, { key, dsaEncoding: "ieee-p1363" }, sig);
     else if (alg === "EdDSA") ok = cverify(null, data, key, sig);
     if (!ok) throw new AuthError("bad signature");
@@ -211,8 +220,8 @@ export class JwtVerifier {
     const auds = Array.isArray(claims.aud) ? claims.aud : [claims.aud];
     const want = Array.isArray(this.cfg.audience) ? this.cfg.audience : [this.cfg.audience];
     if (!auds.some((a: string) => want.includes(a))) throw new AuthError("token not issued for this resource");
-    if (typeof claims.exp !== "number" || claims.exp + leeway < now) throw new AuthError("token expired");
-    if (typeof claims.nbf === "number" && claims.nbf - leeway > now) throw new AuthError("token not yet valid");
+    if (!Number.isFinite(claims.exp) || claims.exp + leeway <= now) throw new AuthError("token expired");
+    if (claims.nbf !== undefined && (!Number.isFinite(claims.nbf) || claims.nbf - leeway > now)) throw new AuthError("token not yet valid");
     const id = claims[this.cfg.principalClaim ?? "sub"];
     if (typeof id !== "string" || !id) throw new AuthError("token has no principal claim");
     const g = claims[this.cfg.groupsClaim ?? "groups"];
@@ -220,10 +229,9 @@ export class JwtVerifier {
     const tenant = claims[this.cfg.tenantClaim ?? "tenant"] ?? this.cfg.defaultTenant ?? "default";
     const scopes = new Set<string>(typeof claims.scope === "string" ? claims.scope.split(" ") : Array.isArray(claims.scp) ? claims.scp : []);
     const ws = claims[this.cfg.writeScopesClaim ?? "smartware_write_scopes"];
-    const writeScopes = Array.isArray(ws) ? ws.filter((x: unknown) => typeof x === "string") : null;
-    // ids and tenants become store keys: control characters (NUL above all) are refused rather than stored
-    if (/\p{Cc}/u.test(id) || /\p{Cc}/u.test(String(tenant)) || !String(tenant)) throw new AuthError("token has an invalid principal or tenant");
-    return { principal: new Principal(id, groups.filter((x: string) => !/\p{Cc}/u.test(x)), String(tenant), writeScopes), scopes, claims };
+    if (ws !== undefined && (!Array.isArray(ws) || !ws.every(identifier))) throw new AuthError("token has invalid write scopes");
+    if (!identifier(id) || !identifier(tenant)) throw new AuthError("token has an invalid principal or tenant");
+    return { principal: new Principal(id, groups.filter(identifier), tenant, ws ?? null), scopes, claims };
   }
 }
 

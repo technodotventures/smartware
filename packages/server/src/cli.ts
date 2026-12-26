@@ -1,7 +1,7 @@
 // smartware: one binary for the kit.
 //   smartware serve                MCP over stdio (default), for any MCP client on this machine
 //   smartware serve --http 8787    HTTP binding + MCP Streamable HTTP (OAuth resource server) on one port
-//   smartware keys add|list|revoke|migrate
+//   smartware keys add|list|revoke
 //   smartware backup --store <db> --out <file>
 //   smartware doctor <url> ...     conformance and integration checks against any endpoint
 //   smartware eval ...             re-measure recall on your own data with your own reader
@@ -21,15 +21,27 @@ type Flags = Record<string, string | boolean | string[]>;
 
 export function parseFlags(argv: string[]): { pos: string[]; f: Flags } {
   const pos: string[] = [];
-  const f: Flags = {};
+  const f: Flags = Object.create(null);
+  const switches = new Set(["dev", "read-only", "no-secret-scan", "no-preload", "preload", "version", "help", "memory",
+    "render", "no-audit", "self", "setup", "require-scopes"]);
+  const repeatable = new Set(["groups", "tools", "write-scope", "allowed-origin", "oidc-audience", "token", "only"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
     if (!a.startsWith("--")) { pos.push(a); continue; }
-    const [k, v] = a.slice(2).split("=", 2) as [string, string | undefined];
-    const next = argv[i + 1];
-    const val: string | boolean = v !== undefined ? v : next !== undefined && !next.startsWith("--") ? (i++, next) : true;
+    const split = a.indexOf("=");
+    const k = a.slice(2, split < 0 ? undefined : split);
+    if (!k) throw new Error("empty flag");
     const prev = f[k];
-    f[k] = prev === undefined ? val : ([] as string[]).concat(prev as any, val as any);
+    if (prev !== undefined && !repeatable.has(k)) throw new Error(`duplicate flag --${k}`);
+    if (switches.has(k)) {
+      if (split >= 0) throw new Error(`--${k} does not take a value`);
+      f[k] = true;
+      continue;
+    }
+    const next = argv[i + 1];
+    const val = split >= 0 ? a.slice(split + 1) : next && !next.startsWith("--") ? argv[++i] : undefined;
+    if (!val) throw new Error(`--${k} needs a value`);
+    f[k] = prev === undefined ? val : [...(Array.isArray(prev) ? prev : [String(prev)]), val];
   }
   return { pos, f };
 }
@@ -115,9 +127,9 @@ async function serveStdio(svc: Service, f: Flags, log: Log) {
 
 async function serveHttp(svc: Service, f: Flags, log: Log) {
   const keys = new KeyStore(s(f, "keys", process.env.SMARTWARE_KEYS) ?? null);
-  for (const w of keys.warnings) log.warn(w);
   const issuer = s(f, "oidc-issuer", process.env.SMARTWARE_OIDC_ISSUER);
-  const port = parseInt(s(f, "http", s(f, "port", "8787"))!, 10);
+  const port = Number(s(f, "http", s(f, "port", "8787")));
+  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("invalid HTTP port");
   const host = s(f, "host", "127.0.0.1")!;
   const publicUrl = s(f, "public-url", process.env.SMARTWARE_PUBLIC_URL);
   const jwt = issuer ? new JwtVerifier({ issuer, audience: list(f, "oidc-audience").length ? list(f, "oidc-audience") : [`${publicUrl ?? `http://${host}:${port}`}/mcp`],
@@ -131,6 +143,7 @@ async function serveHttp(svc: Service, f: Flags, log: Log) {
   }
   if (!keys.size && !jwt && !dev) throw new Error("no way to authenticate: pass --keys <file>, --oidc-issuer <url>, or --dev on localhost");
   const rate = s(f, "rate", "50:100")!.split(":").map(Number);
+  if (rate.length !== 2 || !rate.every(Number.isFinite) || rate[0]! <= 0 || rate[1]! < 1) throw new Error("--rate must be positive rps:burst");
   let auth: import("./auth.js").PrincipalSource = new Authenticator(keys, jwt, dev);
   const membership = s(f, "membership");
   if (membership) {
@@ -181,7 +194,7 @@ const HELP = `smartware ${VERSION}: the Smartware memory kit
       Smartware HTTP binding at /v1/<tenant>/... and MCP Streamable HTTP at /mcp, on one port.
 
   smartware keys add --keys <keys.json> --id <principal> --tenant <tenant> [--groups a,b] [--write-scope <prefix> | --read-only] [--label <name>]
-  smartware keys list|revoke|migrate --keys <keys.json> [--id <principal>]
+  smartware keys list|revoke --keys <keys.json> [--id <principal>]
   smartware backup [--store <db>|postgres://...] --out <file.db>      a consistent SQLite copy (also from Postgres)
   smartware export [--store <db>] --tenant <t> --out <bundle.smartware|dir> [--render] [--no-audit]
       A lossless bundle (spec 8.3): manifest.json with hashes, memories.jsonl, edges.jsonl, audit.jsonl, render/ Markdown.
@@ -202,14 +215,27 @@ export async function main(argv: string[]) {
   const { pos, f } = parseFlags(argv);
   const cmd = pos[0];
   const log = new Log((s(f, "log-level", process.env.SMARTWARE_LOG ?? "info") as any));
-  if (!cmd || cmd === "help" || f.help) { process.stdout.write(HELP); return; }
   if (cmd === "version" || f.version) { process.stdout.write(VERSION + "\n"); return; }
+  if (!cmd || cmd === "help" || f.help) { process.stdout.write(HELP); return; }
   if (cmd === "serve") {
+    if (pos.length !== 1) throw new Error("unexpected positional argument to serve");
+    if (f.memory && f.store) throw new Error("--memory and --store exclude each other");
+    if (f.preload && f["no-preload"]) throw new Error("--preload and --no-preload exclude each other");
+    for (const key of ["lease-s", "idle-tenant-s", "pool"]) {
+      if (f[key] !== undefined && (!Number.isSafeInteger(Number(f[key])) || Number(f[key]) < 1)) {
+        throw new Error(`--${key} must be a positive integer`);
+      }
+    }
     const svc = buildService(f, log);
     await svc.ready();
     for (const n of svc.notes) if (n.startsWith("encoder changed")) log.warn(n);
-    if (f.http !== undefined || f.port !== undefined) await serveHttp(svc, f, log);
-    else await serveStdio(svc, f, log);
+    try {
+      if (f.http !== undefined || f.port !== undefined) await serveHttp(svc, f, log);
+      else await serveStdio(svc, f, log);
+    } catch (e) {
+      await svc.close();
+      throw e;
+    }
     return;
   }
   if (cmd === "keys") {
@@ -221,7 +247,7 @@ export async function main(argv: string[]) {
       const id = s(f, "id");
       if (!id) throw new Error("--id is required");
       if (f["read-only"] === true && list(f, "write-scope").length) throw new Error("--read-only and --write-scope exclude each other");
-      const token = ks.add({ id, tenant: s(f, "tenant", "default"), groups: list(f, "groups"), scopes: list(f, "write-scope"), readOnly: f["read-only"] === true, label: s(f, "label") });
+      const token = ks.add({ id, tenant: s(f, "tenant", "default"), groups: list(f, "groups"), scopes: f["write-scope"] === undefined ? undefined : list(f, "write-scope"), readOnly: f["read-only"] === true, label: s(f, "label") });
       process.stdout.write(`${token}\n`);
       process.stderr.write("This token is shown once. Only its hash is stored. Keep it in a secret manager, not in code.\n");
     } else if (sub === "list") {
@@ -230,13 +256,11 @@ export async function main(argv: string[]) {
       const id = s(f, "id");
       if (!id) throw new Error("--id is required");
       process.stdout.write(`revoked ${ks.revoke(id, s(f, "label"))}\n`);
-    } else if (sub === "migrate") {
-      ks.save();
-      process.stdout.write(`${path} now stores only token hashes\n`);
-    } else throw new Error("keys: add | list | revoke | migrate");
+    } else throw new Error("keys: add | list | revoke");
     return;
   }
   if (cmd === "backup") {
+    if (f.memory) throw new Error("backup requires a persistent store");
     const out = s(f, "out");
     if (!out) throw new Error("--out is required");
     const spec = s(f, "store", defaultStore())!;

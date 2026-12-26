@@ -9,7 +9,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
 import { HashingEncoder, Service, SqliteStore, chooseRanker } from "@technodotventures/smartware-core";
-import { Authenticator, Gateway, JwtVerifier, KeyStore, Log } from "../dist/index.js";
+import { Authenticator, Gateway, JwtVerifier, KeyStore, Log, parseFlags } from "../dist/index.js";
 
 const dir = mkdtempSync(join(tmpdir(), "smartware-srv-"));
 const keysPath = join(dir, "keys.json");
@@ -60,6 +60,27 @@ test("keys file stores only hashes", async () => {
   const raw = JSON.parse((await import("node:fs")).readFileSync(keysPath, "utf8"));
   assert.ok(raw.keys.every((k) => /^sha256:[0-9a-f]{64}$/.test(k.hash)));
   assert.ok(!JSON.stringify(raw).includes(tokA));
+});
+
+test("key updates preserve restrictions and reject stale writers and invalid files", () => {
+  const path = join(dir, "restricted.json");
+  const writer = new KeyStore(path);
+  const token = writer.add({ id: "alice", scopes: [] });
+  assert.deepEqual(writer.resolve(token).writeScopes, []);
+  assert.throws(() => writer.add({ id: "alice", groups: "admin" }), /invalid/);
+  const stale = new KeyStore(path);
+  writer.revoke("alice");
+  assert.throws(() => stale.add({ id: "bob" }), /keys changed/);
+  assert.equal(stale.resolve(token), null);
+  writeFileSync(path, JSON.stringify({ invalid: { id: "alice" } }));
+  assert.throws(() => new KeyStore(path), /hashed credentials/);
+});
+
+test("CLI keeps equals signs and rejects ambiguous security flags", () => {
+  assert.equal(parseFlags(["serve", "--store=postgres://db/test?sslmode=verify-full"]).f.store, "postgres://db/test?sslmode=verify-full");
+  assert.throws(() => parseFlags(["serve", "--dev=false"]));
+  assert.throws(() => parseFlags(["keys", "add", "--read-only", "--read-only"]));
+  assert.throws(() => parseFlags(["keys", "add", "--write-scope"]));
 });
 
 test("unauthenticated requests get 401 with resource metadata", async () => {
@@ -137,6 +158,10 @@ test("OIDC JWT: valid token maps claims to a principal; wildcard groups are igno
   assert.equal((await call("POST", "/v1/acme/recall", exp, { query: "x" })).status, 401);
   const aud = jwt({ iss: ISS, aud: "https://other/mcp", sub: "carol", org: "acme", exp: now + 300 });
   assert.equal((await call("POST", "/v1/acme/recall", aud, { query: "x" })).status, 401);
+  for (const extra of [{ org: {} }, { smartware_write_scopes: "all" }, { smartware_write_scopes: [""] }, { nbf: "later" }]) {
+    const malformed = jwt({ iss: ISS, aud: "http://127.0.0.1/mcp", sub: "carol", org: "acme", exp: now + 300, ...extra });
+    assert.equal((await call("GET", "/v1/whoami", malformed)).status, 401);
+  }
   const forged = t.slice(0, -4) + (t.endsWith("AAAA") ? "BBBB" : "AAAA");
   assert.equal((await call("POST", "/v1/acme/recall", forged, { query: "x" })).status, 401);
   const none = Buffer.from(JSON.stringify({ alg: "none" })).toString("base64url") + "." + t.split(".")[1] + ".";
