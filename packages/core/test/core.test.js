@@ -1,8 +1,7 @@
 // Core engine tests that need no Python: schema drift, persistence round trips, lazy tenant loading, secret scan.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { testDirectory } from "../../../tools/test-directory.mjs";
 import { join } from "node:path";
 import { HashingEncoder, Principal, Service, SqliteStore, schema, MEM_KEYS, REMEMBER_KEYS, RECALL_KEYS, FORGET_KEYS,
   scanSecrets, chooseRanker } from "../dist/index.js";
@@ -19,8 +18,8 @@ test("validators match the schema pack", () => {
   assert.deepEqual(keys("ForgetRequest"), FORGET_KEYS);
 });
 
-test("store round trip: a fresh process sees the same state, and tenants load lazily", async () => {
-  const path = join(mkdtempSync(join(tmpdir(), "smartware-core-")), "smartware.db");
+test("store round trip: a fresh process sees the same state, and tenants load lazily", async (context) => {
+  const path = join(testDirectory(context), "smartware.db");
   const enc = new HashingEncoder();
   const p = chooseRanker("auto", enc.name).params;
   const s = new Service(enc, { params: p, store: new SqliteStore(path) });
@@ -35,7 +34,7 @@ test("store round trip: a fresh process sees the same state, and tenants load la
   await s.reflect({}, A);
   const before = strip(await s.export(ROOT));
   const rec = strip(await s.recall({ query: "where does alice live", as_of: "2026-01-01" }, A));
-  s.close();
+  await s.close();
   const t = new Service(enc, { params: p, store: new SqliteStore(path) });
   assert.equal(t.engine.mem.size, 0); // nothing loaded until a tenant is used
   assert.deepEqual(strip(await t.export(ROOT)), before);
@@ -43,17 +42,17 @@ test("store round trip: a fresh process sees the same state, and tenants load la
   assert.deepEqual(strip(await t.recall({ query: "where does alice live", as_of: "2026-01-01" }, A)), rec);
   assert.equal((await t.remember({ memories: [{ content: "x" }], idempotency_key: "k1" }, A)).replayed, true);
   await assert.rejects(t.remember({ memories: [{ content: "temporary" }] }, A), /re-ingest blocked/);
-  t.close();
+  await t.close();
 });
 
-test("a failed write leaves the store unchanged (batches are atomic)", async () => {
-  const path = join(mkdtempSync(join(tmpdir(), "smartware-core-")), "smartware.db");
+test("a failed write leaves the store unchanged (batches are atomic)", async (context) => {
+  const path = join(testDirectory(context), "smartware.db");
   const s = new Service(new HashingEncoder(), { store: new SqliteStore(path) });
   await s.remember({ memories: [{ id: "a", content: "first" }] }, A);
   await assert.rejects(s.remember({ memories: [{ id: "b", content: "second" }, { id: "a", content: "dup" }] }, A), /exists/);
   const g = await s.get(["b"], A);
   assert.deepEqual(g.not_found, ["b"]); // the first item of the failed batch was rolled back
-  s.close();
+  await s.close();
 });
 
 test("secret scan labels credentials", async () => {
@@ -69,19 +68,19 @@ test("secret scan labels credentials", async () => {
   assert.ok(!r.items.some((i) => i.text.includes("ghp_")));
 });
 
-test("preload warms tenants in the background and a concurrent write is never lost", async () => {
-  const path = join(mkdtempSync(join(tmpdir(), "smartware-core-")), "smartware.db");
+test("preload warms tenants in the background and a concurrent write is never lost", async (context) => {
+  const path = join(testDirectory(context), "smartware.db");
   const enc = new HashingEncoder();
   const a = new Service(enc, { store: new SqliteStore(path) });
   const B = new Principal("bob", [], "beta");
   await a.remember({ memories: Array.from({ length: 1200 }, (_, i) => ({ content: `note ${i} about the roadmap`, thread: `t${i % 7}`, seq: i })) }, A);
   await a.remember({ memories: [{ content: "beta tenant note" }] }, B);
-  a.close();
+  await a.close();
   const s = new Service(enc, { store: new SqliteStore(path) });
   const warming = s.preload();
   await s.remember({ memories: [{ content: "written during preload: the zeppelin launch moved to May" }] }, A); // interleaves
   assert.ok((await warming) >= 1);
   const r = await s.recall({ query: "when is the zeppelin launch" }, A);
   assert.ok(r.items.some((i) => i.text.includes("moved to May")));
-  s.close();
+  await s.close();
 });

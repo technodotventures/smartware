@@ -39,7 +39,7 @@ export async function startServer({ tenant = "acme", rate } = {}) {
   };
   return {
     url: gw.url, tokens, tenant, svc, jwt,
-    async close() { await gw.close(); svc.close(); rmSync(dir, { recursive: true, force: true }); },
+    async close() { await gw.close(); await svc.close(); rmSync(dir, { recursive: true, force: true }); },
   };
 }
 

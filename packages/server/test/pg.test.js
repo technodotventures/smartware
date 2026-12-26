@@ -3,8 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { testDirectory } from "../../../tools/test-directory.mjs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import { HashingEncoder, PgConnection, PgStore, Principal, Service, SqliteStore, parsePgUrl } from "@technodotventures/smartware-core";
@@ -122,14 +121,14 @@ test("two gateways on one store: a request to the wrong node is forwarded to the
   }
 });
 
-test("smartware backup copies a Postgres store into a SQLite file any smartware can open", { skip }, async () => {
+test("smartware backup copies a Postgres store into a SQLite file any smartware can open", { skip }, async (context) => {
   const sc = fresh();
   const s = svc(sc, { node: "n1" });
   await s.remember({ memories: [{ id: "a", content: "alpha" }, { id: "b", content: "beta" }] }, A());
   await s.link({ type: "relates", from: "a", to: "b" }, new Principal("root", ["*"], "acme"));
   const ex = await s.export(new Principal("root", ["*"], "acme"));
   await s.close();
-  const out = join(mkdtempSync(join(tmpdir(), "smartware-pgb-")), "copy.db");
+  const out = join(testDirectory(context), "copy.db");
   execFileSync(process.execPath, [BIN, "backup", "--store", schemaUrl(sc), "--out", out], { encoding: "utf8" });
   const l = new Service(enc, { store: new SqliteStore(out), secretScan: false });
   const ex2 = await l.export(new Principal("root", ["*"], "acme"));

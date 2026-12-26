@@ -5,8 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { createHash } from "node:crypto";
-import { mkdtempSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { testDirectory } from "../../../tools/test-directory.mjs";
 import { join } from "node:path";
 import { ApiEncoder, HashingEncoder, Principal, Service, SqliteStore, chooseRanker } from "@technodotventures/smartware-core";
 import { Gateway, routeTemplate } from "../dist/http.js";
@@ -15,15 +14,14 @@ import { McpServer } from "../dist/mcp.js";
 
 const enc = new HashingEncoder();
 const params = chooseRanker("auto", enc.name).params;
-const tmpdb = () => join(mkdtempSync(join(tmpdir(), "smartware-audit3-")), "db.sqlite");
 const open = (path) => new Service(enc, { params, store: path ? new SqliteStore(path) : null, secretScan: false });
 const P = (id, groups = [], tenant = "t1") => new Principal(id, groups, tenant);
 const star = (t) => new Principal("root", ["*"], t);
 const auditor = (t) => new Principal("aud", ["auditor", "*"], t);
 const code = async (p) => { try { await p; return "ok"; } catch (e) { return e.code ?? String(e); } };
 
-test("stale secondary indexes are rebuilt from records on the next tenant write", async () => {
-  const path = tmpdb(), alice = P("alice");
+test("stale secondary indexes are rebuilt from records on the next tenant write", async (context) => {
+  const path = join(testDirectory(context), "db.sqlite"), alice = P("alice");
   const doc = { content: "Lisbon", kind: "fact", claim: { subject: "Jane|Mary", predicate: "home", object: "Lisbon" } };
   let s = open(path);
   const { ids } = await s.remember({ memories: [doc] }, alice);
@@ -53,19 +51,19 @@ test("a failed write keeps the in-memory audit log", async () => {
   assert.equal((await s.auditLog(auditor("t1"))).entries.length, 2);
 });
 
-test("a failing batch is all-or-nothing, with or without a store", async () => {
-  for (const db of [null, tmpdb()]) {
+test("a failing batch is all-or-nothing, with or without a store", async (context) => {
+  for (const db of [null, join(testDirectory(context), "db.sqlite")]) {
     const s = open(db), a = P("alice");
     await s.remember({ memories: [{ id: "dup", content: "exists already" }] }, a);
     assert.equal(await code(s.remember({ memories: [{ id: "new1", content: "first of batch" }, { id: "dup", content: "conflicts" }] }, a)), "version_conflict");
     assert.equal((await s.get(["new1"], a)).memories.length, 0);
     assert.deepEqual((await s.changes(0, a)).changes.map((c) => c.id), ["dup"]);
-    s.close();
+    await s.close();
   }
 });
 
-test("a forget in one tenant never touches another tenant's records", async () => {
-  const db = tmpdb();
+test("a forget in one tenant never touches another tenant's records", async (context) => {
+  const db = join(testDirectory(context), "db.sqlite");
   let s = open(db);
   const alice = P("alice", [], "A"), bob = P("bob", [], "B");
   await s.remember({ memories: [{ id: "src", content: "Alice moved to Paris" }] }, alice);
@@ -77,14 +75,14 @@ test("a forget in one tenant never touches another tenant's records", async () =
   assert.equal((await s.get(["sum"], star("A"))).memories[0].status, "retracted");
   assert.deepEqual((await s.export(star("B"))).manifest.tombstones.map((x) => x.id), ["x"]);
   const live = (await s.recall({ query: "paris" }, star("A"))).snapshot;
-  s.close();
+  await s.close();
   s = open(db);
   assert.equal((await s.recall({ query: "paris" }, star("A"))).snapshot, live);
-  s.close();
+  await s.close();
 });
 
-test("export is byte-stable across a restart (edges and tombstones sorted)", async () => {
-  const db = tmpdb();
+test("export is byte-stable across a restart (edges and tombstones sorted)", async (context) => {
+  const db = join(testDirectory(context), "db.sqlite");
   let s = open(db);
   const r = star("t1");
   await s.remember({ memories: ["alpha", "beta", "gamma", "delta"].map((c, i) => ({ id: "abcd"[i], content: c })) }, r);
@@ -94,10 +92,10 @@ test("export is byte-stable across a restart (edges and tombstones sorted)", asy
   const ex = await s.export(r);
   await s.import({ "memories.jsonl": "", "edges.jsonl": ex["edges.jsonl"].split("\n")[0], manifest: { tenant: "t1", tombstones: ex.manifest.tombstones } }, r);
   const { request_id: _a, ...live } = await s.export(r);
-  s.close();
+  await s.close();
   s = open(db);
   const { request_id: _b, ...fresh } = await s.export(r);
-  s.close();
+  await s.close();
   assert.equal(JSON.stringify(fresh), JSON.stringify(live));
   const ids = live["edges.jsonl"].split("\n").map((l) => JSON.parse(l).id);
   assert.deepEqual(ids, [...ids].sort());
@@ -138,8 +136,8 @@ test("purging the current version of a claim restores the one it superseded", as
   }
 });
 
-test("client meta cannot act as the engine's idempotency key", async () => {
-  const db = tmpdb();
+test("client meta cannot act as the engine's idempotency key", async (context) => {
+  const db = join(testDirectory(context), "db.sqlite");
   const s = open(db), a = P("alice");
   await s.remember({ memories: [{ id: "other", content: "first record", meta: { idempotency_key: "K" } }] }, a);
   await s.remember({ memories: [{ id: "doc", content: "important document v1" }] }, a);
@@ -150,7 +148,7 @@ test("client meta cannot act as the engine's idempotency key", async () => {
   assert.notEqual(r2.ids[0], "other");
   assert.equal(await code(s.remember({ memories: [{ content: "x", meta: { _idempotency_key: "K" } }] }, a)), "invalid_parameter");
   assert.equal(await code(s.remember({ memories: [{ content: "x", meta: { entities: ["Forged"] } }] }, a)), "invalid_parameter");
-  s.close();
+  await s.close();
 });
 
 test("an idempotent retry replays before re-validating", async () => {
@@ -174,8 +172,8 @@ test("timestamps: ISO 8601 strings only", async () => {
   }
 });
 
-test("import: edges and tombstones never overwrite another tenant's, even one not loaded", async () => {
-  const db = tmpdb();
+test("import: edges and tombstones never overwrite another tenant's, even one not loaded", async (context) => {
+  const db = join(testDirectory(context), "db.sqlite");
   let s = open(db);
   const a = P("alice", [], "A");
   await s.remember({ memories: [{ id: "x", content: "alpha one" }, { id: "y", content: "alpha two" }] }, a);
@@ -183,22 +181,22 @@ test("import: edges and tombstones never overwrite another tenant's, even one no
   const r2 = await s.remember({ memories: [{ content: "engine id record purged" }] }, a);
   await s.forget({ ids: [r2.ids[0]], mode: "purge" }, a);
   const before = await s.export(star("A"));
-  s.close();
+  await s.close();
   s = open(db);
   const b = star("B");
   await s.remember({ memories: [{ id: "p", content: "beta" }, { id: "q", content: "gamma" }] }, b);
   await s.import({ "memories.jsonl": "", "edges.jsonl": JSON.stringify({ id: eid, type: "relates", from: "p", to: "q" }),
     manifest: { tenant: "B", tombstones: [{ id: r2.ids[0], at: "2026-01-01T00:00:00" }] } }, b);
-  s.close();
+  await s.close();
   s = open(db);
   const after = await s.export(star("A"));
   assert.equal(after["edges.jsonl"], before["edges.jsonl"]);
   assert.deepEqual(after.manifest.tombstones, before.manifest.tombstones);
-  s.close();
+  await s.close();
 });
 
-test("import: a bad edge changes nothing (checked before any write), and malformed lines are invalid_parameter", async () => {
-  const s = open(tmpdb()), b = star("B");
+test("import: a bad edge changes nothing (checked before any write), and malformed lines are invalid_parameter", async (context) => {
+  const s = open(join(testDirectory(context), "db.sqlite")), b = star("B");
   await s.remember({ memories: [{ id: "p", content: "beta" }, { id: "q", content: "gamma" }] }, b);
   const bundle = { "memories.jsonl": JSON.stringify({ id: "n1", content: "new", kind: "event", tenant: "B" }),
     "edges.jsonl": [JSON.stringify({ id: "edge_ok", type: "relates", from: "p", to: "q" }), JSON.stringify({ id: "edge_bad", type: "relates", from: "p", to: "nope" })].join("\n"),
@@ -208,7 +206,7 @@ test("import: a bad edge changes nothing (checked before any write), and malform
   assert.equal((await s.get(["n1"], b)).memories.length, 0);
   assert.equal(await code(s.import({ "memories.jsonl": "", "edges.jsonl": "{not json" }, b)), "invalid_parameter");
   assert.equal(await code(s.import({ "memories.jsonl": "[1,2]" }, b)), "invalid_parameter");
-  s.close();
+  await s.close();
 });
 
 test("list validates parameter values", async () => {
@@ -242,7 +240,7 @@ test("MCP tool arguments are type-checked", async () => {
   assert.equal((await call("smartware_recall", { query: "paris", budget_tokens: 300 })).isError, false);
 });
 
-test("remote embeddings: purge deletes stored vectors; an outage degrades recall and fails writes with 503", async () => {
+test("remote embeddings: purge deletes stored vectors; an outage degrades recall and fails writes with 503", async (context) => {
   let down = false;
   const srv = createServer((req, res) => {
     let b = "";
@@ -257,7 +255,7 @@ test("remote embeddings: purge deletes stored vectors; an outage degrades recall
   await new Promise((r) => srv.listen(0, "127.0.0.1", r));
   try {
     const api = new ApiEncoder(`http://127.0.0.1:${srv.address().port}/v1/embeddings`, "fake", 8);
-    const s = new Service(api, { params: chooseRanker("auto", api.name).params, store: new SqliteStore(tmpdb()), secretScan: false });
+    const s = new Service(api, { params: chooseRanker("auto", api.name).params, store: new SqliteStore(join(testDirectory(context), "db.sqlite")), secretScan: false });
     const a = P("alice");
     await s.remember({ memories: [{ id: "x", content: "my bank PIN is 4921" }, { id: "y", content: "lunch on friday" }] }, a);
     const sha = createHash("sha256").update("alice: my bank PIN is 4921").digest("hex");
@@ -271,28 +269,28 @@ test("remote embeddings: purge deletes stored vectors; an outage degrades recall
     assert.deepEqual(r.degraded, ["dense_unavailable"]);
     assert.ok(r.items.some((i) => i.memory_ids.includes("y")));
     assert.equal(await code(s.remember({ memories: [{ content: "a new note" }] }, a)), "unavailable");
-    s.close();
+    await s.close();
   } finally {
     srv.close();
   }
 });
 
-test("a tenant that fails to load is not marked loaded, so it is never served half-loaded", async () => {
-  const db = tmpdb();
+test("a tenant that fails to load is not marked loaded, so it is never served half-loaded", async (context) => {
+  const db = join(testDirectory(context), "db.sqlite");
   let s = open(db);
   const a = P("alice");
   await s.remember({ memories: [{ id: "keep", content: "an important record" }, { id: "bad", content: "row to corrupt" }] }, a);
   s.store.db.prepare("UPDATE memories SET record = json_set(record, '$.future_field', 1) WHERE iid = 'bad~t1'").run();
-  s.close();
+  await s.close();
   s = open(db);
   assert.notEqual(await code(s.get(["keep"], a)), "ok");
   assert.notEqual(await code(s.get(["keep"], a)), "ok"); // still refuses, rather than answering from a partial load
   assert.notEqual(await code(s.remember({ memories: [{ id: "new", content: "x" }] }, a)), "ok");
-  s.close();
+  await s.close();
 });
 
-test("a failed batch in one tenant does not unload other tenants", async () => {
-  const s = open(tmpdb());
+test("a failed batch in one tenant does not unload other tenants", async (context) => {
+  const s = open(join(testDirectory(context), "db.sqlite"));
   const big = P("u", [], "big"), other = P("mallory", [], "small");
   await s.remember({ memories: Array.from({ length: 300 }, (_, k) => ({ content: `note ${k} about project ${k % 37}` })) }, big);
   await s.recall({ query: "project" }, big);
@@ -301,7 +299,7 @@ test("a failed batch in one tenant does not unload other tenants", async () => {
   assert.equal(await code(s.remember({ memories: [{ content: "fresh" }, { id: "a", content: "dup" }] }, other)), "version_conflict");
   if (part) assert.equal(s.engine.parts.get("big"), part);
   assert.equal((await s.list({}, big)).memories.length, 100);
-  s.close();
+  await s.close();
 });
 
 test("HTTP: If-Match on DELETE is checked atomically; bad paths are 400; metrics use route templates", async () => {
@@ -345,29 +343,29 @@ test("HTTP: repeated failed authentication from one address is rate limited", as
 });
 
 // ------------------------------------------------------------ fourth audit (results/AUDIT4.md)
-test("NUL is refused in any string of a request", async () => {
-  const s = open(tmpdb()), a = P("alice");
+test("NUL is refused in any string of a request", async (context) => {
+  const s = open(join(testDirectory(context), "db.sqlite")), a = P("alice");
   for (const body of [{ memories: [{ id: "a\u0000b", content: "x" }] }, { memories: [{ content: "x\u0000y" }] }, { memories: [{ content: "x" }], idempotency_key: "k\u0000" }]) {
     assert.equal(await code(s.remember(body, a)), "invalid_parameter");
   }
   assert.equal(await code(s.recall({ query: "a\u0000" }, a)), "invalid_parameter");
-  s.close();
+  await s.close();
 });
 
-test("a purged record takes its edges with it, so a re-used id does not inherit them", async () => {
-  const s = open(tmpdb()), r = star("t1");
+test("a purged record takes its edges with it, so a re-used id does not inherit them", async (context) => {
+  const s = open(join(testDirectory(context), "db.sqlite")), r = star("t1");
   await s.remember({ memories: [{ id: "ann", content: "Ann" }, { id: "bob", content: "Bob" }] }, r);
   await s.link({ type: "relates", from: "ann", to: "bob" }, r);
   await s.forget({ ids: ["bob"], mode: "purge" }, r);
   await s.remember({ memories: [{ id: "bob", content: "a different Bob" }], allow_reingest: true }, r);
   assert.deepEqual(await s.edges("ann", r), []);
   assert.equal((await s.export(r))["edges.jsonl"], "");
-  s.close();
+  await s.close();
 });
 
-test("re-importing a bundle whose engine ids collide with another tenant's is idempotent", async () => {
+test("re-importing a bundle whose engine ids collide with another tenant's is idempotent", async (context) => {
   const { exportBundle, importBundle } = await import("../dist/bundle.js");
-  const s = open(tmpdb());
+  const s = open(join(testDirectory(context), "db.sqlite"));
   const r = await s.remember({ memories: [{ content: "Alice moved to Lisbon in May" }, { content: "Bob likes tea" }, { content: "gone soon" }] }, P("alice", [], "src"));
   await s.forget({ ids: [r.ids[2]], mode: "purge" }, P("alice", [], "src"));
   const b = await exportBundle(s, "src");
@@ -385,20 +383,20 @@ test("re-importing a bundle whose engine ids collide with another tenant's is id
     counts.push([e.get("memories.jsonl").toString().trim().split("\n").length, JSON.parse(e.get("manifest.json")).tombstones.length]);
   }
   assert.deepEqual(counts, [[2, 1], [2, 1], [2, 1]]);
-  s.close();
+  await s.close();
 });
 
-test("export, import, export is byte-equal for redacted records too", async () => {
+test("export, import, export is byte-equal for redacted records too", async (context) => {
   const { exportBundle, importBundle } = await import("../dist/bundle.js");
-  const s = open(tmpdb()), a = P("alice", [], "src");
+  const s = open(join(testDirectory(context), "db.sqlite")), a = P("alice", [], "src");
   await s.remember({ memories: [{ content: "Alice moved to Lisbon in May", thread: "th" }, { id: "c1", kind: "fact", content: "Alice lives in Paris", claim: { subject: "alice", predicate: "city", object: "paris" } }] }, a);
   await s.forget({ ids: ["c1"], mode: "redact" }, a);
   const b1 = await exportBundle(s, "src");
-  const s2 = open(tmpdb());
+  const s2 = open(join(testDirectory(context), "db.sqlite"));
   await importBundle(s2, "src", b1);
   const b2 = await exportBundle(s2, "src");
   assert.equal(b2.get("memories.jsonl").toString(), b1.get("memories.jsonl").toString());
-  s.close(); s2.close();
+  await s.close(); await s2.close();
 });
 
 test("HTTP: only path request targets are served (no absolute-form or //authority, which a forward could turn into SSRF)", async () => {

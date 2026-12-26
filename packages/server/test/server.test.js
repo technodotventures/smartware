@@ -4,7 +4,7 @@ import { request, forms, accepted, version } from "./mcp.js";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
-import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { rmSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawn } from "node:child_process";
@@ -46,7 +46,7 @@ before(async () => {
   base = gw.url;
 });
 
-after(async () => { await gw.close(); svc.close(); });
+after(async () => { await gw.close(); await svc.close(); rmSync(dir, { recursive: true, force: true }); });
 
 const call = async (method, path, token, body, headers = {}) => {
   const r = await fetch(base + path, { method, headers: { ...(token ? { authorization: `Bearer ${token}` } : {}), "content-type": "application/json", ...headers },
