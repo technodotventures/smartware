@@ -4,7 +4,7 @@ import { randomBytes } from "node:crypto";
 
 // SMARTWARE_FUZZ_PG=postgres://... runs the same checks against the Postgres store (one fresh schema per run)
 const PG = process.env.SMARTWARE_FUZZ_PG;
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -12,10 +12,14 @@ export { Principal };
 const enc = new HashingEncoder();
 const params = chooseRanker("auto", enc.name).params;
 
-export function tmpdb(tag = "db") {
+let scratch;
+export function tmpdb(tag) {
   if (PG) return `pg:fuzz_${tag.replace(/[^a-z0-9_]/gi, "").toLowerCase()}_${randomBytes(4).toString("hex")}`;
-  const d = mkdtempSync(join(tmpdir(), "smartware-fuzz-"));
-  return join(d, tag + ".sqlite");
+  if (!scratch) {
+    scratch = mkdtempSync(join(tmpdir(), "smartware-fuzz-"));
+    process.on("exit", () => rmSync(scratch, { recursive: true, force: true }));
+  }
+  return join(scratch, tag + ".sqlite");
 }
 
 function storeFor(path) {

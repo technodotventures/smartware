@@ -5,8 +5,7 @@ request ids, wall-clock timestamps and snapshot tokens.
 
     python3 diff_fuzz.py [seeds=20] [steps=120] [seed0=1] [--reopen]
 
---reopen: every 25 steps the TS service is saved to a SQLite file and reopened from it (tests saveTo + lazy load);
-note the reopened service is store-backed, whose failed batches roll back (a known divergence), so expect that.
+--reopen: every 25 steps, reopen a new SQLite snapshot or reconnect to the same Postgres schema.
 """
 import json
 import os
@@ -42,8 +41,11 @@ VERBOSE = "--verbose" in sys.argv
 ATOMIC = "--atomic-oracle" in sys.argv
 DUMP = next((int(a.split("=")[1]) for a in sys.argv if a.startswith("--dump=")), None)
 
-proc = subprocess.Popen(["bun", os.path.join(HERE, "diff_server.mjs")], stdin=subprocess.PIPE,
-                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
+env = os.environ.copy()
+env["SMARTWARE_BRIDGE_PG"] = env.get("SMARTWARE_FUZZ_PG", "")
+scratch = tempfile.TemporaryDirectory(prefix="smartware-fuzz-")
+proc = subprocess.Popen(["bun", os.path.join(ROOT, "tools", "bridge", "server.mjs")], stdin=subprocess.PIPE,
+                        stdout=subprocess.PIPE, text=True, bufsize=1, env=env)
 _n = [0]
 
 
@@ -52,7 +54,10 @@ def rpc(**msg):
     msg["id"] = _n[0]
     proc.stdin.write(json.dumps(msg) + "\n")
     proc.stdin.flush()
-    return json.loads(proc.stdout.readline())
+    result = json.loads(proc.stdout.readline())
+    if result["id"] != msg["id"] or "crash" in result or (msg["op"] != "call" and "ok" not in result):
+        raise RuntimeError(f"bridge {msg['op']} failed: {result!r}")
+    return result
 
 
 PARAMS = rankers.params("smartware-rrf-1")
@@ -140,8 +145,6 @@ def ts_call(h, verb, p, a):
     out = rpc(op="call", h=h, verb=TS_VERB.get(verb, verb), args=a, principal={"id": p["id"], "groups": sorted(p["groups"]), "tenant": p["tenant"]})
     if "err" in out:
         return {"err": out["err"]["code"]}
-    if "crash" in out:
-        return {"crash": out["crash"].split("\n")[0][:200]}
     return {"ok": out["ok"]}
 
 
@@ -195,10 +198,9 @@ total = 0
 for seed in range(SEED0, SEED0 + N_SEEDS):
     ops = json.loads(subprocess.run(["bun", os.path.join(HERE, "dump_ops.mjs"), str(seed), str(N_STEPS), ID_PROB], capture_output=True, text=True).stdout)
     py = Service(HashingEmbedder(), replace(PARAMS, exact_dot=True))
-    h = rpc(op="new", params=PD)["ok"]["handle"]
+    h = rpc(op="new", encoder="hashing", params=PD)["ok"]["handle"]
     PY, TS = Side(), Side()
     hist = []
-    py_edges, ts_edges = [], []
     for step, op in enumerate(ops):
         verb, p, a = op["verb"], op["pr"], json.loads(json.dumps(op["args"]))
         if verb in ("list", "unlink"):
@@ -260,9 +262,11 @@ for seed in range(SEED0, SEED0 + N_SEEDS):
             if verb in ("remember", "forget", "feedback", "approve", "reflect", "link", "import"):
                 break
         if REOPEN and step % 25 == 24:
-            path = os.path.join(tempfile.mkdtemp(prefix="smartware-fuzz-"), "reopen.sqlite")
-            rpc(op="save", h=h, path=path)
-            rpc(op="reopen", h=h, store=path)
+            path = os.path.join(scratch.name, f"{seed}-{step}.sqlite")
+            rpc(op="reopen", h=h, path=path)
+    rpc(op="close", h=h)
 print(f"\ndone: seeds={N_SEEDS} steps={N_STEPS} calls={total} distinct divergences={len(seen)}")
 proc.stdin.close()
-sys.exit(1 if seen else 0)
+status = proc.wait()
+scratch.cleanup()
+sys.exit(1 if seen or status else 0)

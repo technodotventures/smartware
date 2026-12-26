@@ -18,7 +18,6 @@ async function observe(s) {
   for (const t of TENANTS) {
     const root = star(t), aud = new Principal("aud", ["auditor"], t), alice = new Principal("alice", [], t);
     const ex = strip(await s.export(root));
-    ex["edges.jsonl"] = ex["edges.jsonl"].split("\n").sort().join("\n"); // order checked separately
     out[t + ":export"] = ex;
     for (const q of QUERIES.slice(0, 3)) for (const asOf of AS_OF.slice(0, 2)) for (const who of [root, alice]) {
       const r = strip(await s.recall({ query: q, as_of: asOf, include: { history: true } }, who));

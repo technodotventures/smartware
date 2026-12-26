@@ -1,15 +1,19 @@
 // Test bridge: drives the TypeScript Service from Python over JSON lines on stdin/stdout, so the oracle's own
 // conformance suite runs unchanged against the product engine (tools/bridge/run_suite.py). Test use only: the
 // principal is passed in each call, which no real binding ever allows.
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { createInterface } from "node:readline";
 import { Service, SqliteStore, PgStore, Principal, HashingEncoder, defaultParams, withParams, memoryFromJson, memoryToJson, recallRequest,
   parseTime, SmartwareError } from "../../packages/core/dist/index.js";
-import { randomBytes } from "node:crypto";
 
 // SMARTWARE_BRIDGE_PG=postgres://...: run every service on the Postgres store (a fresh schema each)
 const PG = process.env.SMARTWARE_BRIDGE_PG;
-const pgStore = () => { const u = new URL(PG); u.searchParams.set("schema", "bridge_" + randomBytes(5).toString("hex")); return new PgStore(u.toString(), { nodeId: "bridge", poolSize: 1, poolIdleMs: 200 }); };
+function pgStore(handle) {
+  const url = new URL(PG);
+  url.searchParams.set("schema", `bridge_${runId}_${handle}`);
+  return new PgStore(url.toString(), { nodeId: "bridge", poolSize: 1, poolIdleMs: 200 });
+}
+const runId = randomBytes(5).toString("hex");
 
 class Md5Bag { // tests' HashEmbedder: md5 bag of words, 128 dims
   name = "test-md5-128"; dim = 128;
@@ -40,6 +44,7 @@ class RandomVec extends Md5Bag { // tests' RandomEmbedder: a dense channel with 
 }
 class Broken extends Md5Bag { name = "test-broken"; embed(text) { if (text.startsWith("Q:")) throw new Error("embedder down"); return super.embed(text); } }
 
+// The differential driver advances both clocks together. Conformance runs use real time.
 const svcs = new Map();
 let nextH = 1;
 const pr = (p) => new Principal(p.id, p.groups, p.tenant);
@@ -66,8 +71,13 @@ for await (const line of rl) {
     if (m.op === "new") {
       const enc = m.encoder === "random" ? new RandomVec() : m.encoder === "broken" ? new Broken() : m.encoder === "hashing" ? new HashingEncoder() : new Md5Bag();
       const params = withParams(defaultParams(), m.params ?? {});
-      const s = new Service(enc, { params, secretScan: false, store: PG ? pgStore() : null });
+      const s = new Service(enc, { params, secretScan: false, store: PG ? pgStore(nextH) : null });
       svcs.set(nextH, s); out = { handle: nextH++ };
+    } else if (m.op === "clock") {
+      const frozen = m.ms;
+      Date.now = () => frozen;
+      performance.now = () => frozen - performance.timeOrigin;
+      out = true;
     } else {
       const s = svcs.get(m.h);
       if (m.op === "call") out = await VERBS[m.verb](s, m.args, pr(m.principal));
@@ -82,7 +92,20 @@ for await (const line of rl) {
       } else if (m.op === "mem_patch") { const x = s.engine.mem.get(m.mid); const v = m.value; x[m.field] = (m.field.endsWith("_at") || m.field.startsWith("valid_") || m.field === "event_time") && v !== null ? parseTime(v) : v; s.engine.dirty(m.mid); s.engine.invalidate(x.tenant); out = true; }
       else if (m.op === "touch") { s.engine.touch(m.tenant); out = true; }
       else if (m.op === "save") { await s.saveTo(m.path); out = true; }
-      else if (m.op === "load") { const n = new Service(s.enc, { params: s.engine.p, secretScan: false, store: new SqliteStore(m.path) }); svcs.set(m.h, n); out = true; }
+      else if (m.op === "load" || m.op === "reopen") {
+        const pg = PG && m.op === "reopen";
+        if (m.op === "reopen" && !pg) await s.saveTo(m.path);
+        await s.close();
+        const store = pg ? pgStore(m.h) : new SqliteStore(m.path);
+        const next = new Service(s.enc, { params: s.engine.p, secretScan: false, store });
+        await next.ready();
+        svcs.set(m.h, next);
+        out = true;
+      } else if (m.op === "close") {
+        await s.close();
+        svcs.delete(m.h);
+        out = true;
+      }
       else if (m.op === "edges_raw") out = Object.fromEntries(s.edgesMap);
       else if (m.op === "readable") out = s.engine.readable(memoryFromJson(m.memory), pr(m.principal), m.labels ?? []);
       else throw new Error("bad op " + m.op);
