@@ -42,10 +42,13 @@ test("vault refuses ambiguous readers, linked ACLs and stale or linked render de
   mkdirSync(vault);
   const note = join(vault, "a.md");
   const conn = vaultConnector({ dir: vault, defaultReaders: ["public"] });
-  for (const bad of ["readers: false", "readers: null", "readers: [a]\nreaders: [b]", "smartware_readers: mixed"]) {
+  for (const bad of ["readers: false", "readers: null", "readers: [a]\nreaders: [b]", "smartware_readers: mixed",
+    "readers:[alice]", '"readers": [alice]', "readers: [alice, public,", "readers: [alice, 'bob]", "readers: [alice]\n readers: [bob]"]) {
     writeFileSync(note, `---\n${bad}\n---\nprivate`);
     assert.throws(() => conn.pull(null), /readers/);
   }
+  writeFileSync(note, "---\nreaders: [alice]\nprivate");
+  assert.throws(() => conn.pull(null), /readers/);
   writeFileSync(note, "private");
   symlinkSync(join(vault, "missing"), join(vault, ".smartware-acl.json"));
   assert.throws(() => conn.pull(null), /regular ACL/);

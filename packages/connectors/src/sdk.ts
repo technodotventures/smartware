@@ -133,7 +133,10 @@ export function mapAcl(acl: readonly string[], resolve: (s: string) => string | 
     if (typeof raw !== "string" || !raw) continue;
     if (raw === "*" || raw === "public") { out.add("public"); continue; }
     const i = raw.indexOf(":");
-    if (i > 0 && TOKEN_NAMESPACES.includes(raw.slice(0, i))) { if (raw.length > i + 1) out.add(raw); continue; }
+    if (i >= 0) {
+      if (TOKEN_NAMESPACES.includes(raw.slice(0, i)) && raw.length > i + 1) out.add(raw);
+      continue;
+    }
     const id = resolve(raw);
     if (typeof id === "string" && id) out.add(`principal:${id}`);
   }

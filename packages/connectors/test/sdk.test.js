@@ -25,6 +25,8 @@ test("source ACLs map to reader tokens and fail closed", () => {
   assert.deepEqual(mapAcl(["U1", "U2", "U3", "group:eng", "channel:C1", "evil:x", "public"], res),
     ["channel:C1", "group:eng", "principal:alice", "principal:bob", "public"]);
   assert.deepEqual(mapAcl(["U3"], res), [], "an unknown user maps to nobody, never to the whole tenant");
+  assert.deepEqual(mapAcl(["unknown:alice", ":bob", "group:", "alice"], (raw) => raw),
+    ["principal:alice"], "unrecognized namespaces are never passed through the default user resolver");
 });
 
 test("writes outside the scope prefix are refused and nothing is written", async (t) => {
@@ -125,6 +127,19 @@ test("purge mode removes deleted items for good", async (t) => {
   await sync(c, opts);
   assert.equal((await getRec(srv, "alice", clientId("notes", "b"))).version, 1);
   assert.equal(JSON.parse(readFileSync(opts.statePath)).items.b.version, 1);
+});
+
+test("source deletion removes secret records even when GET hides them from their connector", async (t) => {
+  const srv = await startServer();
+  t.after(() => srv.close());
+  const opts = { url: srv.url, token: srv.tokens.connector, statePath: join(srv.dir, "state.json") };
+  const c = defineConnector({ name: "notes", scopePrefix: "vault", pull: (cur) => cur
+    ? { items: [], deletions: ["secret"], cursor: 2 }
+    : { items: [item("secret", { labels: ["secret"] })], cursor: 1 } });
+  const id = (await sync(c, opts)).ids.secret;
+  assert.equal(await getRec(srv, "connector", id), null);
+  assert.equal((await sync(c, opts)).deleted, 1);
+  assert.equal(srv.svc.engine.mem.get(`${id}~${srv.tenant}`).status, "retracted");
 });
 
 test("moves, reused paths and special source names stay independent through sync and deletion", async (t) => {
