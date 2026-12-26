@@ -13,10 +13,10 @@ import json
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from . import embedders, rankers
-from .api import SmartwareError, Service
+from .api import Service, SmartwareError
 from .model import Principal
 
 _LOCK = threading.RLock()
@@ -50,10 +50,13 @@ def make_handler(svc: Service, keys: dict[str, Principal], store: str | None):
 
         def _route(self, method: str):
             u = urlparse(self.path)
-            parts = [p for p in u.path.split("/") if p]
+            parts = [unquote(p) for p in u.path.split("/") if p]
             etag = None
             try:
                 pr = self._principal()
+                if method == "GET" and parts == ["v1", "whoami"]:
+                    return self._send(200, {"id": pr.id, "tenant": pr.tenant, "groups": sorted(pr.groups),
+                                            "tokens": sorted(pr.tokens()), "write_scopes": None})
                 if len(parts) < 3 or parts[0] != "v1":
                     raise SmartwareError("not_found", u.path)
                 if parts[1] != pr.tenant:

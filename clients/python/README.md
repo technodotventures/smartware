@@ -38,9 +38,8 @@ The token is sent only in the `Authorization` header. It is never logged, never 
 shown by `repr()`. The client refuses to send a token over plain `http://` to anything but a loopback address unless
 you pass `allow_insecure_http=True`.
 
-The tenant is optional. Leave it out and the client asks the server. (The HTTP binding's `whoami` sits under
-`/v1/{tenant}/`, so it cannot answer that question; the client asks the MCP binding on the same server, whose
-`resources/list` names the tenant. Passing `tenant=` skips this.)
+When you omit `tenant`, the client calls `GET /v1/whoami` once and caches the identity for that client.
+Each user client discovers its own tenant from its own credentials.
 
 ## The everyday verbs
 

@@ -58,8 +58,6 @@ interface RequestOptions {
   /** Safe to send again: a read, or a write carrying an idempotency key. */
   retry: boolean;
   verb: string;
-  /** Override the tenant in the path (used for discovery). */
-  tenant?: string;
 }
 
 /** The everyday verbs. SmartwareClient and RunClient both implement it, so adapters accept either. */
@@ -116,14 +114,13 @@ export class SmartwareClient implements MemoryApi {
   private readonly shared: Shared;
   private readonly token?: string;
   private readonly getTokenFn?: () => string | Promise<string>;
-  private tenantP: Promise<string> | null;
+  private readonly configuredTenant?: string;
   private meP: Promise<Whoami> | null = null;
-  private readonly tenantGuess: string | Promise<string>;
 
   constructor(opts: ClientOptions);
   /** @internal derived clients (forUser) share transport settings and the degraded de-duplication. */
-  constructor(opts: ClientOptions, shared: Shared, tenantGuess: string | Promise<string>);
-  constructor(opts: ClientOptions, shared?: Shared, tenantGuess?: string | Promise<string>) {
+  constructor(opts: ClientOptions, shared: Shared);
+  constructor(opts: ClientOptions, shared?: Shared) {
     if (!opts || typeof opts.url !== "string" || !opts.url) throw new SmartwareError("invalid_parameter", "url is required");
     if (opts.token === undefined && opts.getToken === undefined) throw new SmartwareError("invalid_parameter", "token or getToken is required");
     if (opts.token !== undefined && opts.getToken !== undefined) throw new SmartwareError("invalid_parameter", "pass token or getToken, not both");
@@ -136,8 +133,7 @@ export class SmartwareClient implements MemoryApi {
     };
     this.token = opts.token;
     this.getTokenFn = opts.getToken;
-    this.tenantP = opts.tenant ? Promise.resolve(opts.tenant) : null;
-    this.tenantGuess = tenantGuess ?? "default";
+    this.configuredTenant = opts.tenant;
     this.advanced = new AdvancedApi(this);
   }
 
@@ -149,53 +145,8 @@ export class SmartwareClient implements MemoryApi {
   }
 
   /** The tenant this client's token belongs to. */
-  tenant(): Promise<string> {
-    if (!this.tenantP) {
-      this.tenantP = this.discoverTenant();
-      this.tenantP.catch(() => { this.tenantP = null; }); // a failed discovery is retried on the next call
-    }
-    return this.tenantP;
-  }
-
-  private async discoverTenant(): Promise<string> {
-    // The gateway checks the path tenant before answering whoami, so discovery starts from a guess: the parent
-    // client's tenant for forUser clients, otherwise "default".
-    try {
-      const me = await this.request<Whoami>("GET", "whoami", { retry: true, verb: "whoami", tenant: await this.tenantGuess });
-      this.meP = Promise.resolve(me);
-      return me.tenant;
-    } catch (e) {
-      if (!(e instanceof SmartwareError && e.code === "forbidden")) throw e;
-      const viaMcp = await this.tenantFromMcp().catch(() => null);
-      if (viaMcp) return viaMcp;
-      throw new SmartwareError("forbidden", "could not discover the tenant for this token; pass `tenant` to the client", e.status, {}, e.requestId);
-    }
-  }
-
-  /** Fallback discovery: the MCP endpoint has no tenant in its path, and its capabilities resource URI names the
-   * token's tenant. Opens a session, lists resources, and closes the session again. */
-  private async tenantFromMcp(): Promise<string | null> {
-    const S = this.shared;
-    const auth = { authorization: `Bearer ${await this.bearer()}` };
-    const post = (body: Json, sid?: string) => S.fetch(`${S.url}/mcp`, { method: "POST", signal: AbortSignal.timeout(S.timeoutMs),
-      headers: { ...auth, "content-type": "application/json", accept: "application/json, text/event-stream", ...(sid ? { "mcp-session-id": sid } : {}) },
-      body: JSON.stringify(body) });
-    const init = await post({ jsonrpc: "2.0", id: 1, method: "initialize",
-      params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "smartware-client", version: "2.0.0" } } });
-    const sid = init.headers.get("mcp-session-id");
-    await init.text();
-    if (!init.ok || !sid) return null;
-    try {
-      const res = await post({ jsonrpc: "2.0", id: 2, method: "resources/list" }, sid);
-      const body = (await res.json()) as Json;
-      for (const r of (body?.result?.resources ?? []) as Json[]) {
-        const m = /^smartware:\/\/([^/]+)\/capabilities$/.exec(String(r.uri ?? ""));
-        if (m) return decodeURIComponent(m[1]!);
-      }
-      return null;
-    } finally {
-      await S.fetch(`${S.url}/mcp`, { method: "DELETE", headers: { ...auth, "mcp-session-id": sid } }).then((r) => r.text(), () => undefined);
-    }
+  async tenant(): Promise<string> {
+    return this.configuredTenant ?? (await this.me()).tenant;
   }
 
   /** Who this client's credentials resolve to (cached). */
@@ -213,8 +164,8 @@ export class SmartwareClient implements MemoryApi {
 
   /** @internal */
   async request<T>(method: "GET" | "POST" | "DELETE", path: string, o: RequestOptions): Promise<T> {
-    const tenant = o.tenant ?? (await this.tenant());
-    let url = `${this.shared.url}/v1/${encodeURIComponent(tenant)}/${path}`;
+    const route = path === "whoami" ? path : `${encodeURIComponent(await this.tenant())}/${path}`;
+    let url = `${this.shared.url}/v1/${route}`;
     if (o.query) {
       const qs = new URLSearchParams();
       for (const [k, v] of Object.entries(o.query)) if (v !== undefined) qs.set(k, String(v));
@@ -385,12 +336,10 @@ export class SmartwareClient implements MemoryApi {
   }
 
   /** A client acting as one user, authenticated by that user's bearer (an OIDC token the gateway verifies).
-   * Nothing about the user is asserted by this client: the gateway maps the token to a principal. Tenant
-   * discovery starts from this client's tenant, where a platform's users usually live. */
+   * Nothing about the user is asserted by this client: the gateway maps the token to a principal. */
   forUser(assertionToken: string): SmartwareClient {
     if (typeof assertionToken !== "string" || !assertionToken) throw new SmartwareError("invalid_parameter", "an assertion token is required");
-    const guess = this.tenantP ? this.tenantP.catch(() => this.tenantGuess) : this.tenantGuess;
-    return new SmartwareClient({ url: this.shared.url, token: assertionToken }, this.shared, guess);
+    return new SmartwareClient({ url: this.shared.url, token: assertionToken }, this.shared);
   }
 }
 

@@ -15,6 +15,7 @@ Safe by construction:
 """
 from __future__ import annotations
 
+import builtins
 import calendar
 import copy
 import datetime as _dt
@@ -23,13 +24,26 @@ import re
 import threading
 import urllib.parse
 import uuid
-from typing import Any
 from collections.abc import Callable, Iterable, Iterator, Sequence
+from typing import Any
 
 from ._http import Transport
-from .errors import InvalidParameterError, NotFoundError, SmartwareError, UnsupportedParameterError, VersionConflictError
-from .types import ContextPack, ForgetResult, Json, Memory, Profile, ProfileItem, RememberResult, Whoami
-import builtins
+from .errors import (
+    InvalidParameterError,
+    NotFoundError,
+    UnsupportedParameterError,
+    VersionConflictError,
+)
+from .types import (
+    ContextPack,
+    ForgetResult,
+    Json,
+    Memory,
+    Profile,
+    ProfileItem,
+    RememberResult,
+    Whoami,
+)
 
 log = logging.getLogger("smartware_client")
 
@@ -43,7 +57,6 @@ REMEMBER_MODES = ("append", "upsert", "supersede", "propose")
 FORGET_MODES = ("retract", "redact", "purge")
 AUDIENCES = ("self", "tenant")
 DEFAULT_RECALL_BUDGET = 2000
-MCP_PROTOCOL = "2025-06-18"
 
 _UNSET: Any = object()
 TimeLike = str | _dt.datetime | None
@@ -134,7 +147,7 @@ class SmartwareClient:
     @property
     def tenant(self) -> str:
         if self._tenant is None:
-            self._tenant = self._discover_tenant()
+            self._tenant = self._whoami().tenant
         return self._tenant
 
     @property
@@ -159,40 +172,11 @@ class SmartwareClient:
                                    tokens=list(d.get("tokens") or []))
             return self._who
 
-    def _discover_tenant(self) -> str:
-        """Find the credential's tenant without being told it.
-
-        The HTTP binding's ``whoami`` sits under ``/v1/{tenant}/``, so it cannot answer this. The MCP binding on the
-        same server can: ``resources/list`` names ``smartware://<tenant>/capabilities``. All three calls are reads.
-        """
-        hdr = {"accept": "application/json, text/event-stream", "mcp-protocol-version": MCP_PROTOCOL}
-        init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {
-            "protocolVersion": MCP_PROTOCOL, "capabilities": {}, "clientInfo": {"name": "smartware-client-python",
-                                                                               "version": "0.1"}}}
-        body, headers = self._t.request("POST", "/mcp", verb="discover-tenant", body=init, retry=True, headers=hdr)
-        sid = headers.get("mcp-session-id")
-        if not sid:
-            raise SmartwareError("internal", "tenant discovery failed: no MCP session; pass tenant= explicitly")
-        try:
-            h2 = dict(hdr, **{"mcp-session-id": sid})
-            res, _ = self._t.request("POST", "/mcp", verb="discover-tenant", retry=True, headers=h2,
-                                     body={"jsonrpc": "2.0", "id": 2, "method": "resources/list", "params": {}})
-            for r in ((res or {}).get("result") or {}).get("resources") or []:
-                uri = r.get("uri", "")
-                if uri.startswith("smartware://") and uri.endswith("/capabilities"):
-                    return uri[len("smartware://"):-len("/capabilities")]
-            raise SmartwareError("internal", "tenant discovery failed; pass tenant= explicitly")
-        finally:
-            try:
-                self._t.request("DELETE", "/mcp", verb="discover-tenant", headers=dict(hdr, **{"mcp-session-id": sid}))
-            except SmartwareError:
-                pass
-
     # ------------------------------------------------------------------ plumbing
     def _call(self, method: str, segs: Sequence[str], verb: str, *, body: Any = None,
               query: dict[str, Any] | None = None, retry: bool = False,
               headers: dict[str, str] | None = None) -> Json:
-        path = "/v1/" + _seg(self.tenant) + "/" + "/".join(_seg(s) for s in segs)
+        path = "/v1/whoami" if segs == ["whoami"] else "/v1/" + _seg(self.tenant) + "/" + "/".join(_seg(s) for s in segs)
         out, _ = self._t.request(method, path, verb=verb, body=body, query=query, retry=retry, headers=headers)
         if isinstance(out, dict):
             deg = out.get("degraded")
@@ -203,7 +187,7 @@ class SmartwareClient:
     def _degraded(self, verb: str, degraded: list[str]) -> None:
         try:
             self._on_degraded(verb, degraded)
-        except Exception:  # noqa: BLE001 - a broken hook must not turn a good response into a failure
+        except Exception:
             log.exception("smartware on_degraded hook raised")
 
     def _next_key(self, step: str | None) -> str | None:
@@ -619,4 +603,4 @@ class Advanced:
         return self._c._call("POST", ["import"], "import", body=body)
 
 
-__all__ = ["SmartwareClient", "Advanced", "ChangeFeed", "MEMORY_INPUT_KEYS", "utc_now"]
+__all__ = ["MEMORY_INPUT_KEYS", "Advanced", "ChangeFeed", "SmartwareClient", "utc_now"]
