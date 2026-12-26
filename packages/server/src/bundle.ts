@@ -18,7 +18,7 @@ const sha256 = (b: Buffer | string) => createHash("sha256").update(b).digest("he
 
 function safeName(name: string): string {
   const n = name.replace(/\\/g, "/");
-  if (!n || n.startsWith("/") || /^[a-zA-Z]:/.test(n) || n.split("/").some((p) => p === ".." || p === "") || n.includes("\0")) {
+  if (!n || n.startsWith("/") || /^[a-zA-Z]:/.test(n) || n.split("/").some((p) => p === "." || p === ".." || p === "") || n.includes("\0")) {
     throw new Error(`unsafe path in bundle: ${JSON.stringify(name)}`);
   }
   return n;
@@ -26,10 +26,18 @@ function safeName(name: string): string {
 
 // ------------------------------------------------------------ zip (stored or deflated entries, no zip64)
 export function writeZip(files: BundleFiles): Buffer {
+  if (files.size > 0xffff) throw new Error("too many files for a zip without zip64");
   const local: Buffer[] = [], central: Buffer[] = [];
-  let off = 0;
+  const names = new Set<string>();
+  let off = 0, total = 0;
   for (const [name0, data] of [...files].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))) {
-    const name = Buffer.from(safeName(name0), "utf8");
+    const normalized = safeName(name0);
+    if (names.has(normalized)) throw new Error(`duplicate entry ${normalized}`);
+    names.add(normalized);
+    const name = Buffer.from(normalized, "utf8");
+    if (name.length > 0xffff) throw new Error("zip entry name too long");
+    total += data.length;
+    if (total > MAX_BUNDLE_BYTES) throw new Error("bundle too large, use smartware backup");
     const comp = deflateRawSync(data, { level: 9 });
     const useDeflate = comp.length < data.length;
     const body = useDeflate ? comp : data;
@@ -53,18 +61,19 @@ export function writeZip(files: BundleFiles): Buffer {
   const end = Buffer.alloc(22);
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.size, 8); end.writeUInt16LE(files.size, 10);
   end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(off, 16);
-  if (files.size > 0xffff) throw new Error("too many files for a zip without zip64");
+  if (off + cd.length + end.length > MAX_BUNDLE_BYTES) throw new Error("bundle too large, use smartware backup");
   return Buffer.concat([...local, cd, end]);
 }
 
 export function readZip(buf: Buffer, maxBytes = MAX_BUNDLE_BYTES): BundleFiles {
   let eocd = -1;
   for (let i = buf.length - 22; i >= Math.max(0, buf.length - 22 - 0xffff); i--) {
-    if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break; }
+    if (buf.readUInt32LE(i) === 0x06054b50 && i + 22 + buf.readUInt16LE(i + 20) === buf.length) { eocd = i; break; }
   }
   if (eocd < 0) throw new Error("not a zip file (no end of central directory)");
   const n = buf.readUInt16LE(eocd + 10), cdOff = buf.readUInt32LE(eocd + 16);
-  if (n > MAX_ENTRIES) throw new Error("too many entries");
+  if (cdOff + buf.readUInt32LE(eocd + 12) !== eocd || eocd + 22 + buf.readUInt16LE(eocd + 20) !== buf.length ||
+      n !== buf.readUInt16LE(eocd + 8)) throw new Error("corrupt zip directory length or count");
   const out: BundleFiles = new Map();
   const spans: Array<[number, number]> = [];
   let p = cdOff, total = 0;
@@ -75,14 +84,18 @@ export function readZip(buf: Buffer, maxBytes = MAX_BUNDLE_BYTES): BundleFiles {
     const clen = buf.readUInt16LE(p + 32), loff = buf.readUInt32LE(p + 42);
     const name = buf.subarray(p + 46, p + 46 + nlen).toString("utf8");
     p += 46 + nlen + xlen + clen;
+    if (p > eocd) throw new Error("corrupt zip entry length");
     if (name.endsWith("/")) continue; // directory entry
     const safe = safeName(name);
     total += usize;
     if (usize > maxBytes || total > maxBytes) throw new Error(`bundle is over ${maxBytes} bytes uncompressed`);
     if (loff + 30 > buf.length || buf.readUInt32LE(loff) !== 0x04034b50) throw new Error("corrupt zip local header");
-    const start = loff + 30 + buf.readUInt16LE(loff + 26) + buf.readUInt16LE(loff + 28);
+    const localLength = buf.readUInt16LE(loff + 26);
+    if (buf.readUInt16LE(loff + 8) !== method || buf.subarray(loff + 30, loff + 30 + localLength).toString("utf8") !== name) {
+      throw new Error("corrupt zip: local entry disagrees with directory");
+    }
+    const start = loff + 30 + localLength + buf.readUInt16LE(loff + 28);
     if (start + csize > cdOff) throw new Error("corrupt zip: an entry runs into the central directory");
-    for (const [a, b] of spans) if (loff < b && start + csize > a) throw new Error("corrupt zip: entries overlap"); // no quoted-overlap bombs
     spans.push([loff, start + csize]);
     const raw = buf.subarray(start, start + csize);
     let data: Buffer;
@@ -93,21 +106,31 @@ export function readZip(buf: Buffer, maxBytes = MAX_BUNDLE_BYTES): BundleFiles {
     if (out.has(safe)) throw new Error(`duplicate entry ${safe}`);
     out.set(safe, data);
   }
+  if (p !== eocd) throw new Error("corrupt zip entry count");
+  spans.sort((a, b) => a[0] - b[0]);
+  for (let i = 1; i < spans.length; i++) if (spans[i]![0] < spans[i - 1]![1]) throw new Error("corrupt zip: entries overlap");
   return out;
 }
 
 // ------------------------------------------------------------ directory or zip
 export function writeBundleFiles(out: string, files: BundleFiles): string {
   const path = resolve(out);
+  mkdirSync(dirname(path), { recursive: true });
   if (/\.(smartware|zip)$/i.test(path)) {
-    mkdirSync(dirname(path), { recursive: true });
-    writeFileSync(path, writeZip(files), { mode: 0o600 });
+    writeFileSync(path, writeZip(files), { mode: 0o600, flag: "wx" });
     return path;
   }
+  let total = 0;
+  for (const [name, data] of files) {
+    safeName(name);
+    total += data.length;
+  }
+  if (files.size > MAX_ENTRIES || total > MAX_BUNDLE_BYTES) throw new Error("bundle too large, use smartware backup");
+  mkdirSync(path, { mode: 0o700 });
   for (const [name, data] of files) {
     const target = join(path, safeName(name));
     mkdirSync(dirname(target), { recursive: true });
-    writeFileSync(target, data, { mode: 0o600 });
+    writeFileSync(target, data, { mode: 0o600, flag: "wx" });
   }
   return path;
 }
@@ -130,7 +153,10 @@ export function readBundleFiles(src: string, maxBytes = MAX_BUNDLE_BYTES): Bundl
       else if (ls.isFile()) {
         total += ls.size;
         if (total > maxBytes) throw new Error(`bundle is over ${maxBytes} bytes`);
-        out.set(safeName(relative(path, full).split(sep).join("/")), readFileSync(full));
+        const name = safeName(relative(path, full).split(sep).join("/"));
+        if (out.has(name)) throw new Error(`duplicate entry ${name}`);
+        if (out.size >= MAX_ENTRIES) throw new Error("too many entries");
+        out.set(name, readFileSync(full));
       }
     }
   };
@@ -184,18 +210,30 @@ export function verifyBundle(files: BundleFiles): Json {
   for (const need of ["memories.jsonl", "edges.jsonl"]) {
     if (typeof listed[need]?.sha256 !== "string") throw new Error(`manifest.json must list ${need} with its sha256`);
   }
+  if (manifest.format !== "smartware-bundle-1") throw new Error("unsupported bundle format");
+  if (typeof manifest.tenant !== "string" || !manifest.tenant) throw new Error("bundle tenant is required");
   for (const [name, want] of Object.entries(listed)) {
     const b = files.get(name);
     if (!b) throw new Error(`manifest lists ${name}, which is missing`);
     if (typeof want?.sha256 !== "string" || sha256(b) !== want.sha256) throw new Error(`${name} does not match its manifest hash`);
   }
+  const count = (name: string) => {
+    const data = files.get(name)!;
+    let rows = 0;
+    for (let i = 0; i < data.length; i++) if (data[i] !== 10 && (!i || data[i - 1] === 10)) rows++;
+    return rows;
+  };
+  const memories = count("memories.jsonl");
+  if (manifest.count !== memories || manifest.counts?.memories !== memories || manifest.counts.edges !== count("edges.jsonl") ||
+      (listed["audit.jsonl"] && manifest.counts.audit !== count("audit.jsonl")) || !Array.isArray(manifest.tombstones) ||
+      manifest.counts.tombstones !== manifest.tombstones.length) throw new Error("bundle counts do not match the manifest");
   return manifest;
 }
 
 export async function importBundle(svc: Service, tenant: string, files: BundleFiles): Promise<Json> {
   const manifest = verifyBundle(files);
   const text = (n: string) => (files.get(n)?.toString("utf8") ?? "").replace(/\n+$/, "");
-  const out = await svc.import({ manifest: { tenant: manifest.tenant ?? tenant, tombstones: manifest.tombstones ?? [] },
+  const out = await svc.import({ manifest: { tenant: manifest.tenant, tombstones: manifest.tombstones },
     "memories.jsonl": text("memories.jsonl"), "edges.jsonl": text("edges.jsonl") }, operator(tenant));
   const { request_id: _r, ...rest } = out;
   return rest;
@@ -211,19 +249,21 @@ export function renderMarkdown(memoriesJsonl: string): Map<string, string> {
   for (const line of memoriesJsonl.split("\n")) {
     if (!line.trim()) continue;
     const r = JSON.parse(line);
-    const key = r.kind === "entity" ? `render/entities/${fileSeg(r.meta?.name ?? r.id)}.md` : `render/threads/${fileSeg(r.thread ?? "")}.md`;
+    const key = r.kind === "entity" ? `entity/${r.id}` : `thread/${r.thread ?? ""}`;
     let g = groups.get(key);
     if (!g) groups.set(key, (g = []));
     g.push(r);
   }
   const out = new Map<string, string>();
   const used = new Set<string>();
-  for (const [key0, recs] of [...groups].sort(([a], [b]) => (a < b ? -1 : 1))) {
-    let key = key0;
-    for (let i = 2; used.has(key); i++) key = key0.replace(/\.md$/, `-${i}.md`);
-    used.add(key);
+  for (const [, recs] of [...groups].sort(([a], [b]) => (a < b ? -1 : 1))) {
+    const entity = recs[0]!.kind === "entity";
+    const thread = entity ? String(recs[0]!.meta?.name ?? recs[0]!.id) : recs[0]!.thread ?? "";
+    const base = `render/${entity ? "entities" : "threads"}/${fileSeg(thread)}`;
+    let key = `${base}.md`;
+    for (let i = 2; used.has(key.toLowerCase()); i++) key = `${base}-${i}.md`;
+    used.add(key.toLowerCase());
     recs.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || String(a.observed_at).localeCompare(String(b.observed_at)) || String(a.id).localeCompare(String(b.id)));
-    const thread = recs[0].kind === "entity" ? recs[0].meta?.name ?? recs[0].id : recs[0].thread ?? "";
     const lines = ["---", `thread: ${JSON.stringify(thread)}`, `records: ${recs.length}`, "---", ""];
     for (const r of recs) {
       const { content, ...fields } = r;

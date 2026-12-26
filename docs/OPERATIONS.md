@@ -80,7 +80,8 @@ well. Restoring one tenant elsewhere: `smartware export` / `smartware import` (b
 - Bundles move one tenant between engines losslessly (M62): `smartware export --store smartware.db --tenant acme --out acme.smartware
   [--render]` writes a zip (or a directory, without the `.smartware` suffix) with `manifest.json` (counts, sha256 of every
   file, capabilities), `memories.jsonl`, `edges.jsonl`, `audit.jsonl` and, with `--render`, a Markdown view per thread
-  and entity. `smartware import acme.smartware --store other.db --tenant acme` checks the file hashes before writing anything (they catch a damaged or truncated file; they are not a signature, so import only bundles you trust). Over
+  and entity. Use a new destination for each export. The CLI refuses existing files and directories.
+  `smartware import acme.smartware --store other.db --tenant acme` checks the file hashes before writing anything (they catch a damaged or truncated file; they are not a signature, so import only bundles you trust). Over
   HTTP: `GET /v1/<tenant>/export`, `POST /v1/<tenant>/import` as a tenant admin.
 - From other projects: `smartware import-from mcp-memory memory.json|mem0 export.json|letta agent.af --tenant acme --as
   alice [--readers tenant]`. Records belong to `--as` and are readable by them only unless `--readers` widens it;

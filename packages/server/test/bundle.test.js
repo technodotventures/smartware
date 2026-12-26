@@ -6,7 +6,7 @@ import { mkdtempSync, readFileSync, writeFileSync, existsSync, symlinkSync, mkdi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HashingEncoder, Principal, Service, SqliteStore } from "@technodotventures/smartware-core";
-import { exportBundle, importBundle, readBundleFiles, readZip, writeBundleFiles, writeZip } from "../dist/bundle.js";
+import { exportBundle, importBundle, readBundleFiles, readZip, renderMarkdown, writeBundleFiles, writeZip } from "../dist/bundle.js";
 import { importLetta, importMcpMemory, importMem0 } from "../dist/importers.js";
 
 const enc = new HashingEncoder();
@@ -72,6 +72,38 @@ test("export to .smartware and to a directory, import into another store, export
     s2.close();
   }
   s1.close();
+});
+
+test("export never overwrites a previous snapshot, even with another format", () => {
+  const d = dir();
+  for (const name of ["snapshot", "snapshot.smartware"]) {
+    const path = join(d, name);
+    writeBundleFiles(path, new Map([["record", Buffer.from("original")]]));
+    assert.throws(() => writeBundleFiles(path, new Map([["record", Buffer.from("changed")]])), /exist/i);
+    assert.equal(readBundleFiles(path).get("record").toString(), "original");
+  }
+});
+
+test("distinct threads and entities render separately even when their filenames collide", () => {
+  const records = ["A/B", "A B", "a_b", "a_b-2", "😀", ""].map((thread, id) => ({ id, thread, content: "test" }));
+  records.push(...["a", "b"].map(id => ({ id, kind: "entity", meta: { name: "Alex" }, content: "test" })));
+  const files = renderMarkdown(records.map(r => JSON.stringify(r)).join("\n"));
+  assert.equal(new Set([...files.keys()].map(k => k.toLowerCase())).size, records.length);
+  for (const text of files.values()) assert.match(text, /records: 1\n/);
+});
+
+test("inconsistent manifest metadata fails before import", async () => {
+  const source = open(null), destination = open(null);
+  await seed(source);
+  const files = await exportBundle(source, "acme");
+  const man = JSON.parse(files.get("manifest.json"));
+  for (const change of [{ tenant: null }, { format: "wrong" }, { count: 0 }, { counts: {} }, { tombstones: [] }]) {
+    files.set("manifest.json", Buffer.from(JSON.stringify({ ...man, ...change })));
+    await assert.rejects(importBundle(destination, "acme", files));
+    assert.equal(destination.engine.mem.size, 0);
+  }
+  await source.close();
+  await destination.close();
 });
 
 test("a tampered bundle is refused before anything is written", async () => {
