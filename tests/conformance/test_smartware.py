@@ -105,7 +105,9 @@ class L1Core(unittest.TestCase):
                     {"memories": [ev("blocked text", meta={"allow_reingest": True})]}):
             with self.assertRaises(SmartwareError):
                 self.s.remember(bad, ALICE)
-        self.s.remember({"memories": [ev("blocked text")], "allow_reingest": True}, ALICE)
+        restored = self.s.remember({"memories": [ev("blocked text")], "allow_reingest": True}, ALICE)
+        self.assertEqual(self.s.get(restored["ids"], ALICE)["memories"][0]["status"], "active")
+        self.assertEqual(self.s.remember(request, ALICE)["ids"], ["blocked"])
 
     def test_version_guard_cannot_recreate_missing_records_or_partially_write(self):
         self.s.remember({"memories": [ev("original", id="one")]}, ALICE)

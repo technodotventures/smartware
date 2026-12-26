@@ -183,9 +183,9 @@ class Engine:
             self.order.append(m.id)
             self.tcount[m.tenant] += 1
             self._has_expiry |= m.expires_at is not None
-            if h is not None:
+            if m.status != "retracted" and h is not None:
                 self._hash[h] = m.id
-            if ik or h is None:
+            if m.status != "retracted" and (ik or h is None):
                 self._hash.setdefault(m.dedup_key(writer), m.id)
             if m.claim is not None and m.kind not in ("event", "document"):
                 if chain_only:
@@ -208,7 +208,7 @@ class Engine:
         acl, labels = None, set()
         for s in d.derived_from:
             sm = self.mem.get(s)
-            if sm is None:
+            if sm is None or sm.tenant != d.tenant:
                 continue
             if sm.readers is not None:
                 acl = set(sm.readers) if acl is None else acl & set(sm.readers)
@@ -284,26 +284,33 @@ class Engine:
                 if self.mem[j].superseded_by == i and j not in y.supersedes:
                     y.supersedes.append(j)
 
-    def reclose(self, mem_id: str) -> list[str]:
-        """Re-apply provenance-closed ACL and sensitivity labels to everything derived (transitively) from mem_id."""
-        changed, frontier, seen = [], [mem_id], set()
+    def reclose(self, tenant: str, sources: list[str]):
+        """Revisit a child when any source changes. Readers only narrow, sensitive labels only accumulate."""
+        if not sources:
+            return
+        dependents = defaultdict(list)
+        for m in self.mem.values():
+            if m.tenant == tenant:
+                for parent in m.derived_from:
+                    dependents[parent].append(m)
+        changed, frontier = {}, list(sources)
         while frontier:
-            cur = frontier.pop()
-            for d in self.mem.values():
-                if cur not in d.derived_from or d.id in seen:
-                    continue
-                seen.add(d.id)
+            for d in dependents.get(frontier.pop(), []):
                 acl, labels = self._closure(d)
                 new = d.readers if acl is None else frozenset(acl if d.readers is None else set(d.readers) & acl)
                 new_labels = sorted(set(d.labels) | labels)
-                if new != d.readers or new_labels != sorted(d.labels):
-                    d.readers, d.labels = new, new_labels
-                    d.version += 1
-                    changed.append(d.id)
+                if new == d.readers and new_labels == sorted(d.labels):
+                    continue
+                d.readers, d.labels = new, new_labels
+                changed[d.id] = d
                 frontier.append(d.id)
-        m = self.mem.get(mem_id)
-        self.touch(m.tenant if m else None)
-        return changed
+        if changed:
+            self._hash = {k: v for k, v in self._hash.items() if v not in changed}
+            for d in changed.values():
+                d.version += 1
+                if d.status != "retracted":
+                    self._hash.setdefault(d.dedup_key(d.meta["_creator"]), d.id)
+            self.touch(tenant)
 
     def apply_forget(self, hit: list[str], mode: str, principal: Principal, reason: str):
         """Apply the same validated cascade plan used for the dry run, once per record."""
@@ -311,8 +318,10 @@ class Engine:
             return
         chain_keys = {(self.mem[i].tenant, self.mem[i].claim.key()) for i in hit
                       if i in self.mem and self.mem[i].claim is not None}  # before a purge removes them
+        removed = set(hit)
+        self._hash = {k: v for k, v in self._hash.items() if v not in removed}
         if mode in ("purge", "redact"):
-            self.unchain(set(hit))
+            self.unchain(removed)
         for i in hit:
             m = self.mem.get(i)
             if not m:
@@ -321,8 +330,6 @@ class Engine:
                 del self.mem[i]
                 self.order.remove(i)
                 self.tcount[m.tenant] -= 1
-                for k in [k for k, v in self._hash.items() if v == i]:
-                    del self._hash[k]
                 self._forget_cached_text(m.content)
             else:
                 m.status = "retracted"

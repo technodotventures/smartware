@@ -340,8 +340,8 @@ export class Engine {
       this.appendOrder(m);
       this.tcount.set(m.tenant, (this.tcount.get(m.tenant) ?? 0) + 1);
       this.hasExpiry ||= m.expires_at !== null;
-      if (h !== null) this.hashSet(h, m.id);
-      if ((ik || h === null) && !this.hash.has(dedupKey(m, writer))) this.hashSet(dedupKey(m, writer), m.id);
+      if (m.status !== "retracted" && h !== null) this.hashSet(h, m.id);
+      if (m.status !== "retracted" && (ik || h === null) && !this.hash.has(dedupKey(m, writer))) this.hashSet(dedupKey(m, writer), m.id);
       this.dirty(m.id);
       const part = this.parts.get(m.tenant);
       if (part && !this.dirtyParts.has(m.tenant)) {
@@ -374,7 +374,7 @@ export class Engine {
     const labels = new Set<string>();
     for (const s of d.derived_from) {
       const sm = this.mem.get(s);
-      if (!sm) continue;
+      if (!sm || sm.tenant !== d.tenant) continue;
       const rd = sm.readers;
       if (rd !== null) acl = acl === null ? new Set<string>(rd) : new Set<string>([...acl].filter((x: string) => rd.has(x)));
       for (const l of sm.labels) if (SENSITIVE.includes(l)) labels.add(l);
@@ -462,31 +462,40 @@ export class Engine {
     }
   }
 
-  /** Re-apply provenance-closed ACL and sensitivity labels to everything derived (transitively) from memId. */
-  reclose(memId: string): string[] {
-    const changed: string[] = [];
-    const frontier = [memId];
-    const seen = new Set<string>();
+  /** Restrictions only narrow. Revisit a child when any source changes, even through a longer path. */
+  reclose(tenant: string, sources: string[]) {
+    if (!sources.length) return;
+    const dependents = new Map<string, Memory[]>();
+    for (const id of this.order.get(tenant) ?? []) {
+      const m = this.mem.get(id)!;
+      for (const parent of m.derived_from) {
+        let children = dependents.get(parent);
+        if (!children) dependents.set(parent, (children = []));
+        children.push(m);
+      }
+    }
+    const changed = new Set<Memory>();
+    const frontier = [...sources];
     while (frontier.length) {
-      const cur = frontier.pop()!;
-      for (const d of this.mem.values()) {
-        if (!d.derived_from.includes(cur) || seen.has(d.id)) continue;
-        seen.add(d.id);
+      for (const d of dependents.get(frontier.pop()!) ?? []) {
         const [acl, labels] = this.closure(d);
-        const nw = acl === null ? d.readers : new Set(d.readers === null ? acl : [...d.readers].filter((x) => acl.has(x)));
-        const newLabels = [...new Set([...d.labels, ...labels])].sort();
-        const same = setEq(nw, d.readers) && newLabels.join("\0") === [...d.labels].sort().join("\0");
-        if (!same) {
-          d.readers = nw; d.labels = newLabels; d.version++;
-          this.dirty(d.id);
-          changed.push(d.id);
-        }
+        const readers = acl === null ? d.readers : new Set(d.readers === null ? acl : [...d.readers].filter((x) => acl.has(x)));
+        const nextLabels = [...new Set([...d.labels, ...labels])].sort();
+        if (setEq(readers, d.readers) && nextLabels.join("\0") === [...d.labels].sort().join("\0")) continue;
+        d.readers = readers;
+        d.labels = nextLabels;
+        changed.add(d);
         frontier.push(d.id);
       }
     }
-    const m = this.mem.get(memId);
-    this.touch(m ? m.tenant : null);
-    return changed;
+    for (const d of changed) {
+      d.version++;
+      this.dirty(d.id);
+      this.dropHashes(d.id);
+      const key = dedupKey(d, d.meta._creator);
+      if (d.status !== "retracted" && !this.hash.has(key)) this.hashSet(key, d.id);
+    }
+    if (changed.size) this.touch(tenant);
   }
 
   /** Apply the single validated cascade plan used by the service for both preview and mutation. */
@@ -501,6 +510,7 @@ export class Engine {
     for (const i of hit) {
       const m = this.mem.get(i);
       if (!m) continue;
+      this.dropHashes(i);
       if (mode === "purge" || mode === "redact") {
         const texts = this.textsFor(m);
         this.enc.forget?.(m.content);
@@ -511,7 +521,6 @@ export class Engine {
         this.mem.delete(i);
         this.removeOrder(i, m.tenant);
         this.tcount.set(m.tenant, (this.tcount.get(m.tenant) ?? 0) - 1);
-        this.dropHashes(i);
         this.journal.deleted.add(i);
         this.journal.mem.delete(i);
       } else {

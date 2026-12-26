@@ -530,7 +530,7 @@ class Service:
             if existing is not None:
                 for k in stale:
                     self.engine.resolve_chain(k)
-                self.engine.reclose(m.id)
+                self.engine.reclose(t, [m.id])
             out += ids
             self._log("remember", ids[0], principal)
         if key is not None:
@@ -1072,6 +1072,7 @@ class Service:
                 n += 1
                 if m.claim is not None:
                     keys.add((t, m.claim.key()))
+        self.engine.reclose(t, [m.id for m in built])
         for k in keys:
             self.engine.resolve_chain(k)
         for e in edge_rows:

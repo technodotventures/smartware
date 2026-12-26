@@ -932,7 +932,7 @@ export class Service {
       if (existing && (ids.length !== 1 || ids[0] !== m.id)) throw new Error("upsert must store the record under its own id");
       if (existing) {
         for (const k of stale) E.resolveChain(k);
-        E.reclose(m.id);
+        E.reclose(t, [m.id]);
       }
       out.push(...ids);
       this.log("remember", ids[0]!, pr);
@@ -1647,6 +1647,7 @@ export class Service {
           if (m.claim) keys.add(t + "\0" + claimKey(m.claim));
         }
       }
+      E.reclose(t, [...incoming]);
       for (const k of keys) E.resolveChain(k);
       for (const e0 of edgeRows) {
         const e: Json = { ...e0, from: conv(e0.from), to: conv(e0.to) };
