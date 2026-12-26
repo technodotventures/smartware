@@ -1,8 +1,8 @@
 # Smartware
 
-**The first-ever self-improving memory protocol for agents and apps.**
+**A memory protocol for agents and apps.**
 
-Memory that stays current, respects permissions and fits the context window. Built by agents, and better every week.
+Memory that stays current, respects permissions and fits the context window.
 Website: [smartware.software](https://smartware.software)
 
 <a href="https://smartware.software"><img src="docs/badges/remembers-dark.svg" alt="Remembers with Smartware" height="28"></a>
@@ -11,9 +11,6 @@ Website: [smartware.software](https://smartware.software)
 Memory and context for AI agents and SaaS platforms, shipped as a kit: a protocol, a production engine, one server
 binary, typed clients, adapters for the memory APIs projects already call, connectors that carry source permissions
 into memory, and the tools to prove all of it on your own data.
-
-Smartware 2.0 is a rebuild from scratch. The earlier code (v0.8.1 and before) lives on at
-[technodotventures/smartware-legacy](https://github.com/technodotventures/smartware-legacy).
 
 What makes it different, in one line each:
 - **Admissibility before ranking.** Recall over a store returns exactly what it would over the same store with every
@@ -34,21 +31,25 @@ What makes it different, in one line each:
 | 3. Govern | 1 day | Turn on [connectors](packages/connectors) so source permissions flow into readers; multi-tenant; audit; `smartware doctor --principals` | L3 |
 | 4. Adapt | 1 week | Reflect jobs, feedback, profile budgets, scheduled bundle exports | L4 |
 
-**Install a pinned version and check it** (never a bare `npx`; nothing runs at install time):
+**Run from a checkout** with Bun 1.5 or later. Use the CLI from the repository root.
 
 ```bash
-npm install --global --ignore-scripts smartware@2.0.0     # in a project: npm install --save-exact --ignore-scripts ...
-npm view smartware@2.0.0 dist.integrity   # must equal the line for smartware-2.0.0.tgz in the release's INTEGRITY file
-npm audit signatures                        # registry signatures and provenance: built by this repo's release workflow
+bun install --frozen-lockfile --ignore-scripts
+bun run build
+bun packages/server/bin/smartware.js doctor --self
+bun packages/server/bin/smartware.js serve
 ```
 
-Each release publishes `INTEGRITY` (the sha512 of every package tarball, as npm records it), `SHA256SUMS` of every
-published file and a CycloneDX SBOM. The packages have no third-party runtime dependencies.
+For the commands below, `smartware` means `bun packages/server/bin/smartware.js` or the CLI from a verified release.
+For a published version, compare `bun pm view smartware@<version> dist.integrity` with the release's `INTEGRITY`
+entry before installing with `bun add --global --ignore-scripts smartware@<version>`. Each release includes
+SHA-256 checksums for the packed files and a CycloneDX SBOM.
 
-**MCP (Claude, Cursor, Hermes, OpenClaw, any MCP client), local:**
+**Local MCP** requires a client supporting [2026-07-28](spec/Smartware-0.1.md#81-mcp-binding).
+Set the absolute path to your checkout in the client configuration.
 
 ```json
-{ "mcpServers": { "memory": { "command": "smartware", "args": ["serve", "--store", "/Users/you/.smartware/smartware.db"],
+{ "mcpServers": { "memory": { "command": "bun", "args": ["/path/to/smartware/packages/server/bin/smartware.js", "serve", "--store", "/Users/you/.smartware/smartware.db"],
   "env": { "SMARTWARE_PRINCIPAL": "you", "SMARTWARE_TENANT": "personal" } } } }
 ```
 
@@ -87,7 +88,9 @@ data. Moving out: `smartware export --tenant <t> --out acme.smartware` writes a 
 | Oracle | [smartware/](smartware) | The Python reference engine: the specification the product engine is tested against |
 | Benchmark | [bench/](bench), [baselines/](baselines), [results/](results) | Smartware Bench and LLM-free re-implementations of 15 memory systems |
 
-## How it is verified
+## Verification and published measurements
+
+The linked benchmark reports describe the versions and evaluation settings used for those runs.
 
 - **Parity with the oracle**: 100% identical packs on LoCoMo test (1,152 questions, three ranker configurations) and on
   LongMemEval-S; the oracle's own conformance suite passes against the product engine; one store file is shared by
@@ -118,8 +121,7 @@ bun run check:release         # the release gate
 git config core.hooksPath tools/hooks
 ```
 
-Licence: Apache-2.0 (see LICENSE and NOTICE). Status against the implementation design doc:
-[docs/STATUS.md](docs/STATUS.md).
+Licensed under Apache-2.0. See LICENSE and NOTICE.
 
 The website lives in [`docs/`](docs/) (`index.html`, served by GitHub Pages); the guides beside it are plain Markdown.
 Built by [Techno Ventures](https://techno.ventures).

@@ -1,7 +1,7 @@
 # @technodotventures/smartware-core
 
 The Smartware engine: admissibility-first recall over a single SQLite file, with zero runtime dependencies (SQLite comes
-from Node's built-in `node:sqlite`, Node 22.13 or later).
+from `node:sqlite` on Bun 1.5+ or Node 22.13+).
 
 ```ts
 import { Service, SqliteStore, Principal, loadEncoder, chooseRanker } from "@technodotventures/smartware-core";

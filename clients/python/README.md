@@ -193,7 +193,7 @@ relying on it**.
 ## Tests
 
 The tests start a real server (`smartware serve --http 0 --memory`) per test class, with its own keys file, and stop it
-afterwards. They need Node 22 and the built server in `packages/server`.
+afterwards. They need Bun 1.5+ and the built server in `packages/server`.
 
 ```
 cd clients/python

@@ -1,6 +1,6 @@
 # OpenClaw
 
-OpenClaw agents run in swarms, so identity matters more than usual: every agent gets its own key, and the server decides who each agent is (server-anchored sessions), never the agent's own `actor_id`.
+OpenClaw agents run in swarms, so identity matters more than usual: every agent gets its own key, and the server decides who each agent is from each request’s credentials, never the agent's own `actor_id`.
 
 ```
 smartware keys add --keys keys.json --id openclaw-planner --tenant studio --groups swarm --write-scope agents/openclaw/planner

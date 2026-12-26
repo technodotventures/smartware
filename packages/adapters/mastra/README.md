@@ -24,6 +24,7 @@ const memory = new SmartwareClient({ url: process.env.SMARTWARE_URL, token: proc
 const { input, output } = memoryProcessors(memory, { resourceScope: "users", profileBudget: 300 });
 
 export const agent = new Agent({
+  id: "assistant",
   name: "assistant",
   instructions: "Use memory_recall before answering anything that may depend on the past.",
   model,

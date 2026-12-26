@@ -74,7 +74,7 @@ import { query, tool, createSdkMcpServer } from "@anthropic-ai/claude-agent-sdk"
 import { z } from "zod";
 import { claudeAgentTools, claudeAgentHooks, recordTurn } from "@technodotventures/smartware-ai-sdk";
 
-const server = createSdkMcpServer({ name: "memory", version: "0.2.0", tools: claudeAgentTools(memory, tool, z) });
+const server = createSdkMcpServer({ name: "memory", version: "2.0.0", tools: claudeAgentTools(memory, tool, z) });
 for await (const msg of query({ prompt, options: {
   mcpServers: { memory: server },
   hooks: claudeAgentHooks(memory, { thread: sessionId }),   // recall into additionalContext, record the prompt

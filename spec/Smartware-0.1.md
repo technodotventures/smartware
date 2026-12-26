@@ -250,7 +250,7 @@ Extraction is a reflect job over named messages (`kinds` any of `fact`, `prefere
 
 ### 4.7 changes and subscriptions
 
-`changes(cursor)` returns an ordered, gap-free feed `{cursor, op, id, version, status}` per tenant. Subscriptions are per session, fire only on real change, and never deliver records the subscriber cannot read.
+`changes(cursor)` returns an ordered, gap-free feed `{cursor, op, id, version, status}` per tenant. Subscriptions are per listen request, fire only on real change, and never deliver records the subscriber cannot read.
 
 ## 5. Recall semantics (normative)
 
@@ -349,24 +349,23 @@ Every write, forget, approval and ACL change is appended to a tenant audit log `
 
 ### 8.1 MCP binding
 
-Smartware over MCP maps verbs to tools with JSON Schema `inputSchema` and `outputSchema` returning `structuredContent` plus a text rendering:
+Smartware uses [MCP 2026-07-28](https://modelcontextprotocol.io/specification/2026-07-28/changelog).
+Each request carries `params._meta` with `"io.modelcontextprotocol/protocolVersion": "2026-07-28"` and
+`"io.modelcontextprotocol/clientCapabilities": {}` or the client's advertised capabilities. Use `server/discover`
+for capabilities and instructions. Tool definitions and annotations are published in [the schema pack](../schema/mcp-tools.json).
 
-| Tool | Annotations |
-|---|---|
-| `smartware_recall` | `readOnlyHint, idempotentHint` |
-| `smartware_profile` | `readOnlyHint, idempotentHint` |
-| `smartware_remember` | `idempotentHint` |
-| `smartware_forget` | `destructiveHint` (engine SHOULD confirm through elicitation) |
-| `smartware_feedback`, `smartware_link`, `smartware_reflect` | — |
-| `smartware_history`, `smartware_get`, `smartware_neighbours` | `readOnlyHint` |
-
-- Resources: `smartware://{tenant}/mem/{id}`, `smartware://{tenant}/thread/{thread}`, `smartware://{tenant}/entity/{key}`, `smartware://{tenant}/profile/{subject}` with resource templates and completions (entity names). Recall MAY return `resource_link` blocks instead of full bodies when `granularity: thread` would exceed the budget.
-- Content annotations: `priority` = normalised score, `lastModified` = `observed_at`, `audience: ["assistant"]`.
-- Subscriptions: per MCP session, `notifications/resources/updated` only on real change, ACL-filtered.
-- Sampling: engines MAY ask the client's model to extract facts or write observations (`reflect`), so no server-side model key is needed. Outputs are `origin: extracted` with `derived_from`.
-- Tasks: `remember` with `wait: accepted`, `reflect` and `import` return MCP tasks with progress notifications.
-- Server `instructions` carry the memory policy (when to recall, what to store, what never to store) instead of a README.
-- Principal binding comes from the authenticated MCP session (Streamable HTTP + OAuth), never from tool arguments.
+- **Identity** comes from the configured stdio principal or the authenticated HTTP request. HTTP clients POST
+  to `/mcp`, accept both `application/json` and `text/event-stream`, and send `MCP-Protocol-Version` and
+  `Mcp-Method` matching the body. `Mcp-Name` carries the name for `tools/call` or `prompts/get` and the URI for `resources/read`.
+- **Tools** return text and structured content. The safe set includes recall, remember, forget, profile, history,
+  get and neighbours. The full set also exposes feedback and reflect. Use `idempotency_key` for retries of remember.
+- **Confirmation** uses `resultType: "input_required"` when form elicitation is advertised. Resubmit the same call
+  with the returned `requestState` and the user's `inputResponses`. Confirmation state is single-use.
+- **Resources** include `smartware://{tenant}/capabilities`, `smartware://{tenant}/mem/{id}` and
+  `smartware://{tenant}/thread/{thread}`. Percent-encode each variable separately.
+- **Subscriptions** use `subscriptions/listen` with `notifications.resourceSubscriptions`. The server acknowledges
+  the subscription and sends `notifications/resources/updated` for changes visible to the principal.
+- **Jobs** are scoped to the requesting principal. Read job status through the HTTP binding.
 
 ### 8.2 HTTP binding
 
@@ -382,7 +381,7 @@ An Smartware bundle is a directory or `.smartware` zip containing `manifest.json
 |---|---|---|
 | L1 | Core | Record model, `remember`, `recall` (lexical + dense, independent nomination), `get`, `forget(retract)`, idempotency, budget cap, `capabilities`, unknown-parameter rejection |
 | L2 | Temporal | `observed_at`/`event_time`/validity, `as_of`, `known_at`, explicit supersession with links, `history`, relative-time resolution |
-| L3 | Governed | Pre-ranking admissibility on every channel and verb, removal equivalence, provenance-closed ACL, read/write separation, redact with cascade, `dry_run`, audit, per-session subscriptions |
+| L3 | Governed | Pre-ranking admissibility on every channel and verb, removal equivalence, provenance-closed ACL, read/write separation, redact with cascade, `dry_run`, audit, per-request subscriptions |
 | L4 | Adaptive | `reflect` jobs with lineage, `feedback` incl. draft→final, `profile` with budget, rule proposals via `draft`, bundle export/import round-trip |
 
 `spec/MUSTS.md` lists every requirement in this document with its stable id, level and the conformance tests (`tests/conformance/`) that check it, and marks requirements without a test as untested. An engine claims a level only if it passes every test at that level, and MUST NOT claim a level containing a MUST it knowingly violates. [M65]

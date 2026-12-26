@@ -11,9 +11,9 @@ Report vulnerabilities privately to security@techno.ventures (placeholder addres
 - **Secrets in content.** Text that looks like a credential is labelled `secret` on write and is not recalled without an explicit request and the `label:secret` token. This is a safety net, not a guarantee: do not paste credentials into chats.
 
 ## Supply chain
-- No npm lifecycle scripts in any package, no third-party runtime dependencies, SQLite from the Node runtime (nothing compiles on install). `tools/release-check.mjs` enforces this, scans for the 2026 payload signatures and over-long lines, and writes an SBOM and checksums. CI runs it on every push; `tools/hooks/pre-push` runs it before every push.
+- No npm lifecycle scripts in any package, no third-party runtime dependencies, SQLite from the Bun or Node runtime (nothing compiles on install). `tools/release-check.mjs` enforces this, scans for the 2026 payload signatures and over-long lines, and writes an SBOM and checksums when given `--out <directory>`. CI runs it on every push; `tools/hooks/pre-push` runs it before every push.
 - Releases are staged only from tags through npm trusted publishing with provenance, behind a reviewed `release` environment, and each staged version stays private until a maintainer approves it with a security key. There are no long-lived npm tokens.
-- Install a pinned version and check its published checksum: `npm install smartware@2.0.0 --ignore-scripts`, then compare against `SHA256SUMS` from the release.
+- Compare `bun pm view smartware@<version> dist.integrity` with the release’s `INTEGRITY` entry before installing a published version with `bun add --exact --ignore-scripts smartware@<version>`.
 
 ## Repository settings checklist (one-off, by an owner)
 - Secret scanning and push protection on at creation.

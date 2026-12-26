@@ -2,7 +2,7 @@
 
 Connectors carry source permissions into memory. This package has the connector SDK, two built-in connectors
 (a Markdown vault and Slack), and a test kit that proves a connector does not leak. It has no third-party
-dependencies and no install scripts. It needs Node 22.13 or later.
+dependencies and no install scripts. It runs on Bun 1.5+ or Node 22.13+.
 
 ```js
 import { sync, vaultConnector } from "@technodotventures/smartware-connectors";

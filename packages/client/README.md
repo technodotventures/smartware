@@ -1,6 +1,6 @@
 # @technodotventures/smartware-client
 
-A typed HTTP client for Smartware memory. Zero dependencies, Node 22.13 or later (it uses the global `fetch`, so it also
+A typed HTTP client for Smartware memory. Zero dependencies, Bun 1.5+ or Node 22.13+ (it uses the global `fetch`, so it also
 runs in browsers and edge runtimes).
 
 It is built so the safe thing is the easy thing:
