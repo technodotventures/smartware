@@ -99,7 +99,7 @@ test("the CLI exports and imports bundles", () => {
   });
 });
 
-test("import-from mcp-memory: entities, observations and relations as the toolset writes them; re-import adds only what is new", async () => {
+test("import-from mcp-memory: entities, observations and relations; re-import adds only what is new", async () => {
   const s = open(null);
   const alice = new Principal("alice", [], "acme");
   const lines = [
@@ -134,7 +134,7 @@ test("import-from mcp-memory: entities, observations and relations as the toolse
   assert.equal(r4.created_relations, 1);
 });
 
-test("import-from mem0: memories land in the shim's scopes, private by default, idempotent", async () => {
+test("import-from mem0: memories land in user, agent and run scopes, private by default, idempotent", async () => {
   const s = open(null);
   const alice = new Principal("alice", [], "acme");
   const exp = { results: [

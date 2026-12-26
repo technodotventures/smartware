@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "smartware-client"
 version = "2.0.0"
-description = "Python client for the Smartware memory protocol, with LangGraph, mem0 and Letta adapters"
+description = "Python client for the Smartware memory protocol, with LangGraph and Letta adapters"
 readme = "README.md"
 requires-python = ">=3.11"
 license = "Apache-2.0"

@@ -53,7 +53,7 @@ const openapi = {
   },
 };
 out["schema/openapi.json"] = openapi;
-out["schema/mcp-tools.json"] = { note: "MCP tool definitions by toolset (smartware serve --tools safe|full|mcp-memory)", tools: TOOLS };
+out["schema/mcp-tools.json"] = { note: "MCP tool definitions by toolset (smartware serve --tools safe|full)", tools: TOOLS };
 
 let drift = 0;
 for (const [path, obj] of Object.entries(out)) {

@@ -21,5 +21,3 @@ Hosted memory over Streamable HTTP (the principal comes from the OAuth token, ne
 ```
 
 Add to CLAUDE.md or the project instructions: "Use the memory tools as described in the `memory_policy` prompt." The default `safe` toolset has recall, get, neighbours, remember, forget, profile and history, with no fields that change who can read a memory.
-
-Already using the reference MCP memory server? Run `smartware serve --tools safe,mcp-memory` and the nine knowledge-graph tools keep working, now with ranked search and access control.

@@ -68,9 +68,7 @@ await memory.remember("Alice prefers oat-milk flat whites", { kind: "preference"
 const pack = await memory.recall("What coffee does Alice like?", { budgetTokens: 1500 });
 ```
 
-Already on another memory API? Keep your code: the [MCP memory server tools](policy/claude.md) (`--tools mcp-memory`),
-a [mem0-compatible REST API](docs/OPERATIONS.md#mem0-compatible-rest) at `/mem0`, the mem0 Python class, a LangGraph
-store (JS and Python), Vercel AI SDK middleware, Mastra tools and processors, and a Letta `.af` importer.
+Adapters include LangGraph stores, Vercel AI SDK middleware, Mastra tools and processors, and a Letta importer.
 Moving in: `smartware import-from mcp-memory|mem0|letta <file> --tenant <t> --as <user>` reads the other project's file as
 data. Moving out: `smartware export --tenant <t> --out acme.smartware` writes a lossless bundle any Smartware engine can import.
 
@@ -83,7 +81,7 @@ data. Moving out: `smartware export --tenant <t> --out acme.smartware` writes a 
 | Engine | [packages/core](packages/core) | TypeScript engine on Bun or Node with built-in SQLite. Zero runtime dependencies |
 | Server | [packages/server](packages/server) | `smartware`: serve, doctor, eval, keys, backup, export, import, import-from |
 | Clients | [packages/client](packages/client), [clients/python](clients/python) | Typed clients; identity is never an argument |
-| Adapters | [packages/adapters](packages/adapters) | tools, mastra, langgraph, ai-sdk; Python: LangGraph, mem0, Letta |
+| Adapters | [packages/adapters](packages/adapters) | tools, mastra, langgraph, ai-sdk; Python: LangGraph, Letta |
 | Connectors | [packages/connectors](packages/connectors) | SDK, Markdown vault, Slack, ACL replay test kit |
 | Policy pack | [policy/](policy) | Memory instructions for agents, also served as the MCP prompt `memory_policy` |
 | Oracle | [smartware/](smartware) | The Python reference engine: the specification the product engine is tested against |

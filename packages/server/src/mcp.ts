@@ -7,8 +7,6 @@
 //               elicitation) or, with rules: "user-stated", when they cite the user's own message they were stated
 //               in; otherwise they go in as drafts that need approval. Rules and preferences load on_scope.
 //   full        every verb with every field (trusted local use).
-//   mcp-memory  the reference MCP memory server's nine tools (entities, relations, observations), mapped onto Smartware
-//               records and edges, so existing client configs keep working.
 import { readFileSync } from "node:fs";
 import { Principal, type Service, SmartwareError } from "@technodotventures/smartware-core";
 
@@ -89,27 +87,7 @@ export const TOOLS: Tool[] = [
     annotations: { readOnlyHint: false, idempotentHint: false } },
   { name: "smartware_reflect", title: "Reflect", set: ["full"], description: "Consolidate threads into summaries with lineage.",
     inputSchema: obj({ threads: strArr }, []), annotations: { readOnlyHint: false, idempotentHint: true } },
-  // ---- reference MCP memory server compatibility
-  ...memoryCompatTools(),
 ];
-
-function memoryCompatTools(): Tool[] {
-  const entity = obj({ name: str, entityType: str, observations: strArr }, ["name", "entityType", "observations"]);
-  const relation = obj({ from: str, to: str, relationType: str }, ["from", "to", "relationType"]);
-  const t = (name: string, description: string, inputSchema: Json, ro: boolean, destructive = false): Tool =>
-    ({ name, title: name, description, inputSchema, set: ["mcp-memory"], annotations: { readOnlyHint: ro, destructiveHint: destructive, idempotentHint: ro || destructive, openWorldHint: false } });
-  return [
-    t("create_entities", "Create multiple new entities in the knowledge graph", obj({ entities: { type: "array", items: entity } }, ["entities"]), false),
-    t("create_relations", "Create multiple new relations between entities (active voice)", obj({ relations: { type: "array", items: relation } }, ["relations"]), false),
-    t("add_observations", "Add new observations to existing entities", obj({ observations: { type: "array", items: obj({ entityName: str, contents: strArr }, ["entityName", "contents"]) } }, ["observations"]), false),
-    t("delete_entities", "Delete entities and their relations", obj({ entityNames: strArr }, ["entityNames"]), false, true),
-    t("delete_observations", "Delete specific observations from entities", obj({ deletions: { type: "array", items: obj({ entityName: str, observations: strArr }, ["entityName", "observations"]) } }, ["deletions"]), false, true),
-    t("delete_relations", "Delete multiple relations", obj({ relations: { type: "array", items: relation } }, ["relations"]), false, true),
-    t("read_graph", "Read the knowledge graph you can see", obj({}, []), true),
-    t("search_nodes", "Search for nodes; ranked recall over names, types and observations", obj({ query: { type: "string", maxLength: 2048 } }, ["query"]), true),
-    t("open_nodes", "Open specific nodes by name", obj({ names: strArr }, ["names"]), true),
-  ];
-}
 
 export interface SessionOptions {
   toolsets: string[];
@@ -353,7 +331,7 @@ export class McpSession {
       case "smartware_neighbours": out = await s.neighbours(a.id, a.before ?? 2, a.after ?? 2, pr); break;
       case "smartware_feedback": out = await s.feedback(a, pr); break;
       case "smartware_reflect": out = await s.reflect(a, pr); break;
-      default: return this.memoryCompat(tool.name, a);
+      default: throw new SmartwareError("not_found", `tool ${tool.name}`);
     }
     if (["smartware_remember", "smartware_forget", "smartware_feedback", "smartware_reflect"].includes(tool.name)) await this.notifyChanges();
     return this.result(out);
@@ -369,158 +347,6 @@ export class McpSession {
       src.status === "active");
   }
 
-  // ------------------------------------------------------------ reference memory server compatibility
-  private entId(name: string) {
-    return "entity:" + encodeURIComponent(name).replace(/~/g, "%7E");
-  }
-
-  private async entities(names: string[] | null): Promise<{ entities: Json[]; relations: Json[] }> {
-    const s = this.svc, pr = this.pr;
-    let ents: Json[];
-    if (names) ents = (await s.get(names.map((n) => this.entId(n)), pr)).memories;
-    else {
-      ents = [];
-      let cursor: number | null = 0;
-      while (cursor !== null) {
-        const page: Json = await s.list({ kinds: ["entity"], limit: 1000, cursor }, pr);
-        ents.push(...page.memories);
-        cursor = page.cursor;
-      }
-      ents.reverse(); // creation order, as the reference server returns it
-    }
-    const out: Json[] = [];
-    const ids = new Set<string>();
-    for (const e of ents) {
-      const name = e.meta?.name ?? e.content;
-      const obs: Json[] = [];
-      let cursor: number | null = 0;
-      while (cursor !== null) {
-        const page: Json = await s.list({ kinds: ["observation"], thread: `entity:${name}`, limit: 1000, cursor }, pr);
-        obs.push(...page.memories);
-        cursor = page.cursor;
-      }
-      obs.reverse();
-      out.push({ name, entityType: e.meta?.entityType ?? "", observations: obs.map((o) => o.content) });
-      ids.add(e.id);
-    }
-    const rels: Json[] = [];
-    const seen = new Set<string>();
-    for (const e of ents) {
-      for (const ed of await s.edges(e.id, pr)) {
-        if (seen.has(ed.id) || !String(ed.type).startsWith("x-")) continue;
-        seen.add(ed.id);
-        rels.push({ from: decodeURIComponent(String(ed.from).slice(7)), to: decodeURIComponent(String(ed.to).slice(7)), relationType: String(ed.type).slice(2) });
-      }
-    }
-    return { entities: out, relations: rels };
-  }
-
-  private async memoryCompat(name: string, a: Json): Promise<Json> {
-    const s = this.svc, pr = this.pr;
-    const readers = this.readers();
-    switch (name) {
-      case "create_entities": {
-        const created: Json[] = [];
-        for (const e of a.entities as Json[]) {
-          const got = await s.get([this.entId(e.name)], pr);
-          if (got.memories.length) continue; // existing names are ignored, as the reference server does
-          await s.remember({ memories: [{ id: this.entId(e.name), kind: "entity", content: `${e.name} (${e.entityType})`, readers,
-            thread: `entity:${e.name}`, meta: { name: e.name, entityType: e.entityType, via: "mcp-memory" } },
-          ...(e.observations as string[]).map((o) => ({ kind: "observation", content: o, readers, thread: `entity:${e.name}`, meta: { entity: e.name } }))] }, pr);
-          created.push(e);
-        }
-        await this.notifyChanges();
-        return this.result({ entities: created });
-      }
-      case "create_relations": {
-        const made: Json[] = [];
-        for (const r of a.relations as Json[]) {
-          const existing = (await s.edges(this.entId(r.from), pr)).some((e) => e.type === "x-" + r.relationType && e.to === this.entId(r.to) && e.from === this.entId(r.from));
-          if (existing) continue;
-          await s.link({ type: "x-" + r.relationType, from: this.entId(r.from), to: this.entId(r.to) }, pr);
-          made.push(r);
-        }
-        return this.result({ relations: made });
-      }
-      case "add_observations": {
-        const results: Json[] = [];
-        for (const o of a.observations as Json[]) {
-          const ent = await s.get([this.entId(o.entityName)], pr);
-          if (!ent.memories.length) throw new SmartwareError("not_found", `Entity with name ${o.entityName} not found`);
-          const have = new Set((await this.entities([o.entityName])).entities[0]?.observations ?? []);
-          const add = [...new Set(o.contents as string[])].filter((c) => !have.has(c));
-          if (add.length) {
-            await s.remember({ memories: add.map((c) => ({ kind: "observation", content: c, readers, thread: `entity:${o.entityName}`, meta: { entity: o.entityName } })), allow_reingest: true }, pr);
-          }
-          results.push({ entityName: o.entityName, addedObservations: add });
-        }
-        await this.notifyChanges();
-        return this.result({ results });
-      }
-      case "delete_entities": {
-        for (const n of a.entityNames as string[]) {
-          const obs = await this.listThread(`entity:${n}`);
-          const ids = [this.entId(n), ...obs.map((o) => o.id)];
-          const got = await s.get(ids, pr);
-          const mine = got.memories.map((m: Json) => m.id);
-          for (const ed of await s.edges(this.entId(n), pr)) await s.unlink(ed.id, pr);
-          if (mine.length) await s.forget({ ids: mine, mode: "purge", allow_reingest: true }, pr);
-        }
-        await this.notifyChanges();
-        return this.result({ success: true, message: "Entities deleted successfully" });
-      }
-      case "delete_observations": {
-        for (const d of a.deletions as Json[]) {
-          const drop = new Set(d.observations as string[]);
-          const ids = (await this.listThread(`entity:${d.entityName}`)).filter((o) => drop.has(o.content)).map((o) => o.id);
-          if (ids.length) await s.forget({ ids, mode: "purge", allow_reingest: true }, pr);
-        }
-        await this.notifyChanges();
-        return this.result({ success: true, message: "Observations deleted successfully" });
-      }
-      case "delete_relations": {
-        for (const r of a.relations as Json[]) {
-          for (const ed of await s.edges(this.entId(r.from), pr)) {
-            if (ed.type === "x-" + r.relationType && ed.from === this.entId(r.from) && ed.to === this.entId(r.to)) await s.unlink(ed.id, pr);
-          }
-        }
-        return this.result({ success: true, message: "Relations deleted successfully" });
-      }
-      case "read_graph": return this.result(await this.entities(null));
-      case "open_nodes": return this.result(await this.entities(a.names as string[]));
-      case "search_nodes": {
-        // ranked recall instead of a whole-string substring match, then the matching entities
-        const q = String(a.query);
-        const names: string[] = [];
-        if (q.trim()) {
-          const r = await s.recall({ query: q, kinds: ["entity", "observation"], budget: { tokens: 4000, items: 50 }, granularity: "unit" }, pr);
-          for (const it of r.items as Json[]) {
-            const g = await s.get(it.memory_ids.slice(0, 1), pr);
-            const th = g.memories[0]?.thread as string | undefined;
-            if (th?.startsWith("entity:")) { const n = th.slice(7); if (!names.includes(n)) names.push(n); }
-          }
-        }
-        const all = await this.entities(null);
-        const ql = q.toLowerCase();
-        for (const e of all.entities) {
-          if ((e.name.toLowerCase().includes(ql) || e.entityType.toLowerCase().includes(ql) || e.observations.some((o: string) => o.toLowerCase().includes(ql))) && !names.includes(e.name)) names.push(e.name);
-        }
-        return this.result(names.length ? await this.entities(names) : { entities: [], relations: [] });
-      }
-    }
-    throw new SmartwareError("not_found", `tool ${name}`);
-  }
-
-  private async listThread(thread: string): Promise<Json[]> {
-    const out: Json[] = [];
-    let cursor: number | null = 0;
-    while (cursor !== null) {
-      const page: Json = await this.svc.list({ thread, limit: 1000, cursor }, this.pr);
-      out.push(...page.memories);
-      cursor = page.cursor;
-    }
-    return out;
-  }
 }
 
 /** Principal for a local stdio server: the OS-level user configuring it (env), never tool arguments. */

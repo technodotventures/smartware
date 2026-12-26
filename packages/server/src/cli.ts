@@ -175,7 +175,7 @@ async function serveHttp(svc: Service, f: Flags, log: Log) {
 const HELP = `smartware ${VERSION}: the Smartware memory kit
 
   smartware serve [--store <db>] [--encoder hashing|sif:<file.swenc>|openai:<model>:<dim>] [--ranker auto|smartware-linear-1|smartware-rrf-1]
-            [--tools safe|full|mcp-memory,...] [--default-readers self|tenant|<tokens>] [--rules draft|user-stated]
+            [--tools safe|full,...] [--default-readers self|tenant|<tokens>] [--rules draft|user-stated]
             [--extract-model openai:<model>@<base-url> [--extract-key-env SMARTWARE_MODEL_KEY] [--extract-body '<json>']]
       MCP over stdio. Principal from SMARTWARE_PRINCIPAL / SMARTWARE_GROUPS / SMARTWARE_TENANT.
 

@@ -11,7 +11,6 @@ import { ApiEncoder, HashingEncoder, Principal, Service, SqliteStore, chooseRank
 import { Gateway, routeTemplate } from "../dist/http.js";
 import { Log } from "../dist/log.js";
 import { McpSession } from "../dist/mcp.js";
-import { mem0Route } from "../dist/mem0.js";
 
 const enc = new HashingEncoder();
 const params = chooseRanker("auto", enc.name).params;
@@ -216,25 +215,6 @@ test("MCP tool arguments are type-checked", async () => {
     assert.equal(r.structuredContent.error.code, "invalid_parameter");
   }
   assert.equal((await call("smartware_recall", { query: "paris", budget_tokens: 300 })).isError, false);
-});
-
-test("mem0 PUT keeps the record's other fields and gets fresh derived meta", async () => {
-  const s = open(null), pr = P("alice");
-  const call = async (method, path, body) => {
-    let out;
-    const url = new URL("http://x" + path);
-    await mem0Route(s, pr, { method }, url.pathname.split("/").filter(Boolean), url, async () => body ?? {}, (st, b) => { out = { st, b }; });
-    return out;
-  };
-  await s.remember({ memories: [{ id: "k", content: "I met Gandalf in Rivendell yesterday", event_time: "2026-10-10T09:00:00Z", valid_from: "2026-10-10", meta: { tag: "keep" } }] }, pr);
-  const put = await call("PUT", "/mem0/v1/memories/k", { text: "Lunch with Bob in Paris next Friday" });
-  assert.equal(put.st, 200);
-  const after = (await s.get(["k"], pr)).memories[0];
-  assert.equal(after.content, "Lunch with Bob in Paris next Friday");
-  assert.equal(after.event_time, "2026-10-10T09:00:00");
-  assert.equal(after.valid_from, "2026-10-10T00:00:00");
-  assert.equal(after.meta.tag, "keep");
-  assert.ok(!(after.meta.entities ?? []).includes("Gandalf"));
 });
 
 test("remote embeddings: purge deletes stored vectors; an outage degrades recall and fails writes with 503", async () => {

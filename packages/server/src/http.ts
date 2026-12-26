@@ -7,7 +7,6 @@ import { SmartwareError, type Principal, type Service } from "@technodotventures
 import { AuthError, type PrincipalSource } from "./auth.js";
 import { McpSession, PROTOCOLS, type SessionOptions } from "./mcp.js";
 import { Log } from "./log.js";
-import { mem0Route } from "./mem0.js";
 
 type Json = Record<string, any>;
 
@@ -47,7 +46,6 @@ export function routeTemplate(method: string, parts: string[]): string {
     return `${method} /v1/:tenant/${[verb, ...rest].join("/")}`;
   }
   if (p0 === "mcp" && parts.length === 1) return `${method} /mcp`;
-  if (p0 === "mem0") return `${method} /mem0`;
   if (p0 === ".well-known") return `${method} /.well-known`;
   if (["healthz", "readyz", "metrics"].includes(p0 ?? "") && parts.length === 1) return `${method} /${p0}`;
   return `${method} other`;
@@ -241,8 +239,7 @@ export class Gateway {
           bearer_methods_supported: ["header"], scopes_supported: ["smartware:read", "smartware:write"], resource_name: "Smartware memory" });
       }
       const write = req.method === "POST" || req.method === "DELETE" || req.method === "PUT";
-      let authz = req.headers.authorization;
-      if (parts[0] === "mem0" && authz && /^Token\s+/i.test(authz)) authz = authz.replace(/^Token\s+/i, "Bearer "); // mem0 clients send "Token <key>"
+      const authz = req.headers.authorization;
       try {
         pr = await this.auth.resolve(authz, write);
       } catch (e) {
@@ -260,16 +257,12 @@ export class Gateway {
       }
       if (!this.rateOk(pr)) { status = 429; return this.send(res, 429, { error: { code: "rate_limited", message: "slow down", details: {} } }, { "retry-after": "1" }); }
       // several nodes on one shared store: each tenant is served by the node holding its lease
-      if (this.svc.store?.leases && (parts[0] === "mcp" || parts[0] === "mem0" || (parts[0] === "v1" && parts.length >= 3))) {
+      if (this.svc.store?.leases && (parts[0] === "mcp" || (parts[0] === "v1" && parts.length >= 3))) {
         const r = await this.svc.route(pr.tenant);
         if (!r.mine) { status = await this.forward(req, res, r.url, rid); return; }
       }
       if (parts[0] === "mcp" && parts.length === 1) { status = await this.mcp(req, res, pr); return; }
       if (parts[0] === "v1") { const r = await this.v1(req, res, url, parts, pr); status = r; return; }
-      if (parts[0] === "mem0" && (parts[1] === "v1" || parts[1] === "v2")) {
-        status = await mem0Route(this.svc, pr, req, parts, url, () => this.body(req, this.opt.maxBody ?? 1 << 20), (st, b) => this.send(res, st, b));
-        return;
-      }
       status = 404;
       this.send(res, 404, { error: { code: "not_found", message: url.pathname, details: {} } });
     } catch (e) {

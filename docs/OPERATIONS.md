@@ -89,13 +89,6 @@ well. Restoring one tenant elsewhere: `smartware export` / `smartware import` (b
 See [results/PERFORMANCE.md](../results/PERFORMANCE.md). Up to about 10,000 units per tenant, recall stays under about
 100 ms on two cores. Split very large tenants by scope.
 
-## mem0-compatible REST
-`/mem0/v1/memories/` (add, list, delete all), `/mem0/v1/memories/{id}/` (get, update, delete),
-`/mem0/v1/memories/{id}/history/`, `/mem0/v1/memories/search/` and `/mem0/v2/memories/search/`. Send
-`Authorization: Token <smartware key>`. `user_id`, `agent_id` and `run_id` are scope, never identity: a key cannot read
-another key's memories by naming their user. Fact extraction (`infer`) is not supported and is reported in
-`degraded`.
-
 ## Releasing
 
 Releases go out from a `v*` tag through `.github/workflows/release.yml`, with two human gates: a reviewer approves

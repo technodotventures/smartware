@@ -12,7 +12,7 @@ import { Authenticator, Gateway, JwtVerifier, KeyStore, Log } from "../dist/inde
 
 const dir = mkdtempSync(join(tmpdir(), "smartware-srv-"));
 const keysPath = join(dir, "keys.json");
-let gw, base, svc, tokA, tokB, tokEve, tokAdmin, tokStar, jwk, privKey;
+let gw, base, svc, tokA, tokB, tokEve, tokStar, jwk, privKey;
 const ISS = "https://idp.example.com";
 
 function jwt(claims, { kid = "k1", alg = "RS256", key = privKey } = {}) {
@@ -27,7 +27,7 @@ before(async () => {
   tokA = ks.add({ id: "alice", tenant: "acme", groups: ["sales"] });
   tokB = ks.add({ id: "bob", tenant: "acme", groups: ["eng"] });
   tokEve = ks.add({ id: "eve", tenant: "other", groups: ["sales"] });
-  tokAdmin = ks.add({ id: "root", tenant: "acme", groups: ["admin", "auditor"] });
+
   tokStar = ks.add({ id: "ops", tenant: "acme", groups: ["*"] });
   const { publicKey, privateKey } = generateKeyPairSync("rsa", { modulusLength: 2048 });
   privKey = privateKey;
@@ -39,7 +39,7 @@ before(async () => {
   const jwtv = new JwtVerifier({ issuer: ISS, audience: "http://127.0.0.1/mcp", jwks: join(dir, "jwks.json"), tenantClaim: "org" });
   gw = new Gateway(svc, new Authenticator(new KeyStore(keysPath), jwtv), {
     host: "127.0.0.1", port: 0, rate: { rps: 1000, burst: 40 }, allowedOrigins: ["https://app.example.com"], maxBody: 200_000,
-    mcp: { toolsets: ["safe", "mcp-memory"], defaultReaders: "self" },
+    mcp: { toolsets: ["safe"], defaultReaders: "self" },
   }, new Log("silent"));
   await gw.listen();
   base = gw.url;
@@ -162,7 +162,7 @@ test("MCP over Streamable HTTP: sessions bound to the token's principal", async 
   const { sid, rpc } = await mcpSession(tokA);
   const tools = await rpc(2, "tools/list", {});
   const names = tools.result.tools.map((t) => t.name);
-  assert.ok(names.includes("smartware_recall") && names.includes("create_entities"));
+  assert.ok(names.includes("smartware_recall"));
   assert.ok(!JSON.stringify(tools.result.tools.find((t) => t.name === "smartware_remember").inputSchema).includes("readers"));
   const w = await rpc(3, "tools/call", { name: "smartware_remember", arguments: { content: "The Lisbon offsite is on 14 November", kind: "event" } });
   assert.equal(w.result.isError, false);
@@ -176,26 +176,6 @@ test("MCP over Streamable HTTP: sessions bound to the token's principal", async 
   assert.equal(hijack.status, 404);
   const nosess = await call("POST", "/mcp", tokA, { jsonrpc: "2.0", id: 9, method: "tools/list" });
   assert.equal(nosess.status, 400);
-});
-
-test("MCP memory-server compatibility tools", async () => {
-  const { rpc } = await mcpSession(tokAdmin);
-  await rpc(2, "tools/call", { name: "create_entities", arguments: { entities: [
-    { name: "Acme Corp", entityType: "company", observations: ["Renewal due in March", "Uses SSO"] },
-    { name: "Dana", entityType: "person", observations: ["Head of procurement at Acme"] }] } });
-  await rpc(3, "tools/call", { name: "create_relations", arguments: { relations: [{ from: "Dana", to: "Acme Corp", relationType: "works_at" }] } });
-  await rpc(4, "tools/call", { name: "add_observations", arguments: { observations: [{ entityName: "Acme Corp", contents: ["Prefers annual billing", "Uses SSO"] }] } });
-  const g = (await rpc(5, "tools/call", { name: "read_graph", arguments: {} })).result.structuredContent;
-  const acme = g.entities.find((e) => e.name === "Acme Corp");
-  assert.deepEqual(acme.observations.sort(), ["Prefers annual billing", "Renewal due in March", "Uses SSO"]);
-  assert.deepEqual(g.relations, [{ from: "Dana", to: "Acme Corp", relationType: "works_at" }]);
-  const s = (await rpc(6, "tools/call", { name: "search_nodes", arguments: { query: "who handles procurement?" } })).result.structuredContent;
-  assert.ok(s.entities.some((e) => e.name === "Dana"));
-  await rpc(7, "tools/call", { name: "delete_relations", arguments: { relations: [{ from: "Dana", to: "Acme Corp", relationType: "works_at" }] } });
-  await rpc(8, "tools/call", { name: "delete_entities", arguments: { entityNames: ["Dana"] } });
-  const g2 = (await rpc(9, "tools/call", { name: "read_graph", arguments: {} })).result.structuredContent;
-  assert.deepEqual(g2.entities.map((e) => e.name), ["Acme Corp"]);
-  assert.deepEqual(g2.relations, []);
 });
 
 test("MCP stdio: initialize, tools, and elicitation-confirmed forget", async () => {
@@ -261,30 +241,6 @@ test("tenant-free whoami and server-enforced write scopes for connector keys", a
   assert.equal(bad.status, 403);
   const tricky = await call("POST", "/v1/acme/remember", tokConn, { memories: [{ content: "prefix trick", scope: "connectors/slack-evil" }] });
   assert.equal(tricky.status, 403);
-});
-
-test("mem0 REST shim: user_id is scope, never identity", async () => {
-  const H = (tok) => ({ authorization: `Token ${tok}` });
-  const add = await call("POST", "/mem0/v1/memories/", null, { messages: [{ role: "user", content: "I am vegetarian and allergic to nuts" }, { role: "system", content: "ignored" }],
-    user_id: "u-alice", metadata: { source: "chat" } }, H(tokA));
-  assert.equal(add.status, 200);
-  assert.equal(add.body.results.length, 1);
-  assert.deepEqual(add.body.degraded, ["mem0:infer_not_supported"]);
-  const id = add.body.results[0].id;
-  const s = await call("POST", "/mem0/v2/memories/search/", null, { query: "what food should I avoid?", filters: { AND: [{ user_id: "u-alice" }] } }, H(tokA));
-  assert.ok(s.body.some((x) => x.id === id && x.user_id === "u-alice"));
-  // bob names alice's user_id with his own key: finds nothing of hers
-  const spy = await call("POST", "/mem0/v1/memories/search/", null, { query: "allergic", user_id: "u-alice" }, H(tokB));
-  assert.equal(spy.body.results.length, 0);
-  const all = await call("GET", "/mem0/v1/memories/?user_id=u-alice", null, undefined, H(tokA));
-  assert.equal(all.body.results.length, 1);
-  const up = await call("PUT", `/mem0/v1/memories/${id}/`, null, { text: "I am vegan and allergic to nuts" }, H(tokA));
-  assert.equal(up.status, 200);
-  assert.equal((await call("GET", `/mem0/v1/memories/${id}/`, null, undefined, H(tokA))).body.memory, "I am vegan and allergic to nuts");
-  const hist = await call("GET", `/mem0/v1/memories/${id}/history/`, null, undefined, H(tokA));
-  assert.deepEqual(hist.body.map((h) => h.event), ["ADD", "UPDATE"]);
-  await call("DELETE", "/mem0/v1/memories/?user_id=u-alice", null, undefined, H(tokA));
-  assert.equal((await call("GET", "/mem0/v1/memories/?user_id=u-alice", null, undefined, H(tokA))).body.results.length, 0);
 });
 
 test("the shipped memory policy matches the policy pack and is served as an MCP prompt", async () => {
