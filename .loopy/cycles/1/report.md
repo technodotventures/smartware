@@ -1,48 +1,49 @@
 # Cycle 1 report
 
-**overfit_flag: false.** There is no earlier report to compare against, so the rule (sealed score falls while dev rises) cannot fire this cycle.
+overfit_flag: false (no experiments were kept or reverted this cycle, and there is no earlier sealed score to compare against)
 
-## What shipped
+## Summary
 
-Nothing. This cycle produced no proposals, no experiment branches and no ledger entries. `.loopy/ledger.jsonl` is empty, and `.loopy/proposals/` holds only its placeholder file. The listen stage's two audit signals (`sig-1-1`, `sig-1-2`) were not proposed on.
+Cycle 1 produced no experiments. The listen stage left two audit signals from 2026-12-01 (sig-1-1, sig-1-2) and one research intake (sig-research-lexical-bm25-fts5-raw-events). The ledger is empty, so no proposal reached prove, and nothing shipped. Nothing changed on the metrics because nothing was merged.
 
-## Scores (run on the default branch, 2026-12-14)
+## Scores on the default branch (main)
 
-| Metric | Value |
+| Score | Value |
 | --- | --- |
-| dev_recall@1000 (primary, mean of LoCoMo-dev and LME-dev, x100) | 84.134 |
-| locomo recall@500 / @1000 / @2000 (dev) | 75.674 / 83.969 / 87.624 |
-| lme recall@500 / @1000 / @2000 (dev) | 79.337 / 84.299 / 87.841 |
-| latency p50, LME-dev | 23.6 ms (the tool output reports 23.572) |
-| test_recall@1000 (sealed) | 80.405 (pass) |
+| Dev recall@1000 (primary, mean of LoCoMo-dev and LME-dev, x100) | 84.134 |
+| LoCoMo-dev recall@1000 | 83.969 |
+| LME-dev recall@1000 | 84.299 |
+| Sealed test recall@1000 (mean, x100) | 80.405 |
 
-These numbers are from the current `smartware` engine on the current encoder. They are not comparable with `results/RESULTS.md` (see the setup lesson).
+The sealed figure is the aggregate only. It was scored once for this report, and its per-benchmark values are not published here.
+
+There is no earlier cycle report and no earlier sealed score, so the overfit check cannot compare against a previous value. Dev did not rise this cycle, because no change was kept.
 
 ## Test split reads
 
-`results/TEST_RUNS.log` has 25 lines. Line 1 is a historical header, so there are 24 run records. Two of those records are from this cycle:
+`results/TEST_RUNS.log` has 24 lines. Three are not runs: the header line and two NOTE lines. The other 21 lines record 22 invocations, since one line holds two. This report's sealed run added the last line. The log does not record which split each run used, so 22 is the log's count, not a verified count of test-split reads. Either way it is past the 10-scoring retirement rule in `loopy.yml`. Retiring the test split, or choosing a fresh reserve, is due before the sealed score is relied on.
 
-- 02:59:40 (line 24): the sealed run I intended.
-- 03:00:40 (line 25): a second sealed run I started by mistake while the first was still in the background. I stopped it, but the log shows it was recorded, so it counts as a read.
+## Shipped
 
-The test split has therefore been read 24 times in the log, and this cycle added two. `loopy.yml` already marks it for retirement under the 10-scoring rule. A fresh reserve should be chosen before the sealed number is relied on again.
+Nothing shipped in cycle 1.
 
 ## Tried and reverted
 
-None. There were no experiments.
+None. The ledger has no experiment records for this cycle.
 
-## Carried to cycle 2
+## Not tried, carried to cycle 2
 
-- `sig-1-1`: on LME-dev the hand-tuned RRF ranker beats the shipped learned ranker at 1,000 and 2,000 tokens (audit figures: 85.3 vs 84.3 and 88.6 vs 87.8). The learned ranker is the likely cause. Any change here touches a ranker, so it goes to a person.
-- `sig-1-2`: recall@500 trails recall@1000 by about 8 points on LoCoMo-dev. Packing is the likeliest lever at small budgets.
-- Choose a fresh sealed reserve to replace the retired test split.
-- The schema files that the report stage needs are not in the repository: `schema/records/cycle-report.schema.json` and `schema/feed.schema.json` do not exist. So `report.json` and the public feed were **not** generated this cycle.
+- **sig-1-1** (LME-dev at 1,000 tokens: hand-tuned RRF 85.3 vs learned ranker 84.3). A candidate for a proposal: test whether the learned ranker underweights a signal that matters in long haystacks. Any ranker-data change goes to a person under `human_signoff`.
+- **sig-1-2** (recall@500 trails recall@1000 by about 8 points on LoCoMo-dev). A candidate for a proposal on packing at small budgets. It must pass all budget guards.
+- **sig-research-lexical-bm25-fts5-raw-events** (research intake). Its testable part is a lexical channel fused into both engines, judged by dev recall@1000. Its headline figures are LLM-judged accuracy and cost, not recall, so they cannot be compared with this benchmark. The engine source has not been checked for an existing lexical channel, so that check comes first.
 
-## Spend
+## Spend against the cap
 
-No experiment ran, so no experiment budget was used. The only compute was the two sealed-evaluator runs (one of them the accidental duplicate) and one dev-evaluator run. Token and USD spend per pool was not measured by any tool in this session, so no figure is given. The setup script (`.loopy/setup.sh`) was not run by this stage, because it is not on the report stage's command list.
+- Experiments this cycle: 0. Ledger: empty.
+- Token spend: not recorded by this stage. The loop's per-cycle cap is 2M tokens and $10, and the pool cap is $40 per month.
+- Evaluator runs in this stage: one dev run and one sealed run, both local, with no model calls.
 
-## Notes for humans
+## Gaps in this report
 
-- The duplicate sealed run is a process error on the report agent's side. It is recorded here, not hidden.
-- Two signals are waiting for a proposal stage: `sig-1-1` and `sig-1-2`.
+- `schema/records/cycle-report.schema.json` and `schema/feed.schema.json` are not in the repository. `report.json` and the public feed were not written, so there is nothing to validate against.
+- Spend is not measured by this stage, so the spend figures above are not verified.

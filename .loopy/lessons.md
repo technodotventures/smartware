@@ -3,6 +3,7 @@
 What this loop has learned, newest first. Every stage reads this file before it starts.
 Only the report stage adds to it, one short line per lesson, with the cycle it came from.
 
+- (cycle 1) LoCoMo-dev recall@500 trails recall@1000 by about eight points. Test packing changes for at least a 0.1 gain at 500 tokens with at most a 0.5 loss at 1,000 tokens.
 - (cycle 1) Check for a running sealed evaluator before starting another. The second launch on December 14 also counts as a read.
 - (cycle 1) The sealed split has passed the ten-scoring retirement threshold. Choose a fresh reserve before relying on the sealed score. The run log includes notes and combined entries, so its line count alone cannot measure reads.
 - (cycle 1) Compare sealed recall@1000 with the loop’s sealed baseline. The same commit measured 84.134 on dev and 80.405 on the sealed split.
