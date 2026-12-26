@@ -41,7 +41,11 @@ export class SmartwareStore implements BaseStore {
   private reported = new Set<string>();
 
   constructor(readonly client: SmartwareClient, readonly config: SmartwareStoreConfig = {}) {
-    this.prefix = (config.prefix ?? "langgraph").replace(/^\/+|\/+$/g, "");
+    const prefix = config.prefix ?? "langgraph";
+    let start = 0, end = prefix.length;
+    while (start < end && prefix[start] === "/") start++;
+    while (end > start && prefix[end - 1] === "/") end--;
+    this.prefix = prefix.slice(start, end);
     if (!this.prefix) throw new SmartwareError("invalid_parameter", "prefix must not be empty");
   }
 

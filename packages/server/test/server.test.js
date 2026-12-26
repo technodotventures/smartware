@@ -103,6 +103,13 @@ test("CLI keeps equals signs and rejects ambiguous security flags", () => {
   assert.throws(() => parseFlags(["keys", "add", "--write-scope"]));
 });
 
+test("bearer parsing accepts horizontal spacing but refuses missing and split credentials", async () => {
+  const auth = new Authenticator(new KeyStore(keysPath), null);
+  assert.equal((await auth.resolve("bEaReR \t" + tokA, false)).id, "alice");
+  await assert.rejects(auth.resolve("Bearer   ", false), /expected a bearer token/);
+  await assert.rejects(auth.resolve("Bearer " + tokA + " extra", false), /expected a bearer token/);
+});
+
 test("unauthenticated requests get 401 with resource metadata", async () => {
   const r = await call("POST", "/v1/acme/recall", null, { query: "x" });
   assert.equal(r.status, 401);

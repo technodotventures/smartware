@@ -109,7 +109,7 @@ export function defineConnector(def: ConnectorDefinition): Connector {
   if (typeof def.pull !== "function") throw new Error("connector needs a pull(cursor) function");
   return Object.freeze({
     name: def.name,
-    scopePrefix: def.scopePrefix.replace(/\/+$/, ""),
+    scopePrefix: def.scopePrefix,
     principalResolver: def.principalResolver ?? ((s: string) => s),
     pull: def.pull,
   });

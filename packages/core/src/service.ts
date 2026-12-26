@@ -16,7 +16,7 @@ import { FEATURES } from "./params.js";
 import { pyDumps } from "./pyjson.js";
 import { scanSecrets } from "./secrets.js";
 import { emptyDelta, SqliteStore, type Store, type StoreDelta } from "./store.js";
-import { countTokens, sentences, stem, STOPWORDS, terms, words } from "./text.js";
+import { countTokens, sentences, stem, STOPWORDS, stripTrailingSlashes, terms, words } from "./text.js";
 import { epochSeconds, isoformat, MIN_TIME, nowMicros, parseTime, type Micros } from "./time.js";
 
 export const SPEC_VERSION = "0.1";
@@ -1399,7 +1399,7 @@ export class Service {
     }
     if ("ids" in body) throw new SmartwareError("invalid_parameter", "ids selects the messages to extract from (extraction kinds only)");
     if (body.scope !== undefined && typeof body.scope !== "string") throw new SmartwareError("invalid_parameter", "scope must be a string");
-    const sc = String(body.scope ?? "").replace(/\/+$/, "");
+    const sc = stripTrailingSlashes(String(body.scope ?? ""));
     return this.verb(pr, true, () => {
       const job = "job_" + randomBytes(6).toString("hex");
       const made: string[] = [];

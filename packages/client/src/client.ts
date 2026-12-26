@@ -126,8 +126,10 @@ export class SmartwareClient implements MemoryApi {
     if (opts.token !== undefined && opts.getToken !== undefined) throw new SmartwareError("invalid_parameter", "pass token or getToken, not both");
     const f = opts.fetch ?? (globalThis.fetch as FetchLike | undefined);
     if (!f) throw new SmartwareError("invalid_parameter", "no fetch implementation available");
+    let end = opts.url.length;
+    while (end && opts.url[end - 1] === "/") end--;
     this.shared = shared ?? {
-      url: opts.url.replace(/\/+$/, ""), fetch: f, onDegraded: opts.onDegraded ?? defaultOnDegraded(),
+      url: opts.url.slice(0, end), fetch: f, onDegraded: opts.onDegraded ?? defaultOnDegraded(),
       retries: Math.max(0, Math.trunc(opts.retries ?? 2)), retryDelayMs: opts.retryDelayMs ?? 200,
       maxRetryDelayMs: opts.maxRetryDelayMs ?? 5000, timeoutMs: opts.timeoutMs ?? 30_000,
     };

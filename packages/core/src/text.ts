@@ -1,6 +1,13 @@
 // Shared text utilities: tokeniser, stemmer, stopwords, token counting, sentence split.
 // A line-for-line port of smartware/text.py. Any change here changes recall, so the oracle is the test.
 
+/** Remove trailing path separators in a single pass, preserving all other characters. */
+export function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end && value[end - 1] === "/") end--;
+  return value.slice(0, end);
+}
+
 const WORD = /[a-z0-9]+(?:'[a-z]+)?/g;
 // Python's \w is Unicode-aware (letters, digits, underscore); JavaScript's is not, so countTokens spells the classes out.
 

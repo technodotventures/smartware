@@ -241,9 +241,9 @@ export class Authenticator {
       if (this.devPrincipal) return this.devPrincipal;
       throw new AuthError("missing bearer token");
     }
-    const m = /^Bearer\s+(.+)$/i.exec(authorization.trim());
+    const m = /^Bearer[ \t]+(\S+)$/i.exec(authorization.trim());
     if (!m) throw new AuthError("expected a bearer token");
-    const token = m[1]!.trim();
+    const token = m[1]!;
     const p = this.keys.resolve(token);
     if (p) return p;
     if (this.jwt && token.split(".").length === 3) {

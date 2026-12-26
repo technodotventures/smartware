@@ -2,6 +2,7 @@
 // and the oracle's Memory.to_json(), so a store or bundle written by one engine reads in the other.
 import { createHash, randomBytes } from "node:crypto";
 import { isoformat, parseTime, type Micros } from "./time.js";
+import { stripTrailingSlashes } from "./text.js";
 import { pyDumps } from "./pyjson.js";
 
 export const KINDS = ["event", "document", "fact", "preference", "procedure", "observation", "summary", "profile",
@@ -56,8 +57,8 @@ export class Principal {
 
   mayWriteScope(scope: string): boolean {
     if (this.writeScopes === null) return true;
-    const sc = scope.replace(/\/+$/, "");
-    return this.writeScopes.some((p0) => { const p = p0.replace(/\/+$/, ""); return sc === p || sc.startsWith(p + "/"); });
+    const sc = stripTrailingSlashes(scope);
+    return this.writeScopes.some((p0) => { const p = stripTrailingSlashes(p0); return sc === p || sc.startsWith(p + "/"); });
   }
 }
 

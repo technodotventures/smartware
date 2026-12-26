@@ -10,6 +10,7 @@
 import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
+import { stripTrailingSlashes } from "@technodotventures/smartware-core";
 import { SmartwareHttp, type Json } from "./http.js";
 import { formatFrontmatter, parseNote, type FrontValue, type Frontmatter } from "./frontmatter.js";
 import { defineConnector, type Connector, type SourceItem } from "./sdk.js";
@@ -95,7 +96,7 @@ export function vaultConnector(opt: VaultOptions): Connector {
   if (!opt.dir) throw new Error("vault dir is required");
   if (!Array.isArray(opt.defaultReaders)) throw new Error("defaultReaders is required (use [\"public\"] to share with the whole tenant)");
   const root = resolve(opt.dir);
-  const prefix = (opt.scopePrefix ?? "vault").replace(/\/+$/, "");
+  const prefix = stripTrailingSlashes(opt.scopePrefix ?? "vault");
   const ignore = new Set(opt.ignore ?? [".git", ".obsidian", ".trash", "node_modules"]);
   const maxBytes = opt.maxFileBytes ?? 1 << 20;
   const split = opt.split ?? "sections";

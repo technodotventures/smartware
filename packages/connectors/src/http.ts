@@ -1,6 +1,8 @@
 // A minimal HTTP client for the Smartware HTTP binding (spec §8.2), just enough for connectors and the test kit.
 // It never logs request bodies or tokens. The principal is whoever the bearer token resolves to on the server.
 
+import { stripTrailingSlashes } from "@technodotventures/smartware-core";
+
 export type Json = Record<string, any>;
 
 export class SmartwareHttpError extends Error {
@@ -27,7 +29,7 @@ export class SmartwareHttp {
   constructor(opt: SmartwareHttpOptions) {
     if (!opt.url) throw new Error("url is required");
     if (!opt.token) throw new Error("token is required");
-    this.base = opt.url.replace(/\/+$/, "");
+    this.base = stripTrailingSlashes(opt.url);
     this.tenant = opt.tenant ?? "default";
     this.#token = opt.token;
     this.timeoutMs = opt.timeoutMs ?? 30_000;

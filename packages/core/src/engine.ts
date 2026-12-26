@@ -15,7 +15,7 @@ import { dot32, dot32Sparse4, f, mean32, nonZero, nonZero4 } from "./f32.js";
 import { claimKey, dedupKey, idemDedupKey, type ContextItem, type ContextPack, type Memory, Principal,
   type RecallRequest, SYSTEM } from "./model.js";
 import { FEATURES, type GbdtModel, type Params, defaultParams } from "./params.js";
-import { countTokens, counter, sentences, STOPWORDS, terms, wordsAtMost } from "./text.js";
+import { countTokens, counter, sentences, STOPWORDS, stripTrailingSlashes, terms, wordsAtMost } from "./text.js";
 import { epochSeconds, isoDate, isoformat, MIN_TIME, nowMicros, parseTime, strftime, type Micros } from "./time.js";
 import { PairDots } from "./pairdots.js";
 import { SparseCols } from "./sparse.js";
@@ -698,7 +698,7 @@ export class Engine {
     const now = nowMicros(); // retention is real time, not the as_of view (§7)
     const labels = req.filters.labels ?? [];
     const drafts = Boolean(req.filters.drafts);
-    const sc = req.scope.replace(/\/+$/, "");
+    const sc = stripTrailingSlashes(req.scope);
     const ok = new Uint8Array(P.n);
     const chainKs: number[] = [];
     for (let k = 0; k < P.n; k++) {
@@ -1025,7 +1025,7 @@ export class Engine {
       }
     }
     if (req.filters.prefer?.length) {
-      const pref = req.filters.prefer.map((s) => s.replace(/\/+$/, ""));
+      const pref = req.filters.prefer.map(stripTrailingSlashes);
       for (const k of final.keys()) {
         const sc = P.mems[k]!.scope;
         if (pref.some((s) => sc === s || sc.startsWith(s + "/"))) {
@@ -1311,7 +1311,6 @@ function setEq(a: ReadonlySet<string> | null, b: ReadonlySet<string> | null): bo
   return true;
 }
 
-/** The first `depth` of `ks` ordered by (-score, k), as np.lexsort((k, -score))[:depth]. */
 /** The `depth` best of `ks` by score (descending), ties broken by the lower index. With `positiveOnly`, entries whose
  * score is not above zero are not considered. A bounded heap of the best so far (worst at the root) on typed arrays:
  * one load and one comparison per rejected entry. */

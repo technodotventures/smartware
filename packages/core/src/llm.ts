@@ -1,6 +1,8 @@
 // The Model port (spec §4.6): the chat model a server uses for model-backed reflect, such as extraction. Any
 // OpenAI-compatible chat completions endpoint (OpenAI, OpenRouter, DeepSeek, a local server). No SDK dependency.
 
+import { stripTrailingSlashes } from "./text.js";
+
 export interface ModelUsage {
   model: string;
   input_tokens: number;
@@ -34,7 +36,7 @@ export interface OpenAiCompatibleOptions {
 
 /** A ChatModel over an OpenAI-compatible /chat/completions endpoint. */
 export function openAiCompatible(o: OpenAiCompatibleOptions): ChatModel {
-  const base = o.baseUrl.replace(/\/+$/, "");
+  const base = stripTrailingSlashes(o.baseUrl);
   const doFetch = o.fetchImpl ?? fetch;
   const endpoint = new URL(base);
   if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password || endpoint.search || endpoint.hash) {
