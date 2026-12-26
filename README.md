@@ -80,7 +80,7 @@ data. Moving out: `smartware export --tenant <t> --out acme.smartware` writes a 
 |---|---|---|
 | Spec | [spec/Smartware-0.1.md](spec/Smartware-0.1.md), [spec/MUSTS.md](spec/MUSTS.md) | The protocol; every MUST has a stable id |
 | Schema pack | [schema/](schema) | JSON Schemas, OpenAPI 3.1 and MCP tool schemas, generated from one source and drift-tested |
-| Engine | [packages/core](packages/core) | TypeScript product engine on Node's built-in SQLite. Zero runtime dependencies |
+| Engine | [packages/core](packages/core) | TypeScript engine on Bun or Node with built-in SQLite. Zero runtime dependencies |
 | Server | [packages/server](packages/server) | `smartware`: serve, doctor, eval, keys, backup, export, import, import-from |
 | Clients | [packages/client](packages/client), [clients/python](clients/python) | Typed clients; identity is never an argument |
 | Adapters | [packages/adapters](packages/adapters) | tools, mastra, langgraph, ai-sdk; Python: LangGraph, mem0, Letta |
@@ -108,10 +108,14 @@ data. Moving out: `smartware export --tenant <t> --out acme.smartware` writes a 
 ## Develop
 
 ```bash
-npm run build                 # TypeScript (needs typescript and @types/node: npm install --ignore-scripts)
-npm test                      # 100+ TypeScript tests
-npm run test:py               # oracle suite, oracle suite against the TS engine, Python client
-node tools/release-check.mjs  # the release gate
+bun install --frozen-lockfile --ignore-scripts  # Bun 1.5+
+python3 -m pip install -r requirements-dev.txt  # Python 3.12+ in a virtual environment
+bun run typecheck             # check and build all workspaces
+bun run lint                  # Oxlint, warnings fail the build
+bun test                      # 100+ TypeScript tests
+bun run test:py               # oracle suite, oracle suite against the TS engine, Python client
+bun run check:schemas         # verify the wire schemas
+bun run check:release         # the release gate
 git config core.hooksPath tools/hooks
 ```
 

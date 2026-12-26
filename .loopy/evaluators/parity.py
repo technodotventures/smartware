@@ -6,7 +6,7 @@ recall gain only counts if both engines change together.
 Builds every LoCoMo dev haystack in the Python engine (tools/parity/dump.py), replays the
 same records and questions in the TypeScript engine (tools/parity/compare.mjs), and passes
 only if every pack matches item for item and word for word, for both shipped rankers.
-Needs `npm run build` and the encoder from .loopy/setup.sh. Run from the repo root.
+Needs `bun run build` and the encoder from .loopy/setup.sh. Run from the repo root.
 
 This file is frozen. Only the approvers in loopy.yml can change it.
 """
@@ -25,7 +25,7 @@ def main():
             try:
                 subprocess.run([sys.executable, "tools/parity/dump.py", "locomo", "dev", cfg, tmp],
                                check=True, capture_output=True, text=True, timeout=900)
-                p = subprocess.run(["node", "tools/parity/compare.mjs", f"{tmp}/locomo_dev_{cfg}.jsonl.gz", cfg],
+                p = subprocess.run(["bun", "tools/parity/compare.mjs", f"{tmp}/locomo_dev_{cfg}.jsonl.gz", cfg],
                                    check=True, capture_output=True, text=True, timeout=900)
                 r = json.loads(p.stdout[p.stdout.index("{"):])
             except Exception as e:  # noqa: BLE001

@@ -1,5 +1,5 @@
 """One store file, two engines: the Python oracle and the TypeScript product engine read and write the same SQLite
-store (schema smartware-store-1). Skipped when node or the compiled TypeScript engine is not available."""
+store (schema smartware-store-1). Skipped when bun or the compiled TypeScript engine is not available."""
 import json
 import os
 import shutil
@@ -23,8 +23,8 @@ def _pj(p):
     return json.dumps({"id": p.id, "groups": sorted(p.groups), "tenant": p.tenant})
 
 
-def node(*args):
-    out = subprocess.run(["node", TOOL, *args], capture_output=True, text=True, timeout=60)
+def bun(*args):
+    out = subprocess.run(["bun", TOOL, *args], capture_output=True, text=True, timeout=60)
     if out.returncode:
         raise AssertionError(out.stderr)
     return json.loads(out.stdout)
@@ -36,7 +36,7 @@ def strip(d):
     return d
 
 
-@unittest.skipUnless(shutil.which("node") and os.path.exists(DIST), "needs node and the compiled TypeScript engine")
+@unittest.skipUnless(shutil.which("bun") and os.path.exists(DIST), "needs bun and the compiled TypeScript engine")
 class StoreInterop(unittest.TestCase):
     def setUp(self):
         self.path = os.path.join(tempfile.mkdtemp(), "shared.db")
@@ -57,24 +57,24 @@ class StoreInterop(unittest.TestCase):
         self.py = s
 
     def test_ts_reads_what_python_wrote(self):
-        self.assertEqual(strip(self.py.export(ROOTP)), node(self.path, "export", _pj(ROOTP)))
+        self.assertEqual(strip(self.py.export(ROOTP)), bun(self.path, "export", _pj(ROOTP)))
         py = strip(self.py.recall({"query": "where does alice live", "as_of": "2027-01-01T00:00:00"}, A))
-        ts = node(self.path, "recall", _pj(A), "where does alice live")
+        ts = bun(self.path, "recall", _pj(A), "where does alice live")
         self.assertEqual([i["memory_ids"] for i in py["items"]], [i["memory_ids"] for i in ts["items"]])
         self.assertEqual(py["snapshot"], ts["snapshot"])  # same secret and counters, so the same snapshot token
 
     def test_python_reads_what_ts_wrote(self):
-        r = node(self.path, "remember", _pj(A), json.dumps({"memories": [{"content": "Carol joined the sales team",
+        r = bun(self.path, "remember", _pj(A), json.dumps({"memories": [{"content": "Carol joined the sales team",
                                                                             "thread": "t1", "seq": 3}],
                                                              "idempotency_key": "k2"}))
         self.assertFalse(r["replayed"])
-        again = node(self.path, "remember", _pj(A), json.dumps({"memories": [{"content": "x"}], "idempotency_key": "k1"}))
+        again = bun(self.path, "remember", _pj(A), json.dumps({"memories": [{"content": "x"}], "idempotency_key": "k1"}))
         self.assertTrue(again["replayed"])  # Python's idempotency key, honoured by TypeScript
         t = Service(HashingEmbedder(), rankers.params("smartware-rrf-1"))
         t.load(self.path)
         self.assertTrue(t.remember({"memories": [{"content": "y"}], "idempotency_key": "k2"}, A)["replayed"])
-        self.assertEqual(strip(t.export(ROOTP)), node(self.path, "export", _pj(ROOTP)))
-        self.assertEqual(len(t.changes(0, A)["changes"]), len(node(self.path, "changes", _pj(A))["changes"]))
+        self.assertEqual(strip(t.export(ROOTP)), bun(self.path, "export", _pj(ROOTP)))
+        self.assertEqual(len(t.changes(0, A)["changes"]), len(bun(self.path, "changes", _pj(A))["changes"]))
 
 
 if __name__ == "__main__":

@@ -173,7 +173,7 @@ class SmartwareHarness:
          "peak_multiplier": 2, "peak_utc_hours": [[1, 4], [6, 10]]}   (peak on Monday to Friday, UTC)
       or the short form [input, output];
     budget_usd: stop (resumably) once the ledger total for this output directory passes this;
-    recall_tokens (1600), standing_tokens (500), encoder ("hashing" or "sif:<file>"), node ("node");
+    recall_tokens (1600), standing_tokens (500), encoder ("hashing" or "sif:<file>"), runtime ("bun");
     ingest_app_tools (true): false answers history messages without the app tools (much cheaper: no tool
     definitions in every prompt). It is declared in identity() either way.
     """
@@ -200,7 +200,7 @@ class SmartwareHarness:
         self.recall_tokens = int(o.get("recall_tokens", 1600))
         self.standing_tokens = int(o.get("standing_tokens", 500))
         self.encoder = o.get("encoder", "hashing")
-        self.node = o.get("node", "node")
+        self.runtime = o.get("runtime", "bun")
         self.ingest_app_tools = bool(o.get("ingest_app_tools", True))
         self._proc = None
         self._url = None
@@ -239,7 +239,7 @@ class SmartwareHarness:
             with socket.socket() as s:
                 s.bind(("127.0.0.1", 0))
                 port = s.getsockname()[1]
-            cmd = [self.node, str(SMARTWARE_ROOT / "packages/server/bin/smartware.js"), "serve", "--http", str(port),
+            cmd = [self.runtime, str(SMARTWARE_ROOT / "packages/server/bin/smartware.js"), "serve", "--http", str(port),
                    "--host", "127.0.0.1", "--store", str(self.dir / "store.db"), "--keys", str(self.dir / "keys.json"),
                    "--encoder", self.encoder, "--no-preload", "--log-level", "warn"]
             if self.extraction:
@@ -276,7 +276,7 @@ class SmartwareHarness:
             tokens = json.loads(path.read_text()) if path.exists() else {}
             if persona not in tokens:
                 self.dir.mkdir(parents=True, exist_ok=True)
-                cli = [self.node, str(SMARTWARE_ROOT / "packages/server/bin/smartware.js"), "keys", "add",
+                cli = [self.runtime, str(SMARTWARE_ROOT / "packages/server/bin/smartware.js"), "keys", "add",
                        "--keys", str(self.dir / "keys.json"), "--tenant", f"db-{persona}", "--groups", "label:secret"]
                 w = subprocess.run(cli + ["--id", "assistant", "--label", "writer"], capture_output=True, text=True, check=True)
                 r = subprocess.run(cli + ["--id", "assistant", "--label", "reader", "--read-only"], capture_output=True,
@@ -471,7 +471,7 @@ class SmartwareHarness:
         d = self._digest(persona)
         dst = self.dir / "checkpoints"
         dst.mkdir(parents=True, exist_ok=True)
-        subprocess.run([self.node, str(SMARTWARE_ROOT / "packages/server/bin/smartware.js"), "backup", "--store",
+        subprocess.run([self.runtime, str(SMARTWARE_ROOT / "packages/server/bin/smartware.js"), "backup", "--store",
                         str(self.dir / "store.db"), "--out", str(dst / f"after-ingestion-{persona}.db")],
                        check=True, capture_output=True)
         return {"system": "smartware", **d}
@@ -503,5 +503,5 @@ def BenchmarkHarness(options, work_dir):  # noqa: N802 (the runner's factory nam
     return SmartwareHarness(options, work_dir)
 
 
-if shutil.which("node") is None:  # fail at import, before any paid call
-    raise RuntimeError("node is required (Smartware runs as a local server)")
+if shutil.which("bun") is None:  # fail at import, before any paid call
+    raise RuntimeError("Bun is required (Smartware runs as a local server)")

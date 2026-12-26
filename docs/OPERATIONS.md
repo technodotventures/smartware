@@ -105,7 +105,7 @@ anywhere.
 
 Do these on the same day, because a new npm trusted publisher expires if it is not used within 2 days:
 
-1. Make sure `main` is green, including the committed `package-lock.json`.
+1. Make sure `main` is green, including the committed `bun.lock`.
 2. New package names only (the first release of each `@technodotventures/smartware-*` name): the name has to exist
    before a trusted publisher can be attached. From a clean checkout, logged in with your own npm account, run
    `npm stage publish <tarball> --access public` once per new package. This claims the name with a public

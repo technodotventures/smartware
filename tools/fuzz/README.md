@@ -9,4 +9,4 @@
   them near-ties can break differently, which shows up as noise rather than a defect. `--reopen` saves and reopens
   the TypeScript service from SQLite every 25 steps.
 
-Both exit non-zero on any failure. `npm run fuzz` runs the long versions; CI runs short ones.
+Both exit non-zero on any failure. `bun run fuzz` runs the long versions; CI runs short ones.

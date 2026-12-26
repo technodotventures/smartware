@@ -1,6 +1,6 @@
 // Differential parity, product side: rebuild each haystack in the TypeScript engine from the oracle's own records,
 // recall every question, and compare packs with the oracle's.
-//   node tools/parity/compare.mjs <dump.jsonl.gz> <config: smartware-linear-1 | smartware-rrf-1 | fast> [--verbose]
+//   bun tools/parity/compare.mjs <dump.jsonl.gz> <config: smartware-linear-1 | smartware-rrf-1 | fast> [--verbose]
 import { createReadStream } from "node:fs";
 import { createGunzip } from "node:zlib";
 import { createInterface } from "node:readline";

@@ -17,27 +17,27 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: { persist-credentials: false }
-      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
-        with: { node-version: "24", registry-url: "https://registry.npmjs.org" }
-      - name: npm 11.19 (staged publishing needs 11.15.0 or later)
-        run: npm install --global --ignore-scripts npm@11.19.1 && npm --version
-      - run: npm ci --ignore-scripts --no-audit --no-fund
-      - run: node tools/release-check.mjs
-      - run: npm run build && npm test
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with: { node-version: "26", registry-url: "https://registry.npmjs.org" }
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with: { bun-version-file: "package.json" }
+      - run: bun install --frozen-lockfile --ignore-scripts
+      - run: bun run lint && bun run typecheck && bun run check:schemas && bun test
+      - run: bun run check:release
       - name: pack each package once and record its integrity (the same sha512 npm shows as dist.integrity)
         run: |
           mkdir -p dist-release/tarballs
           for p in packages/core packages/server packages/client packages/connectors packages/adapters/*; do
             [ -f "$p/package.json" ] || continue
-            (cd "$p" && npm pack --ignore-scripts --pack-destination "$GITHUB_WORKSPACE/dist-release/tarballs")
+            (cd "$p" && bun pm pack --ignore-scripts --destination "$GITHUB_WORKSPACE/dist-release/tarballs")
           done
-          node -e 'const fs=require("fs"),c=require("crypto");const d="dist-release/tarballs";
+          bun -e 'const fs=require("fs"),c=require("crypto");const d="dist-release/tarballs";
             fs.writeFileSync("dist-release/INTEGRITY",fs.readdirSync(d).sort().map(f=>"sha512-"+c.createHash("sha512").update(fs.readFileSync(d+"/"+f)).digest("base64")+"  "+f).join("\n")+"\n")'
           cat dist-release/INTEGRITY
       - name: stage exactly those tarballs, with provenance (a maintainer approves each one with 2FA)
         run: |
-          for t in dist-release/tarballs/*.tgz; do npm stage publish "$t" --provenance --access public --ignore-scripts; done
-      - uses: actions/upload-artifact@65c4c4a1ddee5b72f698fdd19549f0f0fb45cf08 # v4.6.0
+          for t in dist-release/tarballs/*.tgz; do bunx --ignore-scripts npm@12.2.3 stage publish "$t" --provenance --access public --ignore-scripts; done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: { name: sbom-and-checksums, path: dist-release/ }

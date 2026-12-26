@@ -42,7 +42,7 @@ directory connects Smartware to its participant runner (`docs/DRIVER_CONTRACT.md
 
 ## Running it
 
-Run everything from a DolphinBench checkout at a reviewed commit (Python 3.12+ and Node 22+):
+Run everything from a DolphinBench checkout at a reviewed commit (Python 3.12+ and Bun 1.5+):
 
 ```bash
 pip install -r requirements.txt

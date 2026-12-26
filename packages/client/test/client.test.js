@@ -1,4 +1,4 @@
-// End-to-end tests for @technodotventures/smartware-client against an in-process gateway. Run: node --test packages/client/test/
+// End-to-end tests for @technodotventures/smartware-client against an in-process gateway. Run: bun test packages/client/test/
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";

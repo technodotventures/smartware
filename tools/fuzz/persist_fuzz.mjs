@@ -1,7 +1,7 @@
 // Persistence fuzz: random verbs on a store-backed Service; after each step a fresh Service opened on the same file
 // must be indistinguishable from the live one (exports, recall packs incl. snapshot, change feeds, audit, internal
 // idempotency / re-ingest / counter state). A failing write must leave every table of the store unchanged.
-//   node persist_fuzz.mjs [seeds=20] [steps=150] [checkEvery=1]
+//   bun persist_fuzz.mjs [seeds=20] [steps=150] [checkEvery=1]
 import { open, tmpdb, star, dumpStore, Principal } from "./lib.mjs";
 import { makeGen, TENANTS, QUERIES, AS_OF } from "./gen.mjs";
 

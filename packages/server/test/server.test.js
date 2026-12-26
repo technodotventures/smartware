@@ -1,5 +1,5 @@
 // End-to-end tests for smartware serve: HTTP binding, auth (hashed keys, OIDC JWTs), MCP over Streamable HTTP and stdio,
-// limits. Run: node --test packages/server/test/
+// limits. Run: bun test packages/server/test/
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";

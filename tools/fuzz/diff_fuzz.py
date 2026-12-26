@@ -42,7 +42,7 @@ VERBOSE = "--verbose" in sys.argv
 ATOMIC = "--atomic-oracle" in sys.argv
 DUMP = next((int(a.split("=")[1]) for a in sys.argv if a.startswith("--dump=")), None)
 
-proc = subprocess.Popen(["node", os.path.join(HERE, "diff_server.mjs")], stdin=subprocess.PIPE,
+proc = subprocess.Popen(["bun", os.path.join(HERE, "diff_server.mjs")], stdin=subprocess.PIPE,
                         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True, bufsize=1)
 _n = [0]
 
@@ -192,7 +192,7 @@ def first_diff(a, b, path=""):
 seen = {}
 total = 0
 for seed in range(SEED0, SEED0 + N_SEEDS):
-    ops = json.loads(subprocess.run(["node", os.path.join(HERE, "dump_ops.mjs"), str(seed), str(N_STEPS), ID_PROB], capture_output=True, text=True).stdout)
+    ops = json.loads(subprocess.run(["bun", os.path.join(HERE, "dump_ops.mjs"), str(seed), str(N_STEPS), ID_PROB], capture_output=True, text=True).stdout)
     py = Service(HashingEmbedder(), replace(PARAMS, exact_dot=True))
     h = rpc(op="new", params=PD)["ok"]["handle"]
     PY, TS = Side(), Side()

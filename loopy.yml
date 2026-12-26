@@ -110,7 +110,7 @@ evaluators:
   # reader can't see, M67), the TypeScript suites, the oracle suite against the TypeScript
   # engine, generated schemas, the release gate, and the conformance doctor reaching L4.
   - id: repo-ci
-    run: npm test && npm run test:py && node tools/gen-schemas.mjs --check && node tools/release-check.mjs && node packages/server/bin/smartware.js doctor --self
+    run: bun test && bun run test:py && bun tools/gen-schemas.mjs --check && bun tools/release-check.mjs && bun packages/server/bin/smartware.js doctor --self
     required: true
   # Sealed: the same recall on the TEST split, once a cycle at report time, never shown to agents.
   # TODO(human): the test split has already been scored many times (results/TEST_RUNS.log),

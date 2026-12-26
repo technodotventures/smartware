@@ -1,4 +1,4 @@
-// End-to-end tests for @technodotventures/smartware-tools against an in-process gateway. Run: node --test packages/adapters/tools/test/
+// End-to-end tests for @technodotventures/smartware-tools against an in-process gateway. Run: bun test packages/adapters/tools/test/
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { SmartwareClient } from "@technodotventures/smartware-client";

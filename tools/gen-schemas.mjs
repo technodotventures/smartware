@@ -1,6 +1,6 @@
 // Generate the schema pack from packages/core/src/schema.ts (the single source) and the MCP tool definitions.
-//   node tools/gen-schemas.mjs        writes schema/smartware-0.1/*.schema.json, schema/openapi.json, schema/mcp-tools.json
-//   node tools/gen-schemas.mjs --check   fails if the committed files differ (CI)
+//   bun tools/gen-schemas.mjs        writes schema/smartware-0.1/*.schema.json, schema/openapi.json, schema/mcp-tools.json
+//   bun tools/gen-schemas.mjs --check   fails if the committed files differ (CI)
 import { mkdirSync, readFileSync, writeFileSync, existsSync } from "node:fs";
 import { schema } from "../packages/core/dist/index.js";
 import { TOOLS } from "../packages/server/dist/mcp.js";

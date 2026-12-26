@@ -15,12 +15,11 @@ timeout-minutes: 15
 network:
   allowed: [defaults]
 steps:                          # prepare the checkout for the evaluators before the agent starts
-  - uses: actions/setup-python@v5
+  - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
     with:
       python-version: "3.12"
-  - uses: actions/setup-node@v4
-    with:
-      node-version: "22"
+  - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+    with: { bun-version-file: "package.json" }
   - run: "pip install --only-binary=:all: -r requirements-dev.txt"
   - run: bash .loopy/setup.sh
 tools:

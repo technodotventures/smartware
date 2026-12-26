@@ -14,7 +14,7 @@ from typing import Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parents[3]  # .../smartware
 SMARTWARE_BIN = ROOT / "packages" / "server" / "bin" / "smartware.js"
-NODE = shutil.which("node") or "node"
+BUN = shutil.which("bun") or "bun"
 
 
 class SmartwareServer:
@@ -26,13 +26,13 @@ class SmartwareServer:
         self.keys = os.path.join(self.dir, "keys.json")
         self.tokens: Dict[str, str] = {}
         for name, spec in principals.items():
-            cmd = [NODE, str(SMARTWARE_BIN), "keys", "add", "--keys", self.keys, "--id", spec.get("id", name),
+            cmd = [BUN, str(SMARTWARE_BIN), "keys", "add", "--keys", self.keys, "--id", spec.get("id", name),
                    "--tenant", spec.get("tenant", "acme"), "--label", name]
             if spec.get("groups"):
                 cmd += ["--groups", ",".join(spec["groups"])]
             r = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=True)
             self.tokens[name] = r.stdout.strip().splitlines()[-1].strip()
-        args = [NODE, str(SMARTWARE_BIN), "serve", "--http", "0", "--memory", "--keys", self.keys, "--log-level", "info"]
+        args = [BUN, str(SMARTWARE_BIN), "serve", "--http", "0", "--memory", "--keys", self.keys, "--log-level", "info"]
         self.proc = subprocess.Popen(args + list(extra_args or []), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                      text=True, env={**os.environ, **(env or {})})
         self.url: Optional[str] = None

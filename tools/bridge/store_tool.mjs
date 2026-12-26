@@ -1,8 +1,8 @@
 // Store interop helper for tests/test_interop.py: open a store written by either engine, then export, recall, or
 // write through the TypeScript service. Prints JSON.
-//   node store_tool.mjs <db> export <principal-json>
-//   node store_tool.mjs <db> recall <principal-json> <query>
-//   node store_tool.mjs <db> remember <principal-json> <body-json>
+//   bun store_tool.mjs <db> export <principal-json>
+//   bun store_tool.mjs <db> recall <principal-json> <query>
+//   bun store_tool.mjs <db> remember <principal-json> <body-json>
 import { Service, SqliteStore, Principal, HashingEncoder, rankerParams } from "../../packages/core/dist/index.js";
 const [db, op, prj, arg] = process.argv.slice(2);
 const p = JSON.parse(prj);
