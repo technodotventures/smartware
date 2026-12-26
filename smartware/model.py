@@ -130,7 +130,7 @@ class Memory:
         return d
 
     @staticmethod
-    def from_json(d: dict) -> "Memory":
+    def from_json(d: dict) -> Memory:
         d = dict(d)
         for k in ("observed_at", "event_time", "valid_from", "valid_to", "expires_at"):
             if d.get(k):

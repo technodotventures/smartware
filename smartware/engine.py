@@ -37,11 +37,19 @@ from typing import Protocol
 
 import numpy as np
 
-from . import timeparse
-from .text import STOPWORDS, count_tokens, sentences, terms
-from .index import BM25
-from .model import SYSTEM, ContextItem, ContextPack, Memory, Principal, RecallRequest, claim_key
 from . import clock as _clock
+from . import timeparse
+from .index import BM25
+from .model import (
+    SYSTEM,
+    ContextItem,
+    ContextPack,
+    Memory,
+    Principal,
+    RecallRequest,
+    claim_key,
+)
+from .text import STOPWORDS, count_tokens, sentences, terms
 
 
 class Embedder(Protocol):
@@ -465,7 +473,7 @@ class Engine:
                 self.ent[e.lower()].add(k)
             if m.actor:
                 self.ent[m.actor.lower()].add(k)
-        self.ts = np.array([_clock.epoch(((m.event_time or m.observed_at) or datetime(1970, 1, 1))) for m in ms])
+        self.ts = np.array([_clock.epoch((m.event_time or m.observed_at) or datetime(1970, 1, 1)) for m in ms])
         self.ntok = np.array([count_tokens(t) for t in unit_txt])
         self.is_assistant = np.array([m.role == "assistant" for m in ms], dtype=bool)
         self.has_roles = bool(self.is_assistant.any())

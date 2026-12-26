@@ -66,7 +66,8 @@ class _Http:
             with urllib.request.urlopen(req, timeout=timeout) as r:
                 return json.loads(r.read() or b"{}")
         except urllib.error.HTTPError as e:
-            raise RuntimeError(f"smartware {method} {path}: HTTP {e.code} {e.read()[:300]!r}") from None
+            e.close()
+            raise RuntimeError(f"smartware {method} {path}: HTTP {e.code}") from None
 
 
 class _Chat:
@@ -222,18 +223,19 @@ class SmartwareHarness:
                         "--extract-key-env", self.extract_key_env]
                 if self.extract_extra_body:
                     cmd += ["--extract-body", json.dumps(self.extract_extra_body)]
-            log = open(self.dir / "server.log", "a")
-            self._proc = subprocess.Popen(cmd, stdout=log, stderr=log)
+            with (self.dir / "server.log").open("a", encoding="utf-8") as log:
+                self._proc = subprocess.Popen(cmd, stdout=log, stderr=log)
             atexit.register(self._stop)
             self._url = f"http://127.0.0.1:{port}"
             for _ in range(300):
                 try:
-                    urllib.request.urlopen(self._url + "/healthz", timeout=1)
-                    return self._url
+                    with urllib.request.urlopen(self._url + "/healthz", timeout=1):
+                        return self._url
                 except Exception:
                     if self._proc.poll() is not None:
                         raise RuntimeError(f"smartware exited; see {self.dir / 'server.log'}")
                     time.sleep(0.1)
+            self._stop()
             raise RuntimeError("smartware did not start")
 
     def _stop(self):
@@ -243,6 +245,7 @@ class SmartwareHarness:
                 self._proc.wait(10)
             except subprocess.TimeoutExpired:
                 self._proc.kill()
+                self._proc.wait()
 
     def _tokens(self, persona: str) -> dict:
         """A writer and a read-only key per persona tenant, made once and kept for later processes."""

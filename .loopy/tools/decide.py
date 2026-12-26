@@ -67,7 +67,7 @@ def decide(manifest, exp, now=None):
             "verdict": v,
             "gate_trace": trace,
             "decided_by": VERSION,
-            "at": now or datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+            "at": now or datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
         }
 
     paths = exp.get("paths", [])
