@@ -25,17 +25,8 @@ jobs:
         with: { bun-version-file: "package.json" }
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: bun run lint && bun run typecheck && bun run check:schemas && bun test
-      - run: bun run check:release
-      - name: pack each package once and record its integrity (the same sha512 npm shows as dist.integrity)
-        run: |
-          mkdir -p dist-release/tarballs
-          for p in packages/core packages/server packages/client packages/connectors packages/adapters/*; do
-            [ -f "$p/package.json" ] || continue
-            (cd "$p" && bun pm pack --ignore-scripts --destination "$GITHUB_WORKSPACE/dist-release/tarballs")
-          done
-          bun -e 'const fs=require("fs"),c=require("crypto");const d="dist-release/tarballs";
-            fs.writeFileSync("dist-release/INTEGRITY",fs.readdirSync(d).sort().map(f=>"sha512-"+c.createHash("sha512").update(fs.readFileSync(d+"/"+f)).digest("base64")+"  "+f).join("\n")+"\n")'
-          cat dist-release/INTEGRITY
+      - name: Verify and retain the exact packages for staging
+        run: bun run check:release --out dist-release
       - name: stage exactly those tarballs, with provenance (a maintainer approves each one with 2FA)
         run: |
           for t in dist-release/tarballs/*.tgz; do bunx --ignore-scripts npm@12.2.3 stage publish "$t" --provenance --access public --ignore-scripts; done
