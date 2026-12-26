@@ -455,7 +455,8 @@ class Service:
                 raise SmartwareError("invalid_parameter", f"{self._out(t, m.id)} appears twice in one batch")
             seen.add(m.id)
         olds = []
-        for raw, m in zip(raws, mems):
+        replacements = set()
+        for raw, m in zip(raws, mems, strict=True):
             if not body.get("allow_reingest"):
                 # blocked only if the writer could read the retracted record: never reveals others' content
                 for bid in self._blocked.get((t, m.content_hash()), []):
@@ -483,7 +484,7 @@ class Service:
                 # a proposal may name what it would replace; nothing changes until it is approved (§4.1)
                 if m.kind in ("event", "document"):
                     raise SmartwareError("invalid_parameter", "evidence (event/document) is never superseded")
-                for old in _strs(raw.get("supersedes", []), "supersedes"):
+                for old in dict.fromkeys(_strs(raw.get("supersedes", []), "supersedes")):
                     oi = self._in(t, old)
                     om = self.engine.mem.get(oi)
                     if om is None or not self._can_read(om, principal, ("secret",)) or \
@@ -491,10 +492,13 @@ class Service:
                         raise SmartwareError("forbidden", f"cannot supersede {old}")
                     if om.kind in ("event", "document"):
                         raise SmartwareError("invalid_parameter", "evidence (event/document) is never superseded")
+                    if mode == "supersede" and oi in replacements:
+                        raise SmartwareError("invalid_parameter", "multiple replacements for one record")
+                    replacements.add(oi)
                     sup.append(oi)
             olds.append((existing, sup))
         out = []
-        for raw, (existing, sup), m in zip(raws, olds, mems):
+        for raw, (existing, sup), m in zip(raws, olds, mems, strict=True):
             stale = []
             if existing is not None:
                 m.version = existing.version + 1
@@ -510,17 +514,12 @@ class Service:
                 self.engine.order.remove(m.id)
                 self.engine.tcount[existing.tenant] -= 1
             if mode == "propose":
-                m.supersedes.extend(sup)  # pending: applied on approval
-                sup = []
-            for oi in sup:
-                om = self.engine.mem[oi]
-                om.status, om.superseded_by = "superseded", m.id
-                om.valid_to = m.valid_from or m.event_time or _clock.now()
-                om.meta["_explicit_superseded"] = True
-                om.version += 1
-                m.supersedes.append(oi)
-                self._log("supersede", oi, principal)
-            ids = self.engine.remember(m, principal, dedup_content=raw.get("id") is None)
+                m.supersedes = sup
+            # Resolve content replays before touching either side of a replacement.
+            replace = mode == "supersede" and bool(sup)
+            ids = self.engine.remember(m, principal, chain_only=replace, dedup_content=raw.get("id") is None)
+            if replace and ids == [m.id]:
+                self._apply_replacements(m, sup, principal)
             if ids != [m.id] and existing is not None:
                 raise RuntimeError("upsert must store the record under its own id")
             if existing is not None:
@@ -844,6 +843,18 @@ class Service:
                 out["rule_candidate"] = r["ids"][0]
         return out
 
+    def _apply_replacements(self, m: Memory, targets: list[str], principal: Principal) -> None:
+        m.supersedes = targets
+        for oid in targets:
+            old = self.engine.mem[oid]
+            old.status, old.superseded_by = "superseded", m.id
+            old.valid_to = m.valid_from or m.event_time or _clock.now()
+            old.meta["_explicit_superseded"] = True
+            old.version += 1
+            self._log("supersede", oid, principal)
+        if m.claim is not None and m.kind not in ("event", "document"):
+            self.engine._supersede(m, principal)
+
     @_enveloped
     def approve(self, mem_id: str, principal: Principal) -> dict:
         iid = self._in(principal.tenant, mem_id)
@@ -854,20 +865,13 @@ class Service:
             raise SmartwareError("forbidden", "approval requires write access or the approver role")
         m.status = "active"
         m.version += 1
-        pending, m.supersedes = list(m.supersedes), []
-        for oi in pending:  # what the proposal named (§4.1), if it is still current and the approver may write it
-            om = self.engine.mem.get(oi)
-            if om is None or om.status != "active" or not self._can_read(om, principal, ("secret",)) or \
-                    not (self._can_write(om, principal) or "approver" in principal.groups):
-                continue
-            om.status, om.superseded_by = "superseded", m.id
-            om.valid_to = m.valid_from or m.event_time or _clock.now()
-            om.meta["_explicit_superseded"] = True
-            om.version += 1
-            m.supersedes.append(oi)
-            self._log("supersede", oi, principal)
-        if m.claim is not None and m.kind not in ("event", "document"):
-            self.engine._supersede(m, principal)  # an approved claim supersedes like any other (M48)
+        current = []
+        for oid in m.supersedes:
+            old = self.engine.mem.get(oid)
+            if (old and old.status == "active" and self._can_read(old, principal, ("secret",))
+                    and (self._can_write(old, principal) or "approver" in principal.groups)):
+                current.append(oid)
+        self._apply_replacements(m, current, principal)
         self.engine.touch(m.tenant)
         self._log("approve", iid, principal)
         return {"id": mem_id, "status": "active", "version": m.version}
@@ -994,6 +998,10 @@ class Service:
             edge_rows = [json.loads(l) for l in str(bundle.get("edges.jsonl", "")).split("\n") if l.strip()]
         except ValueError as e:
             raise SmartwareError("invalid_parameter", f"bad bundle line: {e}")
+        if "count" in man and (type(man["count"]) is not int or man["count"] != len(rows)):
+            raise SmartwareError("invalid_parameter", "bundle count mismatch")
+        if "sha256" in man and man["sha256"] != hashlib.sha256(bundle["memories.jsonl"].encode()).hexdigest():
+            raise SmartwareError("invalid_parameter", "bundle hash mismatch")
         ids = set()
         for d in rows:
             if (not isinstance(d, dict) or not isinstance(d.get("id"), str) or not d["id"] or "~" in d["id"]

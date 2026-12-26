@@ -116,6 +116,19 @@ class Audit3(unittest.TestCase):
         self.assertEqual(err(s.import_, {"memories.jsonl": "", "edges.jsonl": "{bad"}, b), "invalid_parameter")
         self.assertEqual(err(s.import_, {"memories.jsonl": "[1]"}, b), "invalid_parameter")
 
+    def test_import_checks_declared_record_count_and_digest_before_mutation(self):
+        source = svc()
+        source.remember({"memories": [{"id": "entry", "content": "original"}]}, A)
+        bundle = source.export(ROOT)
+        target = svc()
+        for field, value in (("count", 2), ("count", True), ("sha256", "stale")):
+            modified = {**bundle, "manifest": {**bundle["manifest"], field: value}}
+            self.assertEqual(err(target.import_, modified, ROOT), "invalid_parameter")
+        changed = {**bundle, "memories.jsonl": bundle["memories.jsonl"].replace("original", "edited")}
+        self.assertEqual(err(target.import_, changed, ROOT), "invalid_parameter")
+        self.assertEqual(target.get(["entry"], ROOT)["memories"], [])
+        self.assertEqual(target.import_(bundle, ROOT)["imported"], 1)
+
     def test_import_invalid_records_are_rejected_before_mutation(self):
         s = svc()
         valid = {"id": "first", "content": "first", "tenant": ROOT.tenant}

@@ -887,6 +887,7 @@ export class Service {
       if (seen.has(m.id)) throw new SmartwareError("invalid_parameter", `${this.out(t, m.id)} appears twice in one batch`);
       seen.add(m.id);
     }
+    const replacements = new Set<string>();
     const plan = raws.map((raw, idx) => {
       const m = mems[idx]!;
       if (!body.allow_reingest) {
@@ -917,11 +918,13 @@ export class Service {
       if (mode === "supersede" || (mode === "propose" && raw.supersedes?.length)) {
         // a proposal may name what it would replace; nothing changes until it is approved (§4.1)
         if (m.kind === "event" || m.kind === "document") throw new SmartwareError("invalid_parameter", "evidence (event/document) is never superseded");
-        for (const old of strs(raw.supersedes ?? [], "supersedes")!) {
+        for (const old of new Set(strs(raw.supersedes ?? [], "supersedes")!)) {
           const oi = this.in_(t, old);
           const om = E.mem.get(oi);
           if (!om || !this.canRead(om, pr, ["secret"]) || !this.canWrite(om, pr)) throw new SmartwareError("forbidden", `cannot supersede ${old}`);
           if (om.kind === "event" || om.kind === "document") throw new SmartwareError("invalid_parameter", "evidence (event/document) is never superseded");
+          if (mode === "supersede" && replacements.has(oi)) throw new SmartwareError("invalid_parameter", "multiple replacements for one record");
+          replacements.add(oi);
           sup.push(oi);
         }
       }
@@ -941,18 +944,11 @@ export class Service {
         E.removeOrder(m.id, existing.tenant);
         E.tcount.set(existing.tenant, (E.tcount.get(existing.tenant) ?? 0) - 1);
       }
-      if (mode === "propose") { m.supersedes.push(...sup); sup.length = 0; } // pending: applied on approval
-      for (const oi of sup) {
-        const om = E.mem.get(oi)!;
-        om.status = "superseded"; om.superseded_by = m.id;
-        om.valid_to = m.valid_from ?? m.event_time ?? nowMicros();
-        om.meta._explicit_superseded = true;
-        om.version++;
-        E.dirty(oi);
-        m.supersedes.push(oi);
-        this.log("supersede", oi, pr);
-      }
-      const ids = E.remember(m, pr, false, raw.id === undefined || raw.id === null);
+      if (mode === "propose") m.supersedes = sup;
+      // A content replay returns an existing id. Only a newly stored record can replace anything.
+      const replace = mode === "supersede" && sup.length > 0;
+      const ids = E.remember(m, pr, replace, raw.id == null);
+      if (replace && ids[0] === m.id) this.applyReplacements(m, sup, pr);
       if (existing && (ids.length !== 1 || ids[0] !== m.id)) throw new Error("upsert must store the record under its own id");
       if (existing) {
         for (const k of stale) E.resolveChain(k);
@@ -1352,6 +1348,21 @@ export class Service {
     });
   }
 
+  private applyReplacements(m: Memory, targets: string[], pr: Principal) {
+    m.supersedes = targets;
+    for (const id of targets) {
+      const old = this.engine.mem.get(id)!;
+      old.status = "superseded";
+      old.superseded_by = m.id;
+      old.valid_to = m.valid_from ?? m.event_time ?? nowMicros();
+      old.meta._explicit_superseded = true;
+      old.version++;
+      this.engine.dirty(id);
+      this.log("supersede", id, pr);
+    }
+    if (m.claim && m.kind !== "event" && m.kind !== "document") this.engine.supersede(m, pr);
+  }
+
   async approve(memId: unknown, pr: Principal): Promise<Json> {
     return this.verb(pr, true, () => {
       const E = this.engine;
@@ -1362,20 +1373,12 @@ export class Service {
       m.status = "active";
       m.version++;
       E.dirty(iid);
-      const pending = m.supersedes;
-      m.supersedes = [];
-      for (const oi of pending) { // what the proposal named (§4.1), if it is still current and the approver may write it
-        const om = E.mem.get(oi);
-        if (!om || om.status !== "active" || !this.canRead(om, pr, ["secret"]) || !(this.canWrite(om, pr) || pr.groups.has("approver"))) continue;
-        om.status = "superseded"; om.superseded_by = m.id;
-        om.valid_to = m.valid_from ?? m.event_time ?? nowMicros();
-        om.meta._explicit_superseded = true;
-        om.version++;
-        E.dirty(oi);
-        m.supersedes.push(oi);
-        this.log("supersede", oi, pr);
-      }
-      if (m.claim && m.kind !== "event" && m.kind !== "document") E.supersede(m, pr); // an approved claim supersedes (M48)
+      const current = m.supersedes.filter((id) => {
+        const old = E.mem.get(id);
+        return old && old.status === "active" && this.canRead(old, pr, ["secret"]) &&
+          (this.canWrite(old, pr) || pr.groups.has("approver"));
+      });
+      this.applyReplacements(m, current, pr);
       E.touch(m.tenant);
       this.log("approve", iid, pr);
       return env({ id: memId, status: "active", version: m.version });
@@ -1567,12 +1570,16 @@ export class Service {
     const b = bundle as Json;
     const man = b.manifest === undefined ? {} : b.manifest;
     if (!man || typeof man !== "object" || Array.isArray(man)) throw new SmartwareError("invalid_parameter", "manifest must be an object");
-    if ((man.tenant ?? t) !== t) throw new SmartwareError("forbidden", "bundle tenant mismatch");
+    if (man.tenant !== undefined && man.tenant !== t) throw new SmartwareError("forbidden", "bundle tenant mismatch");
     let rows: Json[];
     try {
       rows = String(b["memories.jsonl"]).split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
     } catch (e) {
       throw new SmartwareError("invalid_parameter", `bad bundle line: ${(e as Error).message}`);
+    }
+    if (man.count !== undefined && man.count !== rows.length) throw new SmartwareError("invalid_parameter", "bundle count mismatch");
+    if (man.sha256 !== undefined && man.sha256 !== createHash("sha256").update(b["memories.jsonl"]).digest("hex")) {
+      throw new SmartwareError("invalid_parameter", "bundle hash mismatch");
     }
     const ids = new Set<string>();
     for (const d of rows) {
