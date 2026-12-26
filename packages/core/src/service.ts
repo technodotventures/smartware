@@ -59,6 +59,12 @@ export const FORGET_KEYS = new Set(["ids", "mode", "cascade", "dry_run", "reason
 const LINK_TYPES = ["about", "mentions", "part_of", "follows", "causes", "supports", "contradicts", "supersedes",
   "derived_from", "relates"];
 
+function requireWriteScope(pr: Principal, scope: string) {
+  if (!pr.mayWriteScope(scope)) {
+    throw new SmartwareError("forbidden", `this credential may only write under ${JSON.stringify(pr.writeScopes)}`);
+  }
+}
+
 function isAdmin(pr: Principal): boolean {
   return pr.groups.has("*") || pr.groups.has("admin");
 }
@@ -697,9 +703,7 @@ export class Service {
         meta._secret_scan = hits;
       }
     }
-    if (!pr.mayWriteScope(raw.scope ?? "")) {
-      throw new SmartwareError("forbidden", `this credential may only write under ${JSON.stringify(pr.writeScopes)}`);
-    }
+    requireWriteScope(pr, raw.scope ?? "");
     const m = makeMemory({
       content: raw.content, kind, tenant: t, scope: raw.scope ?? "",
       readers: readers !== null ? new Set(readers) : null, writers: writers !== null ? new Set(writers) : null,
@@ -1081,6 +1085,7 @@ export class Service {
         const iid = this.in_(pr.tenant, body[end]);
         const m = this.engine.mem.get(iid);
         if (!m || !this.canRead(m, pr)) throw new SmartwareError("not_found", String(body[end]));
+        requireWriteScope(pr, m.scope);
         e[end] = iid;
       }
       const eid = "edge_" + randomBytes(8).toString("hex");
@@ -1096,6 +1101,8 @@ export class Service {
       const e = this.edgesMap.get(String(edgeId));
       if (!e || !this.edgeVisible(e, pr)) throw new SmartwareError("not_found", String(edgeId));
       const a = this.engine.mem.get(e.from)!, b = this.engine.mem.get(e.to)!;
+      requireWriteScope(pr, a.scope);
+      requireWriteScope(pr, b.scope);
       if (!(isAdmin(pr) || e._by === pr.id || this.canWrite(a, pr) || this.canWrite(b, pr))) {
         throw new SmartwareError("forbidden", "no write access to this edge");
       }
@@ -1216,6 +1223,7 @@ export class Service {
       const t = pr.tenant;
       const m = this.engine.mem.get(this.in_(t, body.target));
       if (!m || !this.canRead(m, pr)) throw new SmartwareError("not_found", String(body.target));
+      requireWriteScope(pr, m.scope);
       const fb = { ...body, target: m.id, actor: pr.id, at: isoformat(nowMicros()), _tenant: t };
       if (this.store) this.jFeedback.push(fb); // the store keeps it; holding it in memory too would grow without bound
       else this.feedbackLog.push(fb);
@@ -1253,6 +1261,7 @@ export class Service {
       const iid = this.in_(pr.tenant, memId);
       const m = E.mem.get(iid);
       if (!m || m.status !== "draft" || !this.canRead(m, pr, ["secret"])) throw new SmartwareError("not_found", String(memId));
+      requireWriteScope(pr, m.scope);
       if (!(this.canWrite(m, pr) || pr.groups.has("approver"))) throw new SmartwareError("forbidden", "approval requires write access or the approver role");
       m.status = "active";
       m.version++;
@@ -1260,7 +1269,7 @@ export class Service {
       const current = m.supersedes.filter((id) => {
         const old = E.mem.get(id);
         return old && old.status === "active" && this.canRead(old, pr, ["secret"]) &&
-          (this.canWrite(old, pr) || pr.groups.has("approver"));
+          (this.canWrite(old, pr) || (pr.groups.has("approver") && pr.mayWriteScope(old.scope)));
       });
       this.applyReplacements(m, current, pr);
       E.touch(m.tenant);
@@ -1446,7 +1455,9 @@ export class Service {
    * tenant; closure, labels, de-duplication and claim chains are re-applied; engine ids that collide with another
    * tenant's are remapped (id_map). */
   async import(bundle: unknown, pr: Principal): Promise<Json> {
-    if (!isAdmin(pr)) throw new SmartwareError("forbidden", "import requires the tenant admin role");
+    if (!isAdmin(pr) || pr.writeScopes !== null) {
+      throw new SmartwareError("forbidden", "tenant-wide import requires an unrestricted tenant admin credential");
+    }
     const t = pr.tenant;
     const { rows, edgeRows, tombRows } = parseBundle(bundle, t);
     return this.verb(pr, true, async () => {

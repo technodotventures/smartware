@@ -80,6 +80,27 @@ test("a scoped key cannot move or remove its creator's other records", async () 
   assert.equal(record.status, "active");
 });
 
+test("roles and edge ownership do not extend a credential's write scopes", async () => {
+  const s = new Service(new HashingEncoder());
+  const scoped = new Principal(A.id, ["admin", "approver"], A.tenant, ["vault"]);
+  await s.remember({ memories: [
+    { id: "inside", content: "one", scope: "vault/team" },
+    { id: "outside", content: "two", scope: "other" },
+  ] }, A);
+  await s.remember({ mode: "propose", memories: [{ id: "pending", content: "three", scope: "other" }] }, A);
+  const edge = { type: "relates", from: "inside", to: "outside" };
+  const { id } = await s.link(edge, A);
+  const denied = { code: "forbidden" };
+  await assert.rejects(s.link(edge, scoped), denied);
+  await assert.rejects(s.unlink(id, scoped), denied);
+  await assert.rejects(s.feedback({ target: "outside", signal: "used" }, scoped), denied);
+  await assert.rejects(s.approve("pending", scoped), denied);
+  await assert.rejects(s.import(await s.export(ROOT), scoped), denied);
+  assert.equal((await s.feedback({ target: "inside", signal: "used" }, scoped)).recorded, true);
+  assert.equal((await s.approve("pending", A)).status, "active");
+  assert.equal((await s.unlink(id, A)).removed, true);
+});
+
 test("preload warms tenants in the background and a concurrent write is never lost", async (context) => {
   const path = join(testDirectory(context), "smartware.db");
   const enc = new HashingEncoder();
