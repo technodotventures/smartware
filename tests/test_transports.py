@@ -65,6 +65,23 @@ class HTTPBinding(unittest.TestCase):
                 f.write(original)
         self.assertEqual(self.call("GET", "/v1/whoami", "tok_a")[0], 200)
 
+    def test_conditional_writes_and_exact_approval_path(self):
+        base = "/v1/acme/"
+        path = base + "memories/guarded"
+        write = {"memories": [{"id": "guarded", "content": "draft proposal"}], "mode": "propose"}
+        self.assertEqual(self.call("POST", base + "remember", "tok_a", write)[0], 200)
+        self.assertEqual(self.call("POST", path + "/approve/extra", "tok_a")[0], 404)
+        self.assertEqual(self.call("POST", path + "/approve", "tok_a")[0], 200)
+        write.update(mode="upsert", if_version=2)
+        for bad in ('W/"2"', '""2""', '2', '"02"', '"1"', '"9007199254740993"', '"2", "3"'):
+            header = {"If-Match": bad}
+            self.assertEqual(self.call("POST", base + "remember", "tok_a", write, header)[0], 400, bad)
+            self.assertEqual(self.call("DELETE", path, "tok_a", headers=header)[0], 409 if bad == '"1"' else 400, bad)
+        self.assertEqual(self.call("GET", path, "tok_a")[1]["version"], 2)
+        self.assertEqual(self.call("DELETE", path, "tok_a", headers={"If-Match": '"2"'})[0], 200)
+        self.assertEqual(self.call("GET", path, "tok_a")[1]["status"], "retracted")
+        self.assertEqual(self.call("GET", base + "changes?limit=1", "tok_a")[1]["cursor"], 1)
+
     def test_flow(self):
         c, r = self.call("POST", "/v1/acme/remember", "tok_a", {"memories": [
             {"kind": "event", "content": "Renewal call with Globex moved to Thursday", "thread": "crm", "seq": 1,

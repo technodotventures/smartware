@@ -789,7 +789,7 @@ class Service:
 
     # ------------------------------------------------------------ forget
     @_enveloped
-    def forget(self, body: dict, principal: Principal) -> dict:
+    def forget(self, body: dict, principal: Principal, *, if_version: int | None = None) -> dict:
         _check_keys(body, _FORGET_KEYS, "forget")
         _check_write_options(body, ("cascade", "dry_run", "allow_reingest"), "reason")
         mode = _enum(body.get("mode", "retract"), ("retract", "redact", "purge"), "mode")
@@ -803,6 +803,8 @@ class Service:
                 raise SmartwareError("not_found", cid)
             if not self._can_write(m, principal):
                 raise SmartwareError("forbidden", f"no write access to {cid}")
+            if if_version is not None and m.version != if_version:
+                raise SmartwareError("version_conflict", "version mismatch", current=m.version)
             ids.append(i)
         affected = self.engine.cascade_set(ids, cascade)
         # the caller sees only what it may read; cascaded records it cannot read are still forgotten (M28)

@@ -59,6 +59,15 @@ def make_handler(svc: Service, keys_path: str, store: str | None):
             self.end_headers()
             self.wfile.write(data)
 
+        def _if_match(self):
+            values = self.headers.get_all("If-Match", [])
+            if not values:
+                return None
+            match = re.fullmatch(r'"([1-9][0-9]*)"', values[0].strip())
+            if len(values) != 1 or not match or int(match[1]) >= 2**53:
+                raise ValueError("If-Match must be a single strong version ETag")
+            return int(match[1])
+
         def _route(self, method: str):
             u = urlparse(self.path)
             parts = [unquote(p) for p in u.path.split("/") if p]
@@ -88,7 +97,10 @@ def make_handler(svc: Service, keys_path: str, store: str | None):
                     elif method == "POST" and len(parts) == 3 and verb in ("recall", "remember", "forget", "feedback", "reflect",
                                                        "profile", "link"):
                         if verb == "remember" and "If-Match" in self.headers:
-                            body.setdefault("if_version", int(self.headers["If-Match"].strip('"')))
+                            version = self._if_match()
+                            if body.get("if_version") is not None and (isinstance(body["if_version"], bool) or body["if_version"] != version):
+                                raise ValueError("If-Match disagrees with if_version")
+                            body["if_version"] = version
                         out = getattr(svc, verb)(body, pr)
                         if verb in ("remember", "forget", "feedback", "reflect", "link"):
                             persist()
@@ -103,10 +115,13 @@ def make_handler(svc: Service, keys_path: str, store: str | None):
                     elif method == "GET" and len(parts) == 3 and verb == "history":
                         out = svc.history(q["subject"], q["predicate"], pr)
                     elif method == "GET" and len(parts) == 3 and verb == "changes":
-                        out = svc.changes(int(q.get("cursor", 0)), pr)
+                        out = svc.changes(int(q.get("cursor", 0)), pr, int(q.get("limit", 500)))
                     elif method == "GET" and verb == "jobs" and len(parts) == 4:
                         out = svc.job(parts[3], pr)
-                    elif method == "POST" and verb == "approve" and len(parts) == 4:
+                    elif method == "DELETE" and verb == "memories" and len(parts) == 4:
+                        out = svc.forget({"ids": [parts[3]], "mode": q.get("mode", "retract")}, pr, if_version=self._if_match())
+                        persist()
+                    elif method == "POST" and verb == "memories" and len(parts) == 5 and parts[4] == "approve":
                         out = svc.approve(parts[3], pr)
                         persist()
                     elif method == "GET" and len(parts) == 3 and verb == "export":
@@ -137,6 +152,9 @@ def make_handler(svc: Service, keys_path: str, store: str | None):
 
         def do_POST(self):
             self._route("POST")
+
+        def do_DELETE(self):
+            self._route("DELETE")
 
         def log_message(self, *a):
             pass

@@ -370,7 +370,7 @@ for capabilities and instructions. Tool definitions and annotations are publishe
 
 ### 8.2 HTTP binding
 
-`POST /v1/{tenant}/recall`, `/remember`, `/forget`, `/feedback`, `/reflect`, `/profile`, `/link`; `GET /v1/{tenant}/memories/{id}`, `/memories/{id}/history`, `/threads/{thread}/neighbours`, `/changes?cursor=`, `/jobs/{id}`, `/capabilities`. JSON bodies as in §4. `ETag`/`If-Match` carry `version`. Errors use `{code, message, details}` with codes `unsupported_parameter`, `version_conflict`, `forbidden`, `not_found`, `budget_too_small`, `degraded`, `rate_limited`.
+`POST /v1/{tenant}/recall`, `/remember`, `/forget`, `/feedback`, `/reflect`, `/profile`, `/link`; `GET /v1/{tenant}/memories/{id}`, `/memories/{id}/history`, `/threads/{thread}/neighbours`, `/changes?cursor=`, `/jobs/{id}`, `/capabilities`. JSON bodies as in §4. `ETag` and `If-Match` carry a single strong quoted version such as `"2"`. On `remember`, a non-null `if_version` must match the supplied header. Errors use `{code, message, details}` with codes `unsupported_parameter`, `version_conflict`, `forbidden`, `not_found`, `budget_too_small`, `degraded`, `rate_limited`.
 
 ### 8.3 Bundle format
 

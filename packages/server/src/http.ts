@@ -96,6 +96,14 @@ function mcpName(req: IncomingMessage): string | undefined {
   if (Buffer.from(decoded).toString("base64") === base64) return decoded;
 }
 
+function ifMatch(req: IncomingMessage): number | undefined {
+  const value = req.headers["if-match"];
+  if (value === undefined) return;
+  const version = Number(/^"([1-9][0-9]*)"$/.exec(value)?.[1]);
+  if (!Number.isSafeInteger(version)) throw new SmartwareError("invalid_parameter", "If-Match must be a single strong version ETag");
+  return version;
+}
+
 function isWrite(req: IncomingMessage, parts: string[]): boolean {
   if (req.method !== "POST") return req.method === "DELETE" || req.method === "PUT";
   if (parts[0] === "mcp") {
@@ -374,10 +382,11 @@ export class Gateway {
     }
     if (m === "POST" && parts.length === 3 && ["recall", "remember", "forget", "feedback", "reflect", "profile", "link", "import"].includes(verb)) {
       const body = await this.body(req, verb === "import" ? 64 << 20 : this.opt.maxBody ?? 1 << 20);
-      if (req.headers["if-match"] !== undefined && verb === "remember" && body.if_version === undefined) {
-        const v = String(req.headers["if-match"]).replace(/^W\//, "").replace(/"/g, "");
-        if (!/^\d+$/.test(v)) throw new SmartwareError("invalid_parameter", "If-Match must carry a version number");
-        body.if_version = parseInt(v, 10);
+      if (body === null || typeof body !== "object" || Array.isArray(body)) throw new SmartwareError("invalid_parameter", "body must be an object");
+      const version = verb === "remember" ? ifMatch(req) : undefined;
+      if (version !== undefined) {
+        if (body.if_version != null && body.if_version !== version) throw new SmartwareError("invalid_parameter", "If-Match disagrees with if_version");
+        body.if_version = version;
       }
       const out = verb === "import" ? await s.import(body, pr) : await (s as any)[verb](body, pr);
       return ok(out);
@@ -394,21 +403,16 @@ export class Gateway {
         if (!r.memories.length) throw new SmartwareError("not_found", id);
         return ok(r.memories[0], { etag: `"${r.memories[0].version}"` });
       }
-      if (m === "GET" && parts[4] === "neighbours") return ok(await s.neighbours(id, intQ("before", 2), intQ("after", 2), pr));
-      if (m === "GET" && parts[4] === "edges") return ok({ edges: await s.edges(id, pr) });
-      if (m === "GET" && parts[4] === "history") {
+      if (m === "GET" && parts.length === 5 && parts[4] === "neighbours") return ok(await s.neighbours(id, intQ("before", 2), intQ("after", 2), pr));
+      if (m === "GET" && parts.length === 5 && parts[4] === "edges") return ok({ edges: await s.edges(id, pr) });
+      if (m === "GET" && parts.length === 5 && parts[4] === "history") {
         const r = await s.get([id], pr);
         if (!r.memories.length || !r.memories[0].claim) throw new SmartwareError("not_found", id);
         return ok(await s.history(r.memories[0].claim.subject, r.memories[0].claim.predicate, pr));
       }
-      if (m === "POST" && parts[4] === "approve") return ok(await s.approve(id, pr));
+      if (m === "POST" && parts.length === 5 && parts[4] === "approve") return ok(await s.approve(id, pr));
       if (m === "DELETE" && parts.length === 4) { // REST-style forget: retract, with If-Match guarding the version
-        let ifVersion: number | undefined;
-        if (req.headers["if-match"] !== undefined) {
-          const v = String(req.headers["if-match"]).replace(/^W\//, "").replace(/"/g, "");
-          if (!/^\d+$/.test(v)) throw new SmartwareError("invalid_parameter", "If-Match must carry a version number");
-          ifVersion = parseInt(v, 10);
-        }
+        const ifVersion = ifMatch(req);
         // the version check and the forget run under one lock, so nothing can change the record in between
         return ok(await s.forget({ ids: [id], mode: q.mode ?? "retract" }, pr, ifVersion === undefined ? {} : { ifVersion }));
       }

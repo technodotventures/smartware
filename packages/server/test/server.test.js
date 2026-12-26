@@ -97,6 +97,23 @@ test("unauthenticated requests get 401 with resource metadata", async () => {
   assert.match(md.body.resource, /\/mcp$/);
 });
 
+test("approval needs an exact path and a version guard cannot be malformed or overridden", async () => {
+  const path = "/v1/acme/memories/guarded";
+  const memories = [{ id: "guarded", content: "draft proposal" }];
+  assert.equal((await call("POST", "/v1/acme/remember", tokA, { memories, mode: "propose" })).status, 200);
+  assert.equal((await call("POST", path + "/approve/extra", tokA)).status, 404);
+  assert.equal((await call("POST", path + "/approve", tokA)).status, 200);
+  assert.equal((await call("POST", "/v1/acme/remember", tokA, null, { "if-match": '"2"' })).status, 400);
+  const write = { memories, mode: "upsert", if_version: 2 };
+  for (const bad of ['W/"2"', '""2""', '2', '"02"', '"1"', '"9007199254740993"', '"2", "3"']) {
+    const headers = { "if-match": bad };
+    assert.equal((await call("POST", "/v1/acme/remember", tokA, write, headers)).status, 400, bad);
+    assert.equal((await call("DELETE", path, tokA, undefined, headers)).status, bad === '"1"' ? 409 : 400, bad);
+  }
+  assert.equal((await call("GET", path, tokA)).body.version, 2);
+  assert.equal((await call("DELETE", path, tokA, undefined, { "if-match": '"2"' })).status, 200);
+});
+
 test("remember, recall, get with ETag, If-Match conflicts, list, delete", async () => {
   const w = await call("POST", "/v1/acme/remember", tokA, { memories: [{ id: "pref-1", content: "Alice prefers oat milk flat whites", kind: "preference", readers: ["group:sales"] }] });
   assert.equal(w.status, 200);
