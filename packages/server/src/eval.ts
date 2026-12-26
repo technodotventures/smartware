@@ -3,7 +3,6 @@
 //   smartware eval --data set.swbench.jsonl [--systems smartware,bm25,dense] [--encoder ...] [--ranker auto]
 //            [--reader openai:<model>@<base-url> | anthropic:<model>] [--reader-key-env SMARTWARE_EVAL_KEY]
 //            [--judge same|openai:...|anthropic:...] [--qa-budget 2000] [--limit N] [--out results/]
-//   smartware eval --data questions.jsonl --url <server> --token-env SMARTWARE_TOKEN   (a live deployment: questions only)
 //
 // Input (smartware-bench-1, one haystack per line): {"memories": [{id, content, actor, role, thread, seq, observed_at, meta}],
 // "questions": [{id, question, as_of, answer, evidence: [memory ids], category}]}. tools/eval/export_bench.py writes
@@ -11,12 +10,11 @@
 //
 // Every run reports BM25 over raw units and dense retrieval as baselines, and (with a reader) the gold-evidence
 // ceiling, so a weak reader shows up as a low ceiling rather than a bad memory system. Every number comes with a 95%
-// paired bootstrap interval. Data never leaves the machine except to the reader endpoint you configure; keys come
-// only from the environment and are never logged or written.
+// paired bootstrap interval. Remote encoders, readers and judges receive data when configured.
 import { createReadStream, mkdirSync, writeFileSync } from "node:fs";
 import { createInterface } from "node:readline";
 import { join } from "node:path";
-import { BM25, chatModelFrom, chooseRanker, Engine, isoformat, loadEncoder, memoryFromJson, parseTime, recallRequest, strftime, terms,
+import { BM25, chatModelFrom, chooseRanker, Engine, loadEncoder, memoryFromJson, parseTime, recallRequest, strftime, terms,
   type Encoder } from "@technodotventures/smartware-core";
 
 type Json = Record<string, any>;
@@ -24,10 +22,10 @@ export interface Item { ids: string[]; text: string }
 export interface Question { id: string; question: string; as_of: string | null; answer: string; evidence: string[]; evidence_threads?: string[]; category?: string }
 export interface Haystack { id: string; memories: Json[]; questions: Question[] }
 const metrics = ["recall@500", "recall@1000", "recall@2000", "e_recall@1000", "ans@500", "ans@1000", "ans@2000", "sess_all@5", "mrr", "qa"];
-export const BUDGETS = [500, 1000, 2000, 4000];
+const BUDGETS = [500, 1000, 2000, 4000];
 
 // ------------------------------------------------------------ metrics (bench/metrics.py, primary track)
-export const chars4 = (t: string) => Math.max(1, Math.floor(([...t].length + 3) / 4));
+const chars4 = (t: string) => Math.max(1, Math.floor(([...t].length + 3) / 4));
 
 export function pack(items: Item[], budget: number): { covered: Set<string>; used: number; kept: Item[] } {
   const covered = new Set<string>();
@@ -212,9 +210,10 @@ export async function readSet(path: string, limit?: number): Promise<Haystack[]>
   let nq = 0;
   const rl = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
   for await (const line of rl) {
+    if (limit !== undefined && nq >= limit) break;
     if (!line.trim()) continue;
     const h = JSON.parse(line) as Haystack;
-    if (limit !== undefined) { if (nq >= limit) break; h.questions = h.questions.slice(0, limit - nq); }
+    if (limit !== undefined) h.questions = h.questions.slice(0, limit - nq);
     nq += h.questions.length;
     out.push(h);
   }
@@ -229,6 +228,7 @@ export async function runEval(sets: Haystack[], o: EvalOptions): Promise<{ rows:
   }
   if (!o.systems.length || new Set(o.systems).size !== o.systems.length) throw new Error("expected distinct retrieval systems");
   if (o.judge && !o.reader) throw new Error("a judge needs a reader");
+  if (!sets.some(h => h.questions.length)) throw new Error("no evaluation questions");
   const enc = loadEncoder(o.encoder);
   const systems: System[] = o.systems.map((s) => s === "smartware" ? smartwareSystem(enc, o.ranker) : s === "bm25" ? bm25System() : s === "dense" ? denseSystem(enc) : (() => { throw new Error(`unknown system ${s}`); })());
   const rows: Json[] = [];
@@ -305,7 +305,7 @@ function table(summary: Json): string {
   return lines.join("\n");
 }
 
-export async function evalCmd(_pos: string[], f: Record<string, any>): Promise<number> {
+export async function evalCmd(f: Record<string, any>): Promise<number> {
   const data = typeof f.data === "string" ? f.data : null;
   if (!data) { process.stderr.write("smartware eval --data <set.swbench.jsonl> (see tools/eval/export_bench.py)\n"); return 2; }
   const sets = await readSet(data, f.limit ? Number(f.limit) : undefined);
@@ -327,6 +327,5 @@ export async function evalCmd(_pos: string[], f: Record<string, any>): Promise<n
     writeFileSync(join(f.out, "per_question.jsonl"), rows.map((r) => JSON.stringify(Object.fromEntries(Object.entries(r).filter(([k]) => !k.startsWith("_"))))).join("\n") + "\n");
     process.stdout.write(`wrote ${join(f.out, "summary.json")} and per_question.jsonl\n`);
   }
-  void isoformat;
   return 0;
 }

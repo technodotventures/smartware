@@ -1,5 +1,5 @@
 // smartware: one binary for the kit.
-//   smartware serve                MCP over stdio (default), for any MCP client on this machine
+//   smartware serve                MCP over stdio (default), for local MCP 2026-07-28 clients
 //   smartware serve --http 8787    HTTP binding + MCP Streamable HTTP (OAuth resource server) on one port
 //   smartware keys add|list|revoke
 //   smartware backup --store <db> --out <file>
@@ -23,7 +23,7 @@ export function parseFlags(argv: string[]): { pos: string[]; f: Flags } {
   const pos: string[] = [];
   const f: Flags = Object.create(null);
   const switches = new Set(["dev", "read-only", "no-secret-scan", "no-preload", "preload", "version", "help", "memory",
-    "render", "no-audit", "self", "setup", "require-scopes"]);
+    "render", "no-audit", "self", "setup", "require-scopes", "include-reasoning"]);
   const repeatable = new Set(["groups", "tools", "write-scope", "allowed-origin", "oidc-audience", "token", "only"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
@@ -43,6 +43,25 @@ export function parseFlags(argv: string[]): { pos: string[]; f: Flags } {
     if (!val) throw new Error(`--${k} needs a value`);
     f[k] = prev === undefined ? val : [...(Array.isArray(prev) ? prev : [String(prev)]), val];
   }
+  const store = "store node-id node-url lease-s pool";
+  const engine = `${store} encoder ranker no-secret-scan`;
+  const flags: Record<string, string> = {
+    serve: `${engine} memory idle-tenant-s tools default-readers rules extract-model extract-key-env extract-body` +
+      (f.http === undefined ? "" : " http host keys oidc-issuer oidc-audience jwks public-url principal-claim groups-claim tenant-claim" +
+        " default-tenant require-scopes dev rate membership membership-connector membership-tenant allowed-origin metrics-token-env preload no-preload"),
+    keys: pos[1] === "add" ? "keys id tenant groups write-scope read-only label" : pos[1] === "revoke" ? "keys id label" : "keys",
+    backup: `${store} out`,
+    export: `${engine} tenant out render no-audit`,
+    import: `${engine} tenant`,
+    "import-from": `${engine} tenant as readers include-reasoning`,
+    doctor: f.setup ? "setup keys tenant" : f.self ? "self memory only json" : f.principals ? "principals encoder admin as-of" : "tenant token only json",
+    eval: "data limit encoder ranker systems k reader reader-key-env judge judge-key-env qa-budget concurrency out",
+  };
+  const cmd = pos[0] ?? "";
+  const allowed = new Set(["help", "version", "log-level", ...(Object.hasOwn(flags, cmd) ? flags[cmd]!.split(" ") : [])]);
+  for (const key of Object.keys(f)) if (!allowed.has(key)) throw new Error(`unsupported option --${key} for ${cmd || "smartware"}`);
+  const arity = cmd === "import-from" ? 3 : cmd === "keys" || cmd === "import" || (cmd === "doctor" && !f.setup && !f.self) ? 2 : 1;
+  if (pos.length > arity) throw new Error(`unexpected positional argument to ${cmd}`);
   return { pos, f };
 }
 
@@ -58,7 +77,7 @@ function defaultStore(): string {
   return process.env.SMARTWARE_STORE ?? join(homedir(), ".smartware", "smartware.db");
 }
 
-export function buildService(f: Flags, log: Log): Service {
+function buildService(f: Flags, log: Log): Service {
   const encSpec = s(f, "encoder", process.env.SMARTWARE_ENCODER ?? "hashing");
   const enc = loadEncoder(encSpec);
   const { name, params, notes } = chooseRanker(s(f, "ranker", process.env.SMARTWARE_RANKER ?? "auto"), enc.name);
@@ -128,7 +147,7 @@ async function serveStdio(svc: Service, f: Flags, log: Log) {
 async function serveHttp(svc: Service, f: Flags, log: Log) {
   const keys = new KeyStore(s(f, "keys", process.env.SMARTWARE_KEYS) ?? null);
   const issuer = s(f, "oidc-issuer", process.env.SMARTWARE_OIDC_ISSUER);
-  const port = Number(s(f, "http", s(f, "port", "8787")));
+  const port = Number(f.http);
   if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("invalid HTTP port");
   const host = s(f, "host", "127.0.0.1")!;
   const publicUrl = s(f, "public-url", process.env.SMARTWARE_PUBLIC_URL);
@@ -200,7 +219,7 @@ const HELP = `smartware ${VERSION}: the Smartware memory kit
       A lossless bundle (spec 8.3): manifest.json with hashes, memories.jsonl, edges.jsonl, audit.jsonl, render/ Markdown.
   smartware import <bundle.smartware|dir> [--store <db>] --tenant <t>
       Restores a bundle into a tenant (as its administrator); hashes are checked first; colliding ids are remapped.
-  smartware import-from mcp-memory|mem0|letta <file> [--store <db>] --tenant <t> --as <principal> [--readers self|tenant|<tokens>]
+  smartware import-from mcp-memory|mem0|letta <file> [--store <db>] --tenant <t> --as <principal> [--readers self|tenant|<tokens>] [--include-reasoning]
       Reads another project's memory file as data and writes it as Smartware records owned by --as (readable by them only,
       unless --readers says otherwise). Running it twice writes nothing new.
   smartware doctor --self                                   run every conformance check against a scratch in-process server
@@ -214,11 +233,12 @@ const HELP = `smartware ${VERSION}: the Smartware memory kit
 export async function main(argv: string[]) {
   const { pos, f } = parseFlags(argv);
   const cmd = pos[0];
-  const log = new Log((s(f, "log-level", process.env.SMARTWARE_LOG ?? "info") as any));
+  const level = s(f, "log-level", process.env.SMARTWARE_LOG ?? "info");
+  if (level !== "debug" && level !== "info" && level !== "warn" && level !== "error" && level !== "silent") throw new Error("invalid log level");
+  const log = new Log(level);
   if (cmd === "version" || f.version) { process.stdout.write(VERSION + "\n"); return; }
   if (!cmd || cmd === "help" || f.help) { process.stdout.write(HELP); return; }
   if (cmd === "serve") {
-    if (pos.length !== 1) throw new Error("unexpected positional argument to serve");
     if (f.memory && f.store) throw new Error("--memory and --store exclude each other");
     if (f.preload && f["no-preload"]) throw new Error("--preload and --no-preload exclude each other");
     for (const key of ["lease-s", "idle-tenant-s", "pool"]) {
@@ -230,7 +250,7 @@ export async function main(argv: string[]) {
     await svc.ready();
     for (const n of svc.notes) if (n.startsWith("encoder changed")) log.warn(n);
     try {
-      if (f.http !== undefined || f.port !== undefined) await serveHttp(svc, f, log);
+      if (f.http !== undefined) await serveHttp(svc, f, log);
       else await serveStdio(svc, f, log);
     } catch (e) {
       await svc.close();
@@ -260,7 +280,6 @@ export async function main(argv: string[]) {
     return;
   }
   if (cmd === "backup") {
-    if (f.memory) throw new Error("backup requires a persistent store");
     const out = s(f, "out");
     if (!out) throw new Error("--out is required");
     const spec = s(f, "store", defaultStore())!;
@@ -313,6 +332,6 @@ export async function main(argv: string[]) {
     return;
   }
   if (cmd === "doctor") { const { doctor } = await import("./doctor.js"); process.exitCode = await doctor(pos.slice(1), f); return; }
-  if (cmd === "eval") { const { evalCmd } = await import("./eval.js"); process.exitCode = await evalCmd(pos.slice(1), f); return; }
+  if (cmd === "eval") { const { evalCmd } = await import("./eval.js"); process.exitCode = await evalCmd(f); return; }
   throw new Error(`unknown command ${cmd}; try smartware help`);
 }

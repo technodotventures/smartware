@@ -79,6 +79,10 @@ test("key updates preserve restrictions and reject stale writers and invalid fil
 test("CLI keeps equals signs and rejects ambiguous security flags", () => {
   assert.equal(parseFlags(["serve", "--store=postgres://db/test?sslmode=verify-full"]).f.store, "postgres://db/test?sslmode=verify-full");
   assert.throws(() => parseFlags(["serve", "--dev=false"]));
+  assert.throws(() => parseFlags(["keys", "add", "--write-scopes", "private"]));
+  assert.throws(() => parseFlags(["serve", "--keys", "keys.json"]));
+  assert.throws(() => parseFlags(["eval", "--reader-key", "secret"]));
+  assert.equal(parseFlags(["import-from", "letta", "input.af", "--include-reasoning"]).f["include-reasoning"], true);
   assert.throws(() => parseFlags(["keys", "add", "--read-only", "--read-only"]));
   assert.throws(() => parseFlags(["keys", "add", "--write-scope"]));
 });
@@ -290,6 +294,10 @@ test("smartware doctor --self reaches L4", async () => {
   const r = await selfTest({ memory: true });
   assert.deepEqual(r.checks.filter((c) => c.status !== "pass").map((c) => c.id), []);
   assert.equal(r.level, "L4");
+  const subset = await selfTest({ memory: true, only: "capabilities" });
+  assert.deepEqual(subset.checks.map(c => c.id), ["capabilities"]);
+  assert.equal(subset.level, null);
+  await assert.rejects(selfTest({ memory: true, only: "missing" }), /unknown doctor check/);
 });
 
 test("smartware doctor --principals: removal equivalence on real principals", async () => {
