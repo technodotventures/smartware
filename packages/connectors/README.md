@@ -39,9 +39,9 @@ A connector is a broker, not trusted code.
   state file holds hashes, ids, versions and the cursor, no content, and is written with mode 0600.
 - **Data is never code.** Frontmatter is read by a small parser that only understands `key: value` and simple lists,
   and `.smartware-acl.json`, the membership file and Slack responses are read with `JSON.parse`. Nothing is evaluated.
-- **The connector reads only what it wrote.** It is added to the readers of its own records (as
-  `principal:<connector id>`), because the server requires read access to forget a record and to report its version.
-  It gains no access to anything else.
+- **The connector reads only what it wrote.** It adds `principal:<connector id>` to the readers of each record.
+  A secret label can still hide the record and its version. The connector can update it using the last saved
+  version and forget it as its creator while the reader ACL and write permissions still allow access.
 
 At the gateway, issue the connector key with `--write-scope vault` (or its own prefix). This enforces the same
 scope restriction for direct HTTP and MCP requests. Use `--membership <file> --membership-connector slack
@@ -95,7 +95,7 @@ Unknown users map to nobody. A connector never writes `readers: null`.
   ids use the heading's slug, so reordering sections does not change ids. `split: "file"` makes one record per file.
 - Readers come from the first of: the file's frontmatter `readers:` (`[alice, group:eng]`), the nearest
   `.smartware-acl.json` in its folder or a parent (`{"readers": ["alice", "bob"]}`), or `defaultReaders`. A malformed
-  `.smartware-acl.json` stops the sync rather than falling back to a wider default.
+  reader declaration or `.smartware-acl.json` stops the sync before it can inherit wider defaults.
 - Each folder is a scope below the prefix (`vault/team`), unless `scopeByFolder: false`.
 - Dot folders (`.obsidian`, `.git`, `.trash`) and symlinks are skipped. Files over 1 MiB are skipped.
 - A move is detected when a file disappears and a file with the same body appears in the same pass.

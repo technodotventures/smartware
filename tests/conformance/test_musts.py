@@ -403,6 +403,22 @@ class Governance(unittest.TestCase):
                                            "content": "password is hunter2"}]}, ADMIN)["ids"][0]
         self.assertIn("secret", self.s.engine.mem[d].labels)
 
+    def test_creator_forgets_hidden_secret_only_while_authorized(self):
+        self.s.remember({"memories": [
+            ev("record", id="own", labels=["secret"], readers=["principal:alice"]),
+            ev("revoked", id="excluded", labels=["secret"], readers=["principal:someone-else"]),
+            ev("locked", id="locked", labels=["secret"], writers=[]),
+        ]}, ALICE)
+        self.s.remember({"memories": [ev("other", id="foreign", labels=["secret"], writers=["principal:alice"])]}, ADMIN)
+        for record, code in (("excluded", "not_found"), ("foreign", "not_found"), ("locked", "forbidden")):
+            with self.assertRaises(SmartwareError) as error:
+                self.s.forget({"ids": ["own", record]}, ALICE)
+            self.assertEqual(error.exception.code, code)
+        self.assertEqual(self.s.forget({"ids": ["own"], "dry_run": True}, ALICE)["affected"], [])
+        self.assertEqual(self.s.get(["own"], ADMIN, labels=("secret",))["memories"][0]["status"], "active")
+        self.assertEqual(self.s.forget({"ids": ["own"]}, ALICE)["affected"], [])
+        self.assertEqual(self.s.get(["own"], ADMIN, labels=("secret",))["memories"][0]["status"], "retracted")
+
     def test_M61_reads_do_not_mutate(self):
         self.s.remember({"memories": [ev("read-only check", thread="t")]}, ALICE)
         snap = json.dumps(self.s.export(ADMIN)["memories.jsonl"])

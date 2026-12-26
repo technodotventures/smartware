@@ -107,7 +107,7 @@ class _EngineProxy:
 
     def readable(self, m, pr, labels=()):
         m = object.__getattribute__(m, "_m") if isinstance(m, _MemRef) else m
-        return PyEngine.readable(None, m, pr, labels)
+        return PyEngine.readable(m, pr, labels)
 
     def recall(self, req):
         d = {"query": req.query, "principal": _pr(req.principal), "tenant": req.tenant,

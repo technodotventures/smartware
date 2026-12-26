@@ -491,15 +491,17 @@ class Engine:
         self._dirty = False
 
     # ------------------------------------------------------------ access
-    def readable(self, m: Memory, pr: Principal, labels: tuple = ()) -> bool:
-        if m.tenant != pr.tenant:
+    @staticmethod
+    def matches_readers(m: Memory, pr: Principal) -> bool:
+        return m.tenant == pr.tenant and ("*" in pr.groups or m.readers is None or bool(m.readers & pr.tokens()))
+
+    @classmethod
+    def readable(cls, m: Memory, pr: Principal, labels: tuple = ()) -> bool:
+        if not cls.matches_readers(m, pr):
             return False
-        star = "*" in pr.groups
-        if not star and m.readers is not None and not (m.readers & pr.tokens()):
-            return False
-        if "secret" in m.labels and not ("secret" in labels and (star or "label:secret" in pr.tokens())):
-            return False
-        return True
+        return "secret" not in m.labels or (
+            "secret" in labels and ("*" in pr.groups or "label:secret" in pr.tokens())
+        )
 
     def can_write(self, m: Memory, pr: Principal) -> bool:
         if m.tenant != pr.tenant:

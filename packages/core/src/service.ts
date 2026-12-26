@@ -1164,7 +1164,11 @@ export class Service {
       for (const cid of list) {
         const i = this.in_(t, cid);
         const m = E.mem.get(i);
-        if (!m || !this.canRead(m, pr, ["secret"])) throw new SmartwareError("not_found", cid);
+        // A secret label can hide a connector's own record. Its creator can still remove it
+        // while both the source ACL and write permission hold, without returning hidden ids.
+        if (!m || !(this.canRead(m, pr, ["secret"]) || (m.meta._creator === pr.id && E.matchesReaders(m, pr)))) {
+          throw new SmartwareError("not_found", cid);
+        }
         if (!this.canWrite(m, pr)) throw new SmartwareError("forbidden", `no write access to ${cid}`);
         if (opts.ifVersion !== undefined && m.version !== opts.ifVersion) {
           throw new SmartwareError("version_conflict", "version mismatch", { current: m.version }); // checked under the lock
@@ -1173,7 +1177,7 @@ export class Service {
       }
       const affected = E.cascadeSet(ids, cascade);
       // the caller sees only what it may read; cascaded records it cannot read are still forgotten (M28)
-      const visible = affected.filter((i) => this.readableId(i, pr) || ids.includes(i)).map((i) => this.out(t, i)).sort(pyCmp);
+      const visible = affected.filter((i) => this.readableId(i, pr)).map((i) => this.out(t, i)).sort(pyCmp);
       if (body.dry_run) return env({ dry_run: true, affected: visible });
       if (!body.allow_reingest) {
         for (const i of affected) {

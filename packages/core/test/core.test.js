@@ -68,6 +68,18 @@ test("secret scan labels credentials", async () => {
   assert.ok(!r.items.some((i) => i.text.includes("ghp_")));
 });
 
+test("a scoped key cannot move or remove its creator's other records", async () => {
+  const s = new Service(new HashingEncoder());
+  const scoped = new Principal(A.id, [], A.tenant, ["vault"]);
+  await s.remember({ memories: [{ id: "elsewhere", scope: "vault-archive", content: "original", labels: ["secret"] }] }, A);
+  await assert.rejects(s.forget({ ids: ["elsewhere"] }, scoped), { code: "forbidden" });
+  await assert.rejects(s.remember({ mode: "upsert", if_version: 1,
+    memories: [{ id: "elsewhere", scope: "vault", content: "replacement" }] }, scoped), { code: "forbidden" });
+  const record = (await s.get(["elsewhere"], ROOT, ["secret"])).memories[0];
+  assert.equal(record.content, "original");
+  assert.equal(record.status, "active");
+});
+
 test("preload warms tenants in the background and a concurrent write is never lost", async (context) => {
   const path = join(testDirectory(context), "smartware.db");
   const enc = new HashingEncoder();

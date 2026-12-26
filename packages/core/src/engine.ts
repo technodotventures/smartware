@@ -665,21 +665,21 @@ export class Engine {
   }
 
   // ------------------------------------------------------------ access
-  readable(m: Memory, pr: Principal, labels: readonly string[] = []): boolean {
+  matchesReaders(m: Memory, pr: Principal): boolean {
     if (m.tenant !== pr.tenant) return false;
-    const star = pr.isStar;
-    if (!star && m.readers !== null) {
-      const tok = pr.tokens();
-      let ok = false;
-      for (const r of m.readers) if (tok.has(r)) { ok = true; break; }
-      if (!ok) return false;
-    }
-    if (m.labels.includes("secret") && !(labels.includes("secret") && (star || pr.tokens().has("label:secret")))) return false;
-    return true;
+    if (pr.isStar || m.readers === null) return true;
+    const tok = pr.tokens();
+    for (const r of m.readers) if (tok.has(r)) return true;
+    return false;
+  }
+
+  readable(m: Memory, pr: Principal, labels: readonly string[] = []): boolean {
+    return this.matchesReaders(m, pr) && (!m.labels.includes("secret") ||
+      (labels.includes("secret") && (pr.isStar || pr.tokens().has("label:secret"))));
   }
 
   canWrite(m: Memory, pr: Principal): boolean {
-    if (m.tenant !== pr.tenant) return false;
+    if (m.tenant !== pr.tenant || !pr.mayWriteScope(m.scope)) return false;
     if (pr.isStar) return true;
     if (m.writers === null) return m.meta._creator === pr.id;
     const tok = pr.tokens();

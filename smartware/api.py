@@ -802,7 +802,9 @@ class Service:
         for cid in _strs(body.get("ids"), "ids"):
             i = self._in(t, cid)
             m = self.engine.mem.get(i)
-            if m is None or not self._can_read(m, principal, ("secret",)):
+            # The creator may remove a secret still covered by its source ACL and write permission.
+            if m is None or not (self._can_read(m, principal, ("secret",)) or
+                                 (m.meta.get("_creator") == principal.id and self.engine.matches_readers(m, principal))):
                 raise SmartwareError("not_found", cid)
             if not self._can_write(m, principal):
                 raise SmartwareError("forbidden", f"no write access to {cid}")
@@ -811,7 +813,7 @@ class Service:
             ids.append(i)
         affected = self.engine.cascade_set(ids, cascade)
         # the caller sees only what it may read; cascaded records it cannot read are still forgotten (M28)
-        visible = sorted(self._out(t, i) for i in affected if self._readable_id(i, principal) or i in ids)
+        visible = sorted(self._out(t, i) for i in affected if self._readable_id(i, principal))
         if body.get("dry_run"):
             return {"dry_run": True, "affected": visible}
         if not body.get("allow_reingest"):
