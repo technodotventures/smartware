@@ -79,22 +79,24 @@ class HTTPBinding(unittest.TestCase):
 
 
 class MCPBinding(unittest.TestCase):
-    def test_stdio_session(self):
+    def test_stdio_requests(self):
         store = os.path.join(tempfile.mkdtemp(), "s.json")
         env = dict(os.environ, SMARTWARE_PRINCIPAL="stevie", SMARTWARE_TENANT="tv", PYTHONPATH=ROOT)
         p = subprocess.Popen([sys.executable, "-m", "smartware.mcp_server", "--store", store], cwd=ROOT, env=env,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
+        meta = {"io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                "io.modelcontextprotocol/clientCapabilities": {"elicitation": {"form": {}}}}
+
         def rpc(i, method, params=None):
-            p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": params or {}}) + "\n")
+            p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": i, "method": method, "params": {"_meta": meta, **(params or {})}}) + "\n")
             p.stdin.flush()
             return json.loads(p.stdout.readline())
 
         try:
-            init = rpc(1, "initialize", {"protocolVersion": "2025-06-18", "capabilities": {},
-                                         "clientInfo": {"name": "t", "version": "0"}})
-            self.assertIn("instructions", init["result"])
-            p.stdin.write(json.dumps({"jsonrpc": "2.0", "method": "notifications/initialized"}) + "\n")
+            discovery = rpc(1, "server/discover")["result"]
+            self.assertIn("instructions", discovery)
+            self.assertEqual(discovery["supportedVersions"], ["2026-07-28"])
             tools = rpc(2, "tools/list")["result"]["tools"]
             names = {t["name"] for t in tools}
             self.assertTrue({"smartware_recall", "smartware_remember", "smartware_forget"} <= names)
@@ -108,19 +110,23 @@ class MCPBinding(unittest.TestCase):
             self.assertIn("British", r["result"]["content"][0]["text"])
             r = rpc(5, "resources/read", {"uri": f"smartware://tv/mem/{mid}"})
             self.assertIn("British", r["result"]["contents"][0]["text"])
-            sub = rpc(7, "resources/subscribe", {"uri": "smartware://tv/thread/prefs"})
-            self.assertEqual(sub["result"], {})
-            p.stdin.write(json.dumps({"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {
-                "name": "smartware_remember", "arguments": {"memories": [{"content": "Stevie likes flat whites",
-                                                                    "thread": "prefs"}]}}}) + "\n")
-            p.stdin.flush()
-            first = json.loads(p.stdout.readline())
+            sub = rpc(7, "subscriptions/listen", {"notifications": {"resourceSubscriptions": ["smartware://tv/thread/prefs"]}})
+            self.assertEqual(sub["method"], "notifications/subscriptions/acknowledged")
+            self.assertEqual(sub["params"]["_meta"]["io.modelcontextprotocol/subscriptionId"], 7)
+            first = rpc(8, "tools/call", {"name": "smartware_remember", "arguments": {"memories": [
+                {"content": "Stevie likes flat whites", "thread": "prefs"}]}})
             second = json.loads(p.stdout.readline())
             note = first if first.get("method") else second
             self.assertEqual(note["method"], "notifications/resources/updated")
             self.assertEqual(note["params"]["uri"], "smartware://tv/thread/prefs")
             r = rpc(6, "tools/call", {"name": "smartware_recall", "arguments": {"query": "x", "who_am_i": "admin"}})
-            self.assertIn("error", r)  # identity cannot be asserted through arguments
+            self.assertTrue(r["result"]["isError"])
+            args = {"name": "smartware_forget", "arguments": {"ids": [mid]}}
+            ask = rpc(9, "tools/call", args)["result"]
+            self.assertEqual(ask["resultType"], "input_required")
+            args.update(requestState=ask["requestState"], inputResponses={"confirm": {"action": "accept", "content": {"confirm": True}}})
+            self.assertEqual(rpc(10, "tools/call", args)["result"]["structuredContent"]["affected"], [mid])
+            self.assertTrue(rpc(11, "tools/call", args)["result"]["isError"])
             self.assertTrue(os.path.exists(store))
         finally:
             p.kill()
