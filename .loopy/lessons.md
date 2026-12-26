@@ -3,9 +3,10 @@
 What this loop has learned, newest first. Every stage reads this file before it starts.
 Only the report stage adds to it, one short line per lesson, with the cycle it came from.
 
-- (cycle 1) The sealed test split has been logged 24 times in `results/TEST_RUNS.log`, past the 10-scoring retirement rule. Retire it and pick a fresh reserve before relying on `recall-sealed`.
-- (cycle 1) Dev recall@1000 is 84.1 and sealed test recall@1000 is 80.4 on the same commit. Only compare a candidate's sealed number with this loop's own baseline, never with dev.
-- (cycle 1) On LME-dev the learned ranker trails the hand-tuned RRF ranker at 1,000 tokens (84.3 vs 85.3, audit sig-1-1). A testable proposal: close that gap without losing LoCoMo-dev R@1000 (84.0), guards held.
+- (cycle 1) Check for a running sealed evaluator before starting another. The second launch on December 14 also counts as a read.
+- (cycle 1) The sealed split has passed the ten-scoring retirement threshold. Choose a fresh reserve before relying on the sealed score. The run log includes notes and combined entries, so its line count alone cannot measure reads.
+- (cycle 1) Compare sealed recall@1000 with the loop’s sealed baseline. The same commit measured 84.134 on dev and 80.405 on the sealed split.
+- (cycle 1) Test the LME-dev RRF lead over the learned ranker in both engines (85.3 versus 84.3 at 1,000 tokens, signal sig-1-1). Keep LoCoMo-dev recall@1000 at or above 84.0 and preserve the other guards.
 - (setup) Compare recall with this loop's baseline. Both runs use the same SIF encoder rebuilt by `bench/train_encoder.py`.
 
 ## Dead ends
