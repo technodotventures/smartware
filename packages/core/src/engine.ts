@@ -230,7 +230,7 @@ export class Engine {
   collect = false;
   last: [number[], Float32Array[]] | null = null;
 
-  constructor(readonly enc: Encoder, params?: Params) {
+  constructor(readonly enc: Encoder, params?: Params, private readonly appendOnlyEvents = false) {
     this.p = params ?? defaultParams();
   }
 
@@ -329,9 +329,12 @@ export class Engine {
         m.labels = [...new Set([...m.labels, ...labels])].sort();
       }
       const ik = m.meta._idempotency_key as string | undefined; // engine-reserved; clients cannot set "_" keys
-      const h = ik ? idemDedupKey(m.tenant, writer, ik) : dedupContent ? dedupKey(m, writer) : null;
+      const byContent = dedupContent && !(this.appendOnlyEvents && m.kind === "event");
+      const h = ik ? idemDedupKey(m.tenant, writer, ik) : byContent ? dedupKey(m, writer) : null;
       const prev = h === null ? undefined : this.hash.get(h);
-      if (prev !== undefined && this.mem.has(prev)) {
+      // M17 content keys omit kind. An event, including one loaded from a pre-existing store,
+      // must never absorb a fact with the same text in append-only mode.
+      if (prev !== undefined && this.mem.has(prev) && !(this.appendOnlyEvents && !ik && this.mem.get(prev)?.kind === "event")) {
         ids.push(prev);
         continue;
       }
@@ -512,9 +515,40 @@ export class Engine {
     if (changed.size) this.touch(tenant);
   }
 
+  /** A review edits a note in place. Its identity, evidence, insertion order and observation time stay intact. */
+  reviewContent(m: Memory, content: string, mergedInto?: Memory) {
+    this.dropHashes(m.id);
+    if (m.content !== content) {
+      const texts = this.textsFor(m);
+      this.enc.forget?.(m.content);
+      this.enc.forgetTexts?.(texts);
+      for (const text of texts) this.journal.forgottenTexts.add(text);
+      m.content = content;
+      m.meta.entities = entities(content);
+      this.invalidate(m.tenant);
+    }
+    m.status = mergedInto ? "retracted" : "active";
+    m.version++;
+    // The duplicate may own the content key, e.g. when the retained note was trimmed in this pass.
+    const retained = mergedInto ?? m;
+    const key = dedupKey(retained, retained.meta._creator);
+    if (!this.hash.has(key)) this.hashSet(key, retained.id);
+    this.dirty(m.id);
+    this.touch(m.tenant);
+  }
+
   /** Apply the single validated cascade plan used by the service for both preview and mutation. */
   applyForget(hit: string[], mode: string, principal: Principal, reason: string) {
     if (!hit.length) return;
+    // Ordinary forget is final, including any copies saved for undo by a previous review.
+    const removed = new Set(hit);
+    for (const id of this.order.get(principal.tenant) ?? []) {
+      const m = this.mem.get(id)!;
+      if (m.meta._review && (removed.has(id) || removed.has(m.meta._review.into))) {
+        delete m.meta._review;
+        this.dirty(id);
+      }
+    }
     const keys = new Set<string>(); // claim chains to re-resolve, collected before a purge removes the records
     for (const i of hit) {
       const m = this.mem.get(i);
@@ -693,7 +727,7 @@ export class Engine {
     return true;
   }
 
-  private maskFor(P: Partition, req: RecallRequest): Mask {
+  private maskFor(P: Pick<Partition, "n" | "mems" | "pos">, req: RecallRequest): Mask {
     const asOf = req.as_of ?? nowMicros();
     const now = nowMicros(); // retention is real time, not the as_of view (§7)
     const labels = req.filters.labels ?? [];
@@ -747,6 +781,20 @@ export class Engine {
       for (let k = 0; k < P.n; k++) if (ok[k] && !loads.includes(P.mems[k]!.load)) ok[k] = 0;
     }
     return ok;
+  }
+
+  /** Filter directly from records when the caller does not need the vector or lexical indexes. */
+  admissibleRecords(req: RecallRequest): Memory[] {
+    const mems: Memory[] = [], pos = new Map<string, number>();
+    for (const id of this.order.get(req.principal.tenant) ?? []) {
+      const m = this.mem.get(id);
+      if (m && (!req.kinds || req.kinds.includes(m.kind))) {
+        pos.set(id, mems.length);
+        mems.push(m);
+      }
+    }
+    const mask = this.maskFor({ n: mems.length, mems, pos }, req);
+    return mems.filter((_, i) => mask[i]);
   }
 
   /** Ids admissible for the request (the same set every recall channel draws from). */

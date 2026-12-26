@@ -318,6 +318,7 @@ class Service:
         d["derived_from"] = [self._out(t, i) for i in m.derived_from if internal or keep(i)]
         if internal:
             meta = dict(d["meta"])
+            meta.pop("_review", None)  # local undo state must stay out of all portable exports
             if "_supersedable_by" in meta:
                 meta["_supersedable_by"] = [self._out(t, i) for i in meta["_supersedable_by"]]
             d["meta"] = meta
@@ -792,6 +793,12 @@ class Service:
 
     def _edge_visible(self, e: dict, principal: Principal, labels: tuple = ()) -> bool:
         a, b = self.engine.mem.get(e["from"]), self.engine.mem.get(e["to"])
+        if "_review" in e:
+            now = _clock.now()
+            if (not a or not b or e["_review"] != [a.version, b.version] or a.scope != b.scope or
+                    any(m.status != "active" or not self.engine.valid_at(m, now)
+                        or (m.expires_at is not None and m.expires_at <= now) for m in (a, b))):
+                return False
         return bool(e.get("tenant") == principal.tenant and a and b and self._can_read(a, principal, labels)
                     and self._can_read(b, principal, labels))
 
@@ -799,7 +806,8 @@ class Service:
         iid = self._in(principal.tenant, mem_id)
         t = principal.tenant
         # ordered by (from, to, type), not insertion order: an import inserts in its own order
-        out = [dict(e, **{"from": self._out(t, e["from"]), "to": self._out(t, e["to"])})
+        out = [dict({k: v for k, v in e.items() if not k.startswith("_")},
+                    **{"from": self._out(t, e["from"]), "to": self._out(t, e["to"])})
                for e in self._edges.values() if iid in (e["from"], e["to"]) and self._edge_visible(e, principal)]
         return sorted(out, key=lambda e: (str(e["from"]), str(e["to"]), str(e["type"])))
 
@@ -1109,6 +1117,7 @@ class Service:
             d["superseded_by"] = conv(d["superseded_by"]) if d.get("superseded_by") else None
             d["derived_from"] = [conv(x) for x in d.get("derived_from", [])]
             meta = dict(d.get("meta", {}))
+            meta.pop("_review", None)
             if "_supersedable_by" in meta:
                 meta["_supersedable_by"] = [conv(x) for x in meta["_supersedable_by"]]
             d["meta"] = meta
@@ -1141,6 +1150,7 @@ class Service:
             self.engine.resolve_chain(k)
         for e in edge_rows:
             e = dict(e)
+            e.pop("_review", None)
             e["from"], e["to"] = conv(e["from"]), conv(e["to"])
             a, b = self.engine.mem.get(e["from"]), self.engine.mem.get(e["to"])
             if not (a and b and a.tenant == t and b.tenant == t):

@@ -15,6 +15,7 @@ import { claimKey, contentHash, dedupKey, type ContextPack, KINDS, makeMemory, m
 import type { Params } from "./params.js";
 import { FEATURES } from "./params.js";
 import { pyDumps } from "./pyjson.js";
+import { currentReviewLink, preserveReview } from "./review.js";
 import { scanSecrets } from "./secrets.js";
 import { emptyDelta, SqliteStore, type Store, type StoreDelta } from "./store.js";
 import { countTokens, sentences, stem, STOPWORDS, stripTrailingSlashes, terms, words } from "./text.js";
@@ -83,6 +84,8 @@ export interface ServiceOptions {
   releaseLeasesOnClose?: boolean;
   /** Label content that looks like a credential as secret (default true). */
   secretScan?: boolean;
+  /** Reject replacements of existing events. Explicit forget and expiry still take precedence. */
+  appendOnlyEvents?: boolean;
   encoderName?: string;
   rankerName?: string;
   notes?: string[];
@@ -109,6 +112,7 @@ export class Service {
   readonly tokenizer: string;
   readonly store: Store | null;
   readonly secretScan: boolean;
+  readonly appendOnlyEvents: boolean;
   encoderName: string;
   rankerName: string;
   notes: string[];
@@ -124,6 +128,7 @@ export class Service {
   changeFeed = new Map<string, ChangeEntry[]>();
   changeCount = new Map<string, number>();
   private loaded = new Set<string>();
+  private nextReviewExpiry = new Map<string, Micros>();
   private indexRepairs = new Map<string, { claims: Set<string>; hashes: Set<string> }>();
   private lock = new Mutex();
   // per-verb persistence journal (service side; the engine keeps its own)
@@ -149,10 +154,11 @@ export class Service {
   readonly model: ChatModel | null;
 
   constructor(readonly enc: Encoder, opts: ServiceOptions = {}) {
-    this.engine = new Engine(enc, opts.params);
+    this.engine = new Engine(enc, opts.params, opts.appendOnlyEvents);
     this.tokenizer = opts.tokenizer ?? "smartware-approx-1";
     this.store = opts.store ?? null;
     this.secretScan = opts.secretScan ?? true;
+    this.appendOnlyEvents = opts.appendOnlyEvents ?? false;
     this.encoderName = opts.encoderName ?? enc.name;
     this.rankerName = opts.rankerName ?? `smartware-${this.engine.p.ranker}-1`;
     this.notes = opts.notes ?? [];
@@ -306,6 +312,7 @@ export class Service {
       if (!o) E.order.set(t, (o = []));
       o.push(r.iid);
       E.ord.set(r.iid, r.ord);
+      this.trackReviewExpiry(m);
       if (m.expires_at !== null) E.hasExpiry = true;
     }
     // Records are authoritative. Repair stale secondary keys on this tenant's next fenced write.
@@ -369,9 +376,32 @@ export class Service {
     this.jChanges = []; this.jFeedback = [];
   }
 
+  private trackReviewExpiry(m: Memory) {
+    const expires = m.meta._review?.expires;
+    if (expires < (this.nextReviewExpiry.get(m.tenant) ?? Infinity)) this.nextReviewExpiry.set(m.tenant, expires);
+  }
+
+  /** Reads enforce expiry by the clock. Reclaim the stored text on the first write after expiry,
+   * even if the review timer was stopped or the service was offline. */
+  private expireReviews(tenant: string) {
+    const deadline = this.nextReviewExpiry.get(tenant);
+    if (deadline === undefined) return;
+    const now = nowMicros();
+    if (deadline > now) return;
+    this.nextReviewExpiry.delete(tenant);
+    for (const id of this.engine.order.get(tenant) ?? []) {
+      const m = this.engine.mem.get(id)!;
+      if (m.meta._review?.expires <= now) {
+        delete m.meta._review;
+        this.engine.dirty(id);
+      } else this.trackReviewExpiry(m);
+    }
+  }
+
   /** Write everything the last verb changed, in one transaction. */
   private async flush(tenant: string) {
     const E = this.engine, J = E.journal;
+    this.expireReviews(tenant);
     if (!this.store) {
       this.clearJournal();
       return;
@@ -445,7 +475,7 @@ export class Service {
   }
 
   /** Run a verb under the lock, loading the caller's tenant and persisting what changed (or nothing, on error). */
-  private async verb<T>(pr: Principal, write: boolean, fn: () => T | Promise<T>, extra: string[] = []): Promise<T> {
+  private async verb<T>(pr: Principal, write: boolean, fn: () => T | Promise<T>, extra: string[] | null = []): Promise<T> {
     // a credential with an empty write-scope list may write nowhere: every changing verb is refused, not only
     // remember (which checks the scope of each record)
     if (write && pr.writeScopes !== null && pr.writeScopes.length === 0) {
@@ -455,8 +485,8 @@ export class Service {
       try {
         await this.ready();
         await this.ensureTenant(pr.tenant);
-        await this.warm(this.engine.pendingTexts(pr.tenant)); // records must be embedded to be indexed
-        if (extra.length) {
+        if (extra !== null) await this.warm(this.engine.pendingTexts(pr.tenant)); // null for operations that never need the index
+        if (extra?.length) {
           try {
             await this.warm(extra);
           } catch (e) {
@@ -523,6 +553,7 @@ export class Service {
     E.tcount.delete(t);
     this.changeCount.delete(t);
     this.indexRepairs.delete(t);
+    this.nextReviewExpiry.delete(t);
     this.loaded.delete(t);
     E.invalidate(t);
   }
@@ -591,6 +622,7 @@ export class Service {
     d.derived_from = m.derived_from.filter((i) => internal || keep(i)).map((i) => this.out(t, i));
     if (internal) {
       const meta = { ...d.meta };
+      delete meta._review; // undo state belongs to this store and is never part of a portable bundle
       if ("_supersedable_by" in meta) meta._supersedable_by = (meta._supersedable_by as string[]).map((i) => this.out(t, i));
       d.meta = meta;
     } else {
@@ -784,6 +816,9 @@ export class Service {
       if (existing) {
         if (mode !== "upsert") throw new SmartwareError("version_conflict", `${this.out(t, m.id)} exists; use mode=upsert with if_version`);
         if (!this.canWrite(existing, pr)) throw new SmartwareError("forbidden", `no write access to ${this.out(t, m.id)}`);
+        if (this.appendOnlyEvents && (existing.kind === "event" || m.kind === "event")) {
+          throw new SmartwareError("forbidden", "events are append-only; record the correction as another event");
+        }
         if (body.if_version === undefined || body.if_version === null) {
           throw new SmartwareError("invalid_parameter", "upsert of an existing record requires if_version");
         }
@@ -834,6 +869,8 @@ export class Service {
       if (existing) {
         for (const k of stale) E.resolveChain(k);
         E.reclose(t, [m.id]);
+        preserveReview(existing, m);
+        this.trackReviewExpiry(m);
       }
       out.push(...ids);
       this.log("remember", ids[0]!, pr);
@@ -1137,8 +1174,53 @@ export class Service {
     });
   }
 
+  /** A single read transaction, unlike walking list() pages while the tenant is changing.
+   * Only admissible, non-secret event fields enter the search index, including its statistics. */
+  async eventLogSnapshot(pr: Principal, scope = "", thread?: string) {
+    return this.verb(pr, false, () => {
+      const req = recallRequest({ query: "", principal: pr, tenant: pr.tenant, scope, kinds: ["event"], as_of: nowMicros() });
+      const rows = [];
+      let bytes = 0;
+      for (const m of this.engine.admissibleRecords(req)) {
+        if (thread !== undefined && m.thread !== thread) continue;
+        const id = this.out(pr.tenant, m.id);
+        for (const field of [id, m.scope, m.thread, m.actor, m.role, m.content]) bytes += Buffer.byteLength(field);
+        if (rows.length >= 20_000 || bytes > 16 * 1024 * 1024) {
+          throw new SmartwareError("invalid_parameter", "event log too large; narrow the scope or thread");
+        }
+        rows.push({ id, thread: m.thread, seq: m.seq, actor: m.actor, role: m.role, scope: m.scope,
+          event_time: m.event_time == null ? null : isoformat(m.event_time),
+          observed_at: m.observed_at == null ? null : isoformat(m.observed_at), content: m.content });
+      }
+      return rows;
+    }, null);
+  }
+
+  /** Local review operates on records under the same lock and transaction as other verbs, without an encoder call. */
+  reviewTransaction<T>(pr: Principal, write: boolean,
+    run: (record: (op: string, note: Memory, related?: Memory) => void, unlink: (id: string) => void,
+          lookup: (id: string) => Memory | undefined) => T): Promise<T> {
+    return this.verb(pr, write, () => run((op, note, related) => {
+      let edge: string | undefined;
+      if (related) {
+        edge = "edge_" + randomBytes(8).toString("hex");
+        this.edgesMap.set(edge, { id: edge, tenant: pr.tenant, type: "relates", from: note.id, to: related.id,
+          _by: pr.id, _review: [note.version, related.version] });
+        this.jEdges.add(edge);
+      }
+      this.engine.audit.push({ op, id: note.id, by: pr.id, at: isoformat(nowMicros()) });
+      this.trackReviewExpiry(note);
+      this.engine.auditTenant.push(pr.tenant);
+      this.log(op, note.id, pr, edge ? { edge } : {});
+    }, (id) => {
+      this.edgesMap.delete(id);
+      this.jEdgeDel.add(id);
+    }, (id) => this.engine.mem.get(this.in_(pr.tenant, id))), null);
+  }
+
   private edgeVisible(e: Json, pr: Principal, labels: string[] = []): boolean {
     const a = this.engine.mem.get(e.from), b = this.engine.mem.get(e.to);
+    if (e._review && !currentReviewLink(this, e, nowMicros())) return false;
     return Boolean(e.tenant === pr.tenant && a && b && this.canRead(a, pr, labels) && this.canRead(b, pr, labels));
   }
 
@@ -1500,6 +1582,7 @@ export class Service {
       }
       for (const m of mems) {
         if (E.mem.has(m.id)) continue;
+        delete m.meta._review; // only this service may create local undo state
         E.wseq = Math.max(E.wseq, (m.meta._wseq as number | undefined) ?? 0);
         const got = E.remember(m, new Principal((m.meta._creator as string) ?? "system", [], t), true, false);
         if (got.length && got[0] === m.id) {
@@ -1511,6 +1594,7 @@ export class Service {
       for (const k of keys) E.resolveChain(k);
       for (const e0 of edgeRows) {
         const e: Json = { ...e0, from: conv(e0.from), to: conv(e0.to) };
+        delete e._review;
         const a = E.mem.get(e.from), bb = E.mem.get(e.to);
         if (!(a && bb && a.tenant === t && bb.tenant === t)) throw new SmartwareError("invalid_parameter", "edge endpoints must exist in this tenant");
         let eid = e.id || "edge_" + randomBytes(8).toString("hex");

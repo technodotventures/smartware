@@ -327,6 +327,12 @@ class Engine:
         chain_keys = {(self.mem[i].tenant, self.mem[i].claim.key()) for i in hit
                       if i in self.mem and self.mem[i].claim is not None}  # before a purge removes them
         removed = set(hit)
+        # A shared store can carry undo state created by a TypeScript review.
+        for note in self.mem.values():
+            undo = note.meta.get("_review")
+            if (note.tenant == principal.tenant and isinstance(undo, dict)
+                    and (note.id in removed or undo.get("into") in removed)):
+                del note.meta["_review"]
         self._hash = {k: v for k, v in self._hash.items() if v not in removed}
         if mode in ("purge", "redact"):
             self.unchain(removed)
