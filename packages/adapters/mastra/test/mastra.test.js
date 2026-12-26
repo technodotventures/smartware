@@ -1,18 +1,10 @@
 import { z } from "zod";
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SmartwareClient } from "@technodotventures/smartware-client";
 import { mastraTools, memoryProcessors } from "../dist/index.js";
-import { startServer } from "../../../client/test/server.js";
+import { adapterClients } from "../../../client/test/server.js";
 
-let srv, alice, bob;
-const quiet = () => {};
-before(async () => {
-  srv = await startServer();
-  alice = new SmartwareClient({ url: srv.url, token: srv.tokens.alice, onDegraded: quiet });
-  bob = new SmartwareClient({ url: srv.url, token: srv.tokens.bob, onDegraded: quiet });
-});
-after(async () => { await srv.close(); });
+const { alice, bob } = await adapterClients();
 
 test("mastraTools validates direct inputs through Zod 4 or JSON Schema", async () => {
   const tools = mastraTools(alice, (cfg) => cfg, { z });

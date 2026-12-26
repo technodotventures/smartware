@@ -1,20 +1,14 @@
 import { z } from "zod";
 // Tests for @technodotventures/smartware-ai-sdk: the middleware is driven the way wrapLanguageModel drives it, with a stand-in model.
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
 import { SmartwareClient } from "@technodotventures/smartware-client";
 import { memoryMiddleware, recallContext, recordTurn, openAIAgentsTools, claudeAgentTools, claudeAgentHooks } from "../dist/index.js";
-import { startServer } from "../../../client/test/server.js";
+import { adapterClients } from "../../../client/test/server.js";
 
-let srv, alice, bob, degraded;
-before(async () => {
-  srv = await startServer();
-  degraded = [];
-  alice = new SmartwareClient({ url: srv.url, token: srv.tokens.alice, onDegraded: (v) => degraded.push(...v) });
-  bob = new SmartwareClient({ url: srv.url, token: srv.tokens.bob, onDegraded: () => {} });
-  await alice.remember("Alice's daughter Zara starts swimming lessons on Saturday mornings");
-});
-after(async () => { await srv.close(); });
+const degraded = [];
+const { alice, bob } = await adapterClients((v) => degraded.push(...v));
+await alice.remember("Alice's daughter Zara starts swimming lessons on Saturday mornings");
 
 const userPrompt = (text, extra = {}) => ({
   prompt: [{ role: "system", content: "You are a helpful assistant." }, { role: "user", content: [{ type: "text", text }] }], ...extra,

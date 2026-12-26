@@ -2,6 +2,8 @@
 // OIDC issuer (a local JWKS file) for forUser tests. Shared by the client and adapter tests.
 import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { after } from "node:test";
+import { SmartwareClient } from "../dist/index.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HashingEncoder, Service, chooseRanker } from "../../core/dist/index.js";
@@ -41,6 +43,14 @@ export async function startServer({ tenant = "acme", rate } = {}) {
     url: gw.url, tokens, tenant, svc, jwt,
     async close() { await gw.close(); await svc.close(); rmSync(dir, { recursive: true, force: true }); },
   };
+}
+
+/** A separate gateway for each adapter suite, with Alice and Bob in different groups. */
+export async function adapterClients(onDegraded = () => {}) {
+  const server = await startServer();
+  after(() => server.close());
+  const client = (name, handler) => new SmartwareClient({ url: server.url, token: server.tokens[name], onDegraded: handler });
+  return { alice: client("alice", onDegraded), bob: client("bob", () => {}) };
 }
 
 /** A fetch wrapper that records request bodies and can script failures. */

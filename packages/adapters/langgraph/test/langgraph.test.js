@@ -1,18 +1,11 @@
 // Tests for @technodotventures/smartware-langgraph's BaseStore-compatible store against an in-process gateway.
-import { test, before, after } from "node:test";
+import { test } from "node:test";
 import assert from "node:assert/strict";
-import { SmartwareClient } from "@technodotventures/smartware-client";
 import { SmartwareStore } from "../dist/index.js";
-import { startServer } from "../../../client/test/server.js";
+import { adapterClients } from "../../../client/test/server.js";
 
-let srv, alice, bob, degraded;
-before(async () => {
-  srv = await startServer();
-  degraded = [];
-  alice = new SmartwareClient({ url: srv.url, token: srv.tokens.alice, onDegraded: (v, i) => degraded.push(...v.map((x) => `${i.source}:${x}`)) });
-  bob = new SmartwareClient({ url: srv.url, token: srv.tokens.bob, onDegraded: () => {} });
-});
-after(async () => { await srv.close(); });
+const degraded = [];
+const { alice, bob } = await adapterClients((v, i) => degraded.push(...v.map((x) => `${i.source}:${x}`)));
 
 test("put, get, search, delete round-trip; values are lossless", async () => {
   const store = new SmartwareStore(alice);
