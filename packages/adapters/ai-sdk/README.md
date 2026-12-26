@@ -3,22 +3,13 @@
 Smartware memory for the Vercel AI SDK as language-model middleware, plus helpers for the OpenAI Agents SDK and the Claude
 Agent SDK. None of those packages is imported: you pass their functions in.
 
-## Host interfaces targeted
+## Host interfaces
 
-Written from my knowledge of these releases as of 2025. **Check each against the release you run.**
-
-- **AI SDK 5** (`ai` 5.x): `wrapLanguageModel({ model, middleware })` with a `LanguageModelV2Middleware`:
-  `{ middlewareVersion: "v2", transformParams({ type, params }), wrapGenerate({ doGenerate, params }),
-  wrapStream({ doStream, params }) }`. `params.prompt` is an array of `{ role, content }` where user content is
-  `[{ type: "text", text }]`; per-call settings are `params.providerOptions`; `doGenerate()` returns `{ content }`
-  and stream text parts are `{ type: "text-delta", delta }`.
-- **AI SDK 4** (`ai` 4.x), with `version: "v1"`: `LanguageModelV1Middleware`, `params.providerMetadata`,
-  `doGenerate()` returning `{ text }` and stream parts `{ type: "text-delta", textDelta }`.
-- **OpenAI Agents SDK** (`@openai/agents` 0.1.x): `tool({ name, description, parameters, strict, execute })`,
-  where `parameters` may be JSON Schema when `strict: false`.
-- **Claude Agent SDK** (`@anthropic-ai/claude-agent-sdk` 0.1.x): `tool(name, description, zodRawShape, handler)`,
-  `createSdkMcpServer({ name, version, tools })`, `options.mcpServers`, and `options.hooks.UserPromptSubmit`
-  returning `{ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext } }`.
+- AI SDK 7 uses `LanguageModelV4Middleware`. Per-call settings live in `providerOptions`. Replies come from
+  text parts in `content` or `text-delta` stream events. Only a completed stream records a turn.
+- OpenAI Agents accepts JSON Schema with `strict: false` for optional fields. The adapter rejects extra fields
+  before invoking the client.
+- Claude Agent uses `tool` with a Zod 4 shape, `createSdkMcpServer`, and `UserPromptSubmit` hooks.
 
 ## Vercel AI SDK
 

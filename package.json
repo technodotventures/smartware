@@ -26,7 +26,8 @@
   "devDependencies": {
     "@types/node": "26.6.12",
     "oxlint": "1.99.0",
-    "typescript": "7.1.2"
+    "typescript": "7.1.2",
+    "zod": "4.6.7"
   },
   "packageManager": "bun@1.5.0"
 }
