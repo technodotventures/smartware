@@ -239,6 +239,7 @@ test("remote embeddings: purge deletes stored vectors; an outage degrades recall
     const sha = createHash("sha256").update("alice: my bank PIN is 4921").digest("hex");
     const has = () => Boolean(s.store.db.prepare("SELECT 1 FROM vectors WHERE text_sha = ?").get(sha));
     assert.equal(has(), true);
+    await s.store.putVector("other-provider", sha, new Float32Array([1, 0]));
     await s.forget({ ids: ["x"], mode: "purge" }, a);
     assert.equal(has(), false);
     down = true;
@@ -406,4 +407,33 @@ test("bundles: entries may not overlap or run into the central directory, and th
   bad.writeUInt32LE(0, second + 42);
   assert.throws(() => readZip(bad), /overlap|corrupt|checksum/);
   assert.throws(() => verifyBundle(new Map([["manifest.json", Buffer.from("{}")], ["memories.jsonl", Buffer.from("")]])), /must list memories.jsonl/);
+});
+
+test("the embedding cache rejects malformed batches before publishing any vector", async () => {
+  const responses = [
+    [{ index: 0, embedding: [3, 4] }],
+    [{ index: 0, embedding: [3, 4] }, { index: 0, embedding: [1, 2] }],
+    [{ index: 0, embedding: [3, 4] }, { index: 1, embedding: [2] }],
+    [{ index: 0, embedding: [3, 4] }, { index: 1, embedding: ["1", 0] }],
+    [{ index: 1, embedding: [0, 2] }, { index: 0, embedding: [3, 4] }],
+  ];
+  const srv = createServer((req, res) => {
+    req.resume();
+    res.end(JSON.stringify({ data: responses.shift() }));
+  });
+  await new Promise((ok) => srv.listen(0, "127.0.0.1", ok));
+  try {
+    const url = `http://127.0.0.1:${srv.address().port}/embeddings`;
+    const api = new ApiEncoder(url, "fixture", 2, "SMARTWARE_TEST_UNUSED");
+    assert.notEqual(api.name, new ApiEncoder(url + "/alt", "fixture", 2).name);
+    assert.notEqual(api.name, new ApiEncoder(url, "fixture", 3).name);
+    assert.throws(() => new ApiEncoder(url, "fixture", -1));
+    for (let i = 0; i < 4; i++) {
+      await assert.rejects(api.warm(["a", "b"]), /embedding/);
+      assert.equal(api.has("a"), false);
+    }
+    await api.warm(["a", "b"]);
+    assert.deepEqual(api.embed("a"), Float32Array.from([0.6, 0.8]));
+    assert.deepEqual(api.embed("b"), Float32Array.from([0, 1]));
+  } finally { srv.close(); }
 });

@@ -172,6 +172,7 @@ export interface Channel { w: number; ranks: Map<number, number> }
 export interface Journal {
   mem: Set<string>; // memories written or changed
   deleted: Set<string>; // memories purged
+  forgottenTexts: Set<string>;
   dedupAdd: Map<string, string>;
   dedupDel: Set<string>;
   claims: Set<string>; // claim chain keys (tenant \0 key) changed
@@ -179,7 +180,7 @@ export interface Journal {
 }
 
 export function newJournal(): Journal {
-  return { mem: new Set(), deleted: new Set(), dedupAdd: new Map(), dedupDel: new Set(), claims: new Set(),
+  return { mem: new Set(), deleted: new Set(), forgottenTexts: new Set(), dedupAdd: new Map(), dedupDel: new Set(), claims: new Set(),
     tenants: new Set() };
 }
 
@@ -499,21 +500,23 @@ export class Engine {
     for (const i of hit) {
       const m = this.mem.get(i);
       if (!m) continue;
+      if (mode === "purge" || mode === "redact") {
+        const texts = this.textsFor(m);
+        this.enc.forget?.(m.content);
+        this.enc.forgetTexts?.(texts);
+        for (const text of texts) this.journal.forgottenTexts.add(text);
+      }
       if (mode === "purge") {
         this.mem.delete(i);
         this.removeOrder(i, m.tenant);
         this.tcount.set(m.tenant, (this.tcount.get(m.tenant) ?? 0) - 1);
         this.dropHashes(i);
-        this.enc.forget?.(m.content);
-        this.enc.forgetTexts?.(this.textsFor(m));
         this.journal.deleted.add(i);
         this.journal.mem.delete(i);
       } else {
         m.status = "retracted";
         m.version++;
         if (mode === "redact") {
-          this.enc.forget?.(m.content);
-          this.enc.forgetTexts?.(this.textsFor(m));
           m.content = "[redacted]";
           delete m.meta.time_refs;
           m.meta.entities = []; // what the engine derives from "[redacted]", so an export round-trips

@@ -20,7 +20,10 @@ export interface Encoder {
   forget?(content: string): void;
   /** For encoders that must be warmed: whether a vector for this text is ready. */
   has?(text: string): boolean;
-  /** Drop cached and persisted vectors of these exact texts (purge and redact). */
+  persist?: VectorCache | null;
+  /** Release temporary embeddings only after the entire operation has finished. */
+  trim?(): void;
+  /** Drop cached vectors of these exact texts (purge and redact). */
   forgetTexts?(texts: string[]): void;
 }
 
@@ -28,7 +31,6 @@ export interface Encoder {
 export interface VectorCache {
   get(encoder: string, sha: string): Float32Array | null | Promise<Float32Array | null>;
   put(encoder: string, sha: string, v: Float32Array): void | Promise<void>;
-  delete?(encoder: string, sha: string): void;
 }
 
 const enc = new TextEncoder();
@@ -188,7 +190,11 @@ export class ApiEncoder implements Encoder {
   readonly name: string;
   private cache = new Map<string, Float32Array>();
   constructor(readonly url: string, readonly model: string, readonly dim: number, private keyEnv = "SMARTWARE_EMBED_KEY") {
-    this.name = `api:${model}`;
+    if (!model?.trim() || !Number.isSafeInteger(dim) || dim < 1) throw new Error("expected an embedding model and positive integer dimension");
+    const endpoint = new URL(url);
+    if (!["http:", "https:"].includes(endpoint.protocol) || endpoint.username || endpoint.password) throw new Error("invalid embedding endpoint");
+    endpoint.hash = "";
+    this.name = `api:${model}:${dim}:${sha(endpoint.href).slice(0, 16)}`;
   }
 
   persist: VectorCache | null = null;
@@ -199,12 +205,11 @@ export class ApiEncoder implements Encoder {
 
   async warm(texts: string[]): Promise<void> {
     let need = [...new Set(texts.filter((t) => !this.cache.has(t)))];
-    if (this.cache.size > 200_000) this.cache.clear(); // indexes hold their own copies; keep this bounded
     if (this.persist && need.length) {
       const still: string[] = [];
       for (const t of need) {
         const v = await this.persist.get(this.name, sha(t));
-        if (v) this.cache.set(t, v);
+        if (v && v.length === this.dim && v.every(Number.isFinite)) this.cache.set(t, v);
         else still.push(t);
       }
       need = still;
@@ -213,22 +218,39 @@ export class ApiEncoder implements Encoder {
     for (let i = 0; i < need.length; i += 128) {
       const batch = need.slice(i, i + 128);
       const res = await fetch(this.url, {
-        method: "POST",
+        method: "POST", redirect: "error", signal: AbortSignal.timeout(30_000),
         headers: { "content-type": "application/json", ...(key ? { authorization: `Bearer ${key}` } : {}) },
         body: JSON.stringify({ model: this.model, input: batch.map((t) => t || " ") }),
       });
       if (!res.ok) throw new Error(`embedding API returned ${res.status}`);
       const body = await res.json() as { data: Array<{ embedding: number[]; index: number }> };
+      if (!Array.isArray(body?.data) || body.data.length !== batch.length) throw new Error("incomplete embedding batch");
+      const vectors = new Map<number, Float32Array>();
       for (const row of body.data) {
+        if (!Number.isSafeInteger(row?.index) || row.index < 0 || row.index >= batch.length || vectors.has(row.index)) {
+          throw new Error("invalid embedding index");
+        }
+        if (!Array.isArray(row.embedding) || row.embedding.length !== this.dim || !row.embedding.every(Number.isFinite)) {
+          throw new Error("invalid embedding vector");
+        }
         const v = Float32Array.from(row.embedding);
         let ss = 0;
         for (const x of v) ss += x * x;
+        if (!Number.isFinite(ss)) throw new Error("embedding vector exceeds float32 range");
         const n = Math.sqrt(ss);
         if (n) for (let j = 0; j < v.length; j++) v[j] = v[j]! / n;
-        this.cache.set(batch[row.index]!, v);
-        await this.persist?.put(this.name, sha(batch[row.index]!), v);
+        vectors.set(row.index, v);
+      }
+      for (const [index, vector] of vectors) {
+        const text = batch[index]!;
+        await this.persist?.put(this.name, sha(text), vector);
+        this.cache.set(text, vector);
       }
     }
+  }
+
+  trim(): void {
+    if (this.cache.size > 200_000) this.cache.clear();
   }
 
   embed(text: string): Float32Array {
@@ -242,10 +264,7 @@ export class ApiEncoder implements Encoder {
   }
 
   forgetTexts(texts: string[]): void {
-    for (const t of texts) {
-      this.cache.delete(t);
-      this.persist?.delete?.(this.name, sha(t));
-    }
+    for (const t of texts) this.cache.delete(t);
   }
 }
 

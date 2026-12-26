@@ -48,6 +48,7 @@ CREATE INDEX IF NOT EXISTS smartware_jobs_tenant ON ${s}.smartware_jobs (tenant)
 CREATE TABLE IF NOT EXISTS ${s}.smartware_feedback (seq bigserial PRIMARY KEY, tenant text NOT NULL, body text NOT NULL);
 CREATE TABLE IF NOT EXISTS ${s}.smartware_counters (tenant text PRIMARY KEY, tmut bigint NOT NULL, tcount bigint NOT NULL, max_wseq bigint NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS ${s}.smartware_vectors (encoder text NOT NULL, text_sha text NOT NULL, vec bytea NOT NULL, PRIMARY KEY (encoder, text_sha));
+CREATE INDEX IF NOT EXISTS smartware_vectors_text ON ${s}.smartware_vectors (text_sha);
 CREATE TABLE IF NOT EXISTS ${s}.smartware_leases (tenant text PRIMARY KEY, node text NOT NULL, url text, epoch bigint NOT NULL, expires_at timestamptz NOT NULL);
 DROP FUNCTION IF EXISTS ${s}.smartware_fence(text, text, bigint);
 -- The fence: the write's own transaction locks the lease row and extends it, so a takeover waits for the commit, and
@@ -172,7 +173,7 @@ export class PgStore implements Store {
         [k, d.meta[k]]);
     }
     for (const id of d.edgesDel) add(`DELETE FROM ${this.t("edges")} WHERE id = $1`, [id]);
-    for (const v of d.vectorsDel) add(`DELETE FROM ${this.t("vectors")} WHERE encoder = $1 AND text_sha = $2`, [v.encoder, v.sha]);
+    for (const hash of d.vectorsDel) add(`DELETE FROM ${this.t("vectors")} WHERE text_sha = $1`, [hash]);
     for (const i of d.deleted) add(`DELETE FROM ${this.t("memories")} WHERE iid = $1`, [i]);
     for (const m of d.memories) {
       add(`INSERT INTO ${this.t("memories")} VALUES ($1, $2, $3, $4) ON CONFLICT (iid) DO UPDATE SET tenant = EXCLUDED.tenant, ord = EXCLUDED.ord, record = EXCLUDED.record`,

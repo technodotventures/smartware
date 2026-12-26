@@ -33,6 +33,7 @@ CREATE TABLE IF NOT EXISTS feedback (seq INTEGER PRIMARY KEY, tenant TEXT NOT NU
 CREATE TABLE IF NOT EXISTS counters (tenant TEXT PRIMARY KEY, tmut INTEGER NOT NULL, tcount INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS vectors (encoder TEXT NOT NULL, text_sha TEXT NOT NULL, vec BLOB NOT NULL,
                                     PRIMARY KEY (encoder, text_sha));
+CREATE INDEX IF NOT EXISTS vectors_text ON vectors (text_sha);
 `;
 
 type Row = Record<string, any>;
@@ -60,7 +61,7 @@ export interface StoreDelta {
   /** Shared stores: this node's write sequence, kept per tenant as a floor for the next owner. */
   wseqFloor?: number;
   edgesDel: string[];
-  vectorsDel: Array<{ encoder: string; sha: string }>;
+  vectorsDel: string[];
   memories: Array<{ iid: string; tenant: string; ord: number; record: string }>;
   deleted: string[];
   claims: Array<{ tenant: string; key: string; iids: string[] }>;
@@ -233,7 +234,7 @@ export class SqliteStore implements Store {
     try {
       for (const [k, v] of Object.entries(d.meta)) this.q("INSERT OR REPLACE INTO smartware_meta VALUES (?, ?)").run(k, v);
       for (const id of d.edgesDel ?? []) this.q("DELETE FROM edges WHERE id = ?").run(id);
-      for (const v of d.vectorsDel ?? []) this.q("DELETE FROM vectors WHERE encoder = ? AND text_sha = ?").run(v.encoder, v.sha);
+      for (const hash of d.vectorsDel) this.q("DELETE FROM vectors WHERE text_sha = ?").run(hash);
       // deletes before inserts, so an id purged and then re-used inside one verb ends up present
       for (const i of d.deleted) this.q("DELETE FROM memories WHERE iid = ?").run(i);
       for (const m of d.memories) this.q("INSERT OR REPLACE INTO memories VALUES (?, ?, ?, ?)").run(m.iid, m.tenant, m.ord, m.record);

@@ -222,7 +222,6 @@ export class Service {
   private jChanges: ChangeEntry[] = [];
   private jFeedback: Json[] = [];
   private jEdgeDel = new Set<string>();
-  private jVecDel: Array<{ encoder: string; sha: string }> = [];
   private initP: Promise<void> | null = null;
   /** Lease epochs of the tenants this process holds (shared stores only). */
   private held = new Map<string, { epoch: number; until: number }>();
@@ -249,10 +248,7 @@ export class Service {
     this.model = opts.model ?? null;
     if (this.store && opts.cacheVectors !== false && "persist" in enc) {
       const st = this.store;
-      // reads and writes of cached vectors go straight to the store; deletions (purge, redact) join the verb's
-      // transaction, so an erased text's vector is gone exactly when the record is
-      (enc as any).persist = { get: (e: string, h: string) => st.getVector(e, h), put: (e: string, h: string, v: Float32Array) => st.putVector(e, h, v),
-        delete: (e: string, h: string) => { this.jVecDel.push({ encoder: e, sha: h }); } };
+      enc.persist = { get: (e, h) => st.getVector(e, h), put: (e, h, v) => st.putVector(e, h, v) };
     }
     if (this.store instanceof SqliteStore) this.applyMeta(this.store.metaSync(), (d) => (this.store as SqliteStore).flushSync(d));
   }
@@ -443,7 +439,7 @@ export class Service {
   private clearJournal() {
     this.engine.journal = newJournal();
     this.jIdem.clear(); this.jJobs.clear(); this.jEdges.clear(); this.jTomb.clear(); this.jBlocked.clear(); this.jEdgeDel.clear();
-    this.jChanges = []; this.jFeedback = []; this.jVecDel = [];
+    this.jChanges = []; this.jFeedback = [];
   }
 
   /** Write everything the last verb changed, in one transaction. */
@@ -456,7 +452,8 @@ export class Service {
     const d = emptyDelta();
     d.meta = { epoch: String(E.epoch), wseq: String(E.wseq), mutations: String(E.mutations) };
     d.edgesDel = [...this.jEdgeDel];
-    d.vectorsDel = [...this.jVecDel];
+    // A purge removes embeddings from previous encoders too, in the same transaction as the record.
+    d.vectorsDel = [...J.forgottenTexts].map((text) => createHash("sha256").update(text).digest("hex"));
     if (this.store.leases) { // fence: the write commits only while this process still holds every tenant it touches
       const ts = new Set<string>([tenant, ...J.tenants]);
       for (const i of J.mem) { const m = E.mem.get(i); if (m) ts.add(m.tenant); }
@@ -543,6 +540,8 @@ export class Service {
       } catch (e) {
         if (!(e instanceof SmartwareError) && (e as any)?.unavailable) throw new SmartwareError("unavailable", "the store could not be reached; retry");
         throw e;
+      } finally {
+        this.enc.trim?.();
       }
     });
   }
@@ -554,7 +553,7 @@ export class Service {
     const E = this.engine, J = E.journal;
     const dirty = J.mem.size + J.deleted.size + J.claims.size + J.dedupAdd.size + J.dedupDel.size + J.tenants.size +
       this.jIdem.size + this.jJobs.size + this.jEdges.size + this.jTomb.size + this.jBlocked.size +
-      this.jChanges.length + this.jFeedback.length + this.jEdgeDel.size + this.jVecDel.length > 0;
+      this.jChanges.length + this.jFeedback.length + this.jEdgeDel.size > 0;
     const touched = new Set<string>([tenant, ...J.tenants]);
     for (const i of J.mem) { const m = E.mem.get(i); if (m) touched.add(m.tenant); }
     this.clearJournal();
@@ -1649,8 +1648,15 @@ export class Service {
       } catch {
         continue; // a tenant that cannot load (or is taken meanwhile) is left for its first request to report
       }
-      if (this.enc.warm) await this.enc.warm(this.engine.pendingTexts(tenant));
-      if (await this.engine.warmPartition(tenant)) n++;
+      if (this.enc.warm) {
+        // A concurrent purge must not race a remote cache fill and restore an erased vector.
+        await this.lock.run(async () => {
+          try {
+            await this.warm(this.engine.pendingTexts(tenant));
+            if (await this.engine.warmPartition(tenant)) n++;
+          } finally { this.enc.trim?.(); }
+        });
+      } else if (await this.engine.warmPartition(tenant)) n++;
       onTenant?.(tenant, Math.round(performance.now() - t0));
     }
     return n;
