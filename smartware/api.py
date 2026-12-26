@@ -971,9 +971,11 @@ class Service:
         if not is_admin(principal):
             raise SmartwareError("forbidden", "import requires the tenant admin role")
         t = principal.tenant
-        if not isinstance(bundle, dict) or not isinstance(bundle.get("memories.jsonl", ""), str):
+        if not isinstance(bundle, dict) or not isinstance(bundle.get("memories.jsonl"), str):
             raise SmartwareError("invalid_parameter", "bundle needs memories.jsonl")
         man = bundle.get("manifest", {})
+        if not isinstance(man, dict):
+            raise SmartwareError("invalid_parameter", "manifest must be an object")
         if man.get("tenant", t) != t:
             raise SmartwareError("forbidden", "bundle tenant mismatch")
         try:
@@ -981,8 +983,22 @@ class Service:
             edge_rows = [json.loads(l) for l in str(bundle.get("edges.jsonl", "")).split("\n") if l.strip()]
         except ValueError as e:
             raise SmartwareError("invalid_parameter", f"bad bundle line: {e}")
-        if not all(isinstance(d, dict) and isinstance(d.get("id"), str) for d in rows):
-            raise SmartwareError("invalid_parameter", "every memories.jsonl line is a record with a string id")
+        ids = set()
+        for d in rows:
+            if (not isinstance(d, dict) or not isinstance(d.get("id"), str) or not d["id"] or "~" in d["id"]
+                    or d["id"] in ids or _has_nul(d) or not isinstance(d.get("content"), str)
+                    or not isinstance(d.get("meta", {}), dict)
+                    or (d.get("superseded_by") is not None and not isinstance(d["superseded_by"], str))):
+                raise SmartwareError("invalid_parameter", "invalid or duplicate memories.jsonl record")
+            ids.add(d["id"])
+            for key in ("supersedes", "derived_from", "labels", "readers", "writers"):
+                if key in d:
+                    _strs(d[key], key, nullable=key in ("readers", "writers"))
+            meta = d.get("meta", {})
+            if "_supersedable_by" in meta:
+                _strs(meta["_supersedable_by"], "_supersedable_by")
+            if "_wseq" in meta:
+                _int(meta["_wseq"], "_wseq", 0, 2**53 - 2)
         if not all(isinstance(e, dict) and isinstance(e.get("from"), str) and isinstance(e.get("to"), str)
                    and isinstance(e.get("id", ""), str) for e in edge_rows):
             raise SmartwareError("invalid_parameter", "every edges.jsonl line is an edge with string from and to")
@@ -1034,6 +1050,7 @@ class Service:
         for m in built:
             if m.id in self.engine.mem:
                 continue
+            self.engine._wseq = max(self.engine._wseq, m.meta.get("_wseq", 0))
             got = self.engine.remember(m, Principal(m.meta.get("_creator", "system"), tenant=t),
                                        chain_only=True, dedup_content=bool(_ENGINE_ID.fullmatch(m.id)))
             if got and got[0] == m.id:

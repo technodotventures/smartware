@@ -1523,11 +1523,12 @@ export class Service {
   async import(bundle: unknown, pr: Principal): Promise<Json> {
     if (!isAdmin(pr)) throw new SmartwareError("forbidden", "import requires the tenant admin role");
     const t = pr.tenant;
-    if (bundle === null || typeof bundle !== "object" || typeof ((bundle as Json)["memories.jsonl"] ?? "") !== "string") {
+    if (bundle === null || typeof bundle !== "object" || typeof (bundle as Json)["memories.jsonl"] !== "string") {
       throw new SmartwareError("invalid_parameter", "bundle needs memories.jsonl");
     }
     const b = bundle as Json;
-    const man = (b.manifest ?? {}) as Json;
+    const man = b.manifest === undefined ? {} : b.manifest;
+    if (!man || typeof man !== "object" || Array.isArray(man)) throw new SmartwareError("invalid_parameter", "manifest must be an object");
     if ((man.tenant ?? t) !== t) throw new SmartwareError("forbidden", "bundle tenant mismatch");
     let rows: Json[];
     try {
@@ -1535,11 +1536,19 @@ export class Service {
     } catch (e) {
       throw new SmartwareError("invalid_parameter", `bad bundle line: ${(e as Error).message}`);
     }
-    for (const d of rows) if ((d.tenant ?? t) !== t) throw new SmartwareError("forbidden", "bundle tenant mismatch");
+    const ids = new Set<string>();
     for (const d of rows) {
-      if (d === null || typeof d !== "object" || Array.isArray(d) || typeof d.id !== "string") {
-        throw new SmartwareError("invalid_parameter", "every memories.jsonl line is a record with a string id");
+      if (!d || typeof d.id !== "string" || !d.id || d.id.includes("~") || ids.has(d.id) || hasNul(d) ||
+          typeof d.content !== "string" || (d.meta !== undefined && (!d.meta || typeof d.meta !== "object" || Array.isArray(d.meta))) ||
+          (d.superseded_by != null && typeof d.superseded_by !== "string")) {
+        throw new SmartwareError("invalid_parameter", "invalid or duplicate memories.jsonl record");
       }
+      if ((d.tenant ?? t) !== t) throw new SmartwareError("forbidden", "bundle tenant mismatch");
+      ids.add(d.id);
+      for (const key of ["supersedes", "derived_from", "labels"]) if (key in d) strs(d[key], key);
+      for (const key of ["readers", "writers"]) if (key in d) strs(d[key], key, true);
+      if (d.meta?._supersedable_by !== undefined) strs(d.meta._supersedable_by, "_supersedable_by");
+      if (d.meta?._wseq !== undefined) int(d.meta._wseq, "_wseq", 0, Number.MAX_SAFE_INTEGER - 1);
     }
     let edgeRows: Json[];
     try {
@@ -1617,6 +1626,7 @@ export class Service {
       }
       for (const m of mems) {
         if (E.mem.has(m.id)) continue;
+        E.wseq = Math.max(E.wseq, (m.meta._wseq as number | undefined) ?? 0);
         const got = E.remember(m, new Principal((m.meta._creator as string) ?? "system", [], t), true, ENGINE_ID.test(m.id));
         if (got.length && got[0] === m.id) {
           n++;

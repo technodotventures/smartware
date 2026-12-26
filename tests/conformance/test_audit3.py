@@ -114,6 +114,16 @@ class Audit3(unittest.TestCase):
         self.assertEqual(err(s.import_, {"memories.jsonl": "", "edges.jsonl": "{bad"}, b), "invalid_parameter")
         self.assertEqual(err(s.import_, {"memories.jsonl": "[1]"}, b), "invalid_parameter")
 
+    def test_import_invalid_records_are_rejected_before_mutation(self):
+        s = svc()
+        valid = {"id": "first", "content": "first", "tenant": ROOT.tenant}
+        for row in [None, valid, dict(valid, id=""), dict(valid, id="b", readers="all"),
+                    dict(valid, id="b", derived_from=[3]), dict(valid, id="b", meta={"_supersedable_by": 1})]:
+            data = json.dumps(valid) + "\n" + json.dumps(row)
+            self.assertEqual(err(s.import_, {"memories.jsonl": data}, ROOT), "invalid_parameter")
+            self.assertFalse(s.get(["first"], ROOT)["memories"])
+        self.assertEqual(err(s.import_, {"memories.jsonl": "", "manifest": None}, ROOT), "invalid_parameter")
+
     def test_export_sorted(self):
         s = svc()
         s.remember({"memories": [{"id": c, "content": w} for c, w in zip("abcd", ("alpha", "beta", "gamma", "delta"))]}, ROOT)
