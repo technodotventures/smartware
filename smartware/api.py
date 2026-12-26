@@ -465,8 +465,9 @@ class Service:
                 # blocked only if the writer could read the retracted record: never reveals others' content
                 for bid in self._blocked.get((t, m.content_hash()), []):
                     bm = self.engine.mem.get(bid)
-                    if bm is not None and (self._can_read(bm, principal, ("secret",)) or
-                                           bm.meta.get("_creator") == principal.id):
+                    if bm is not None and bm.thread == m.thread and bm.actor == m.actor and (
+                            self._can_read(bm, principal, ("secret",)) or
+                            bm.meta.get("_creator") == principal.id):
                         raise SmartwareError("forbidden", "content was retracted; re-ingest blocked")
             existing = self.engine.mem.get(m.id)
             if existing is None and body.get("if_version") is not None:

@@ -9,7 +9,7 @@ import { aliasesOf, Engine, newJournal } from "./engine.js";
 import type { Encoder } from "./encoders.js";
 import { EXTRACTION_KINDS, extractFrom, type ExtractionKind } from "./extract.js";
 import type { ChatModel } from "./llm.js";
-import { claimKey, contentHash, type ContextPack, KINDS, makeMemory, memoryFromJson, memoryToJson, ORIGINS, Principal,
+import { claimKey, contentHash, dedupKey, type ContextPack, KINDS, makeMemory, memoryFromJson, memoryToJson, ORIGINS, Principal,
   pyCmp, recallRequest, type Claim, type Memory, type RecallRequest, type Source } from "./model.js";
 import type { Params } from "./params.js";
 import { FEATURES } from "./params.js";
@@ -229,6 +229,7 @@ export class Service {
   changeFeed = new Map<string, ChangeEntry[]>();
   changeCount = new Map<string, number>();
   private loaded = new Set<string>();
+  private indexRepairs = new Map<string, { claims: Set<string>; hashes: Set<string> }>();
   private lock = new Mutex();
   // per-verb persistence journal (service side; the engine keeps its own)
   private jIdem = new Set<string>();
@@ -412,13 +413,27 @@ export class Service {
       E.ord.set(r.iid, r.ord);
       if (m.expires_at !== null) E.hasExpiry = true;
     }
+    // Records are authoritative. Repair stale secondary keys on this tenant's next fenced write.
+    const repairs = { claims: new Set<string>(), hashes: new Set<string>() };
     for (const c of rows.claims) {
-      const k = t + "\0" + c.key;
+      const claim = E.mem.get(c.iid)?.claim;
+      const stored = t + "\0" + c.key;
+      if (!claim) { repairs.claims.add(stored); continue; }
+      const k = t + "\0" + claimKey(claim);
+      if (k !== stored) repairs.claims.add(stored).add(k);
       let a = E.claims.get(k);
       if (!a) E.claims.set(k, (a = []));
       a.push(c.iid);
     }
-    for (const d of rows.dedup) E.loadHash(d.hkey, d.iid);
+    for (const d of rows.dedup) {
+      const m = E.mem.get(d.iid);
+      if (!m || m.status === "retracted") { repairs.hashes.add(d.hkey); continue; }
+      const [type, , writer] = JSON.parse(d.hkey);
+      const key = type === "content" ? dedupKey(m, writer) : d.hkey;
+      if (key !== d.hkey) repairs.hashes.add(d.hkey).add(key);
+      E.loadHash(key, d.iid);
+    }
+    if (repairs.claims.size || repairs.hashes.size) this.indexRepairs.set(t, repairs);
     for (const x of rows.idem) this.keys.set(`${t}\0${x.principal}\0${x.key}`, JSON.parse(x.ids));
     for (const b of rows.blocked) {
       const k = `${t}\0${b.chash}`;
@@ -487,6 +502,15 @@ export class Service {
       d.memories.push({ iid: i, tenant: m.tenant, ord: E.ord.get(i) ?? 0, record: pyDumps(memoryToJson(m), { sortKeys: true, floatKeys: FLOATS }) });
     }
     d.deleted = [...J.deleted];
+    const repairs = this.indexRepairs.get(tenant);
+    if (repairs) {
+      for (const k of repairs.claims) J.claims.add(k);
+      for (const h of repairs.hashes) {
+        const id = E.hash.get(h);
+        if (id === undefined) J.dedupDel.add(h);
+        else J.dedupAdd.set(h, id);
+      }
+    }
     for (const k of J.claims) {
       const [tenant, key] = k.split("\0") as [string, string];
       d.claims.push({ tenant, key, iids: [...(E.claims.get(k) ?? [])] });
@@ -510,6 +534,7 @@ export class Service {
     for (const t of J.tenants) d.counters.push({ tenant: t, tmut: E.tmut.get(t) ?? 0, tcount: E.tcount.get(t) ?? 0 });
     try {
       await this.store.flush(d);
+      this.indexRepairs.delete(tenant);
     } catch (e) {
       if ((e as any)?.leaseLost) { // another node took the tenant over: let go of it here; the caller retries there
         for (const f of d.fence ?? []) { this.held.delete(f.tenant); if (this.loaded.has(f.tenant)) this.unloadTenant(f.tenant); }
@@ -602,6 +627,7 @@ export class Service {
     E.tmut.delete(t);
     E.tcount.delete(t);
     this.changeCount.delete(t);
+    this.indexRepairs.delete(t);
     this.loaded.delete(t);
     E.invalidate(t);
   }
@@ -869,7 +895,7 @@ export class Service {
         // blocked only if the writer could read the retracted record: never reveals others' content
         for (const bid of this.blocked.get(`${t}\0${contentHash(m)}`) ?? []) {
           const bm = E.mem.get(bid);
-          if (bm && (this.canRead(bm, pr, ["secret"]) || bm.meta._creator === pr.id)) {
+          if (bm && bm.thread === m.thread && bm.actor === m.actor && (this.canRead(bm, pr, ["secret"]) || bm.meta._creator === pr.id)) {
             throw new SmartwareError("forbidden", "content was retracted; re-ingest blocked");
           }
         }

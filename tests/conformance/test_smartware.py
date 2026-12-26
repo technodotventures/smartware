@@ -186,6 +186,21 @@ class L1Core(unittest.TestCase):
         with self.assertRaises(SmartwareError):
             self.s.recall({"query": "x", "budget": {"tokens": 100, "standing": 101}}, ALICE)
 
+    def test_field_separators_do_not_merge_records_claims_or_retraction_blocks(self):
+        a = ev("same text", actor="b|c", thread="a")
+        b = ev("same text", actor="c", thread="a|b")
+        ids = self.s.remember({"memories": [a, b]}, ALICE)["ids"]
+        self.assertEqual(len(set(ids)), 2)
+        self.s.forget({"ids": [ids[0]]}, ALICE)
+        self.assertEqual(self.s.remember({"memories": [b]}, ALICE)["ids"], [ids[1]])
+        pairs = [("x", "y|z"), ("x|y", "z")]
+        for n, (subject, predicate) in enumerate(pairs):
+            claim = {"subject": subject, "predicate": predicate, "object": str(n)}
+            self.s.remember({"memories": [{"content": f"fact {n}", "kind": "fact", "claim": claim}]}, ALICE)
+        for n, (subject, predicate) in enumerate(pairs):
+            chain = self.s.history(subject, predicate, ALICE)["versions"]
+            self.assertEqual([(v["object"], v["status"]) for v in chain], [(str(n), "active")])
+
     def test_positioned_units_with_the_same_words_stay_distinct(self):  # §4.1, P1
         a = self.s.remember({"memories": [ev("ok", thread="t", seq=1)]}, ALICE)["ids"]
         b = self.s.remember({"memories": [ev("ok", thread="t", seq=2)]}, ALICE)["ids"]

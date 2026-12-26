@@ -22,6 +22,30 @@ const star = (t) => new Principal("root", ["*"], t);
 const auditor = (t) => new Principal("aud", ["auditor", "*"], t);
 const code = async (p) => { try { await p; return "ok"; } catch (e) { return e.code ?? String(e); } };
 
+test("stale secondary indexes are rebuilt from records on the next tenant write", async () => {
+  const path = tmpdb(), alice = P("alice");
+  const doc = { content: "Lisbon", kind: "fact", claim: { subject: "Jane|Mary", predicate: "home", object: "Lisbon" } };
+  let s = open(path);
+  const { ids } = await s.remember({ memories: [doc] }, alice);
+  await s.close();
+  const store = new SqliteStore(path);
+  store.db.prepare("UPDATE claims SET key = ?").run("jane|mary|home");
+  store.db.prepare("UPDATE dedup SET hkey = ?").run(JSON.stringify(["content", "t1", "alice", null, [], "stale"]));
+  store.close();
+
+  for (let i = 0; i < 2; i++) {
+    s = open(path);
+    assert.deepEqual((await s.history("Jane|Mary", "home", alice)).versions.map((v) => v.id), ids);
+    assert.deepEqual((await s.history("Jane", "Mary|home", alice)).versions, []);
+    assert.deepEqual((await s.remember({ memories: [doc] }, alice)).ids, ids);
+    await s.close();
+  }
+  const repaired = new SqliteStore(path);
+  assert.equal(repaired.db.prepare("SELECT * FROM claims").all().length, 1);
+  assert.equal(repaired.db.prepare("SELECT * FROM dedup").all().length, 1);
+  repaired.close();
+});
+
 test("a failed write keeps the in-memory audit log", async () => {
   const s = open(null), a = P("alice");
   await s.remember({ memories: [{ id: "x", content: "first fact" }, { id: "y", content: "second fact" }] }, a);

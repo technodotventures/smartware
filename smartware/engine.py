@@ -40,7 +40,7 @@ import numpy as np
 from . import timeparse
 from .text import STOPWORDS, count_tokens, sentences, terms
 from .index import BM25
-from .model import SYSTEM, ContextItem, ContextPack, Memory, Principal, RecallRequest
+from .model import SYSTEM, ContextItem, ContextPack, Memory, Principal, RecallRequest, claim_key
 from . import clock as _clock
 
 
@@ -380,7 +380,7 @@ class Engine:
                 del cache[key]
 
     def history(self, subject: str, predicate: str, tenant: str = "default") -> list[Memory]:
-        key = (tenant, f"{subject.lower().strip()}|{predicate.lower().strip()}")
+        key = (tenant, claim_key(subject, predicate))
         return [self.mem[i] for i in self._claims.get(key, []) if i in self.mem and self.mem[i].claim is not None
                 and self.mem[i].claim.key() == key[1]]
 

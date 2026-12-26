@@ -340,8 +340,13 @@ export class Engine {
       this.appendOrder(m);
       this.tcount.set(m.tenant, (this.tcount.get(m.tenant) ?? 0) + 1);
       this.hasExpiry ||= m.expires_at !== null;
-      if (m.status !== "retracted" && h !== null) this.hashSet(h, m.id);
-      if (m.status !== "retracted" && (ik || h === null) && !this.hash.has(dedupKey(m, writer))) this.hashSet(dedupKey(m, writer), m.id);
+      if (m.status !== "retracted") {
+        if (h !== null) this.hashSet(h, m.id);
+        if (ik || h === null) {
+          const key = dedupKey(m, writer);
+          if (!this.hash.has(key)) this.hashSet(key, m.id);
+        }
+      }
       this.dirty(m.id);
       const part = this.parts.get(m.tenant);
       if (part && !this.dirtyParts.has(m.tenant)) {
@@ -566,7 +571,7 @@ export class Engine {
   }
 
   history(subject: string, predicate: string, tenant = "default"): Memory[] {
-    const key = tenant + "\0" + `${subject.toLowerCase().trim()}|${predicate.toLowerCase().trim()}`;
+    const key = tenant + "\0" + claimKey({ subject, predicate });
     const want = key.slice(tenant.length + 1);
     return (this.claims.get(key) ?? []).filter((i) => { const m = this.mem.get(i); return m !== undefined && m.claim !== null && claimKey(m.claim) === want; })
       .map((i) => this.mem.get(i)!);

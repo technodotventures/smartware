@@ -149,12 +149,16 @@ def load(svc, path: str):
             eng.order.append(iid)
         eng._has_expiry = any(m.expires_at is not None for m in eng.mem.values())
         eng._claims = defaultdict(list)
-        for t, k, _, i in con.execute("SELECT * FROM claims ORDER BY tenant, key, pos"):
-            eng._claims[(t, k)].append(i)
+        for t, _, _, i in con.execute("SELECT * FROM claims ORDER BY tenant, key, pos"):
+            m = eng.mem.get(i)
+            if m and m.claim and m.tenant == t:
+                eng._claims[(t, m.claim.key())].append(i)
         eng._hash = {}
         for h, _, i in con.execute("SELECT hkey, tenant, iid FROM dedup"):
-            hk = json.loads(h)
-            eng._hash[tuple(tuple(x) if isinstance(x, list) else x for x in hk)] = i
+            m = eng.mem.get(i)
+            if m is not None and m.status != "retracted":
+                hk = json.loads(h)
+                eng._hash[m.dedup_key(hk[2]) if hk[0] == "content" else tuple(hk)] = i
         eng.audit = [json.loads(b) for (b,) in con.execute("SELECT body FROM audit ORDER BY seq")]
         eng.tmut, eng.tcount = Counter(), Counter()
         for t, a, b in con.execute("SELECT tenant, tmut, tcount FROM counters"):
