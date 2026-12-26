@@ -69,6 +69,7 @@ test("key updates preserve restrictions and reject stale writers and invalid fil
   assert.deepEqual(writer.resolve(token).writeScopes, []);
   assert.throws(() => writer.add({ id: "alice", groups: "admin" }), /invalid/);
   const stale = new KeyStore(path);
+  assert.equal(stale.resolve(token).id, "alice");
   writer.revoke("alice");
   assert.throws(() => stale.add({ id: "bob" }), /keys changed/);
   assert.equal(stale.resolve(token), null);
@@ -324,13 +325,14 @@ test("tenant-free whoami and server-enforced write scopes for connector keys", a
   assert.equal(w.body.tenant, "acme");
   const ks = new KeyStore(keysPath);
   const tokConn = ks.add({ id: "conn-slack", tenant: "acme", groups: [], scopes: ["connectors/slack"] });
-  await new Promise((r) => setTimeout(r, 2100)); // the gateway reloads the key file when it changes
   const ok = await call("POST", "/v1/acme/remember", tokConn, { memories: [{ content: "from slack", scope: "connectors/slack/C1" }] });
   assert.equal(ok.status, 200);
   const bad = await call("POST", "/v1/acme/remember", tokConn, { memories: [{ content: "elsewhere", scope: "hr/salaries" }] });
   assert.equal(bad.status, 403);
   const tricky = await call("POST", "/v1/acme/remember", tokConn, { memories: [{ content: "prefix trick", scope: "connectors/slack-evil" }] });
   assert.equal(tricky.status, 403);
+  assert.equal(ks.revoke("conn-slack"), 1);
+  assert.equal((await call("GET", "/v1/whoami", tokConn)).status, 401);
 });
 
 test("the shipped memory policy is served as an MCP prompt", async () => {

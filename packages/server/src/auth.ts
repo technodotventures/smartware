@@ -41,13 +41,12 @@ function validateSpec(spec: PrincipalSpec) {
 
 function stamp(path: string) {
   const st = statSync(path);
-  return `${st.ino}:${st.mtimeMs}:${st.size}`;
+  return `${st.ino}:${st.ctimeMs}:${st.mtimeMs}:${st.size}`;
 }
 
 export class KeyStore {
   private byHash = new Map<string, KeyEntry>();
   private stamp = "";
-  private checkedAt = 0;
 
   constructor(readonly path: string | null) {
     if (path && existsSync(path)) this.load(path);
@@ -74,8 +73,7 @@ export class KeyStore {
   }
 
   resolve(token: string): Principal | null {
-    if (this.path && Date.now() - this.checkedAt >= 2000) {
-      this.checkedAt = Date.now();
+    if (this.path) {
       try { this.load(this.path); }
       catch {
         // A removed or malformed file must not keep revoked credentials live.

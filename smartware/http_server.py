@@ -28,7 +28,9 @@ def token_hash(token: str) -> str:
     return "sha256:" + hashlib.sha256(token.encode()).hexdigest()
 
 
-def make_handler(svc: Service, keys: dict[str, Principal], store: str | None):
+def make_handler(svc: Service, keys_path: str, store: str | None):
+    _load_keys(keys_path)  # Validate at startup and read current credentials for every request.
+
     def persist():
         if store:
             svc.save(store)  # full state: records, idempotency keys, re-ingest blocks, change feeds, audit log
@@ -39,7 +41,10 @@ def make_handler(svc: Service, keys: dict[str, Principal], store: str | None):
         def _principal(self) -> Principal:
             auth = self.headers.get("Authorization", "")
             tok = auth[7:] if auth.startswith("Bearer ") else ""
-            p = keys.get(token_hash(tok)) if tok else None
+            try:
+                p = _load_keys(keys_path).get(token_hash(tok)) if tok else None
+            except (OSError, ValueError, TypeError, KeyError):
+                p = None
             if p is None:
                 raise SmartwareError("unauthorized", "missing or unknown bearer token")
             return p
@@ -139,7 +144,7 @@ def make_handler(svc: Service, keys: dict[str, Principal], store: str | None):
     return H
 
 
-def build(keys_path: str, store: str | None, embedder: str | None, ranker: str | None = "auto"):
+def _load_keys(keys_path: str) -> dict[str, Principal]:
     with open(keys_path, encoding="utf8") as f:
         raw = json.load(f)
     if not isinstance(raw, dict) or not isinstance(raw.get("keys"), list):
@@ -158,13 +163,17 @@ def build(keys_path: str, store: str | None, embedder: str | None, ranker: str |
         ):
             raise ValueError("invalid principal, tenant or groups")
         keys[key] = Principal(name, frozenset(groups), tenant=tenant)
+    return keys
+
+
+def build(store: str | None, embedder: str | None, ranker: str | None = "auto") -> Service:
     emb = embedders.load(embedder)
     _, params, notes = rankers.choose(ranker, emb)
     svc = Service(emb, params)
     svc.encoder_name, svc.ranker_notes = getattr(emb, "name", ""), notes
     if store and os.path.exists(store):
         svc.load(store)
-    return svc, keys
+    return svc
 
 
 def main():
@@ -176,8 +185,8 @@ def main():
     ap.add_argument("--embedder", default="hashing")
     ap.add_argument("--ranker", default="auto", help="auto | smartware-linear-1 | smartware-rrf-1")
     a = ap.parse_args()
-    svc, keys = build(a.keys, a.store, a.embedder, a.ranker)
-    srv = ThreadingHTTPServer((a.host, a.port), make_handler(svc, keys, a.store))
+    svc = build(a.store, a.embedder, a.ranker)
+    srv = ThreadingHTTPServer((a.host, a.port), make_handler(svc, a.keys, a.store))
     print(f"Smartware HTTP listening on http://{a.host}:{a.port}/v1/<tenant>/...", flush=True)
     srv.serve_forever()
 

@@ -20,16 +20,18 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 class HTTPBinding(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.mkdtemp()
+        temp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temp.cleanup)
+        cls.tmp = temp.name
         keys = {"tok_a": {"id": "alice", "groups": ["sales"], "tenant": "acme"},
                 "tok_b": {"id": "bob", "groups": ["eng"], "tenant": "acme"},
                 "tok_e": {"id": "eve", "groups": [], "tenant": "other"}}
-        kp = os.path.join(cls.tmp, "keys.json")
-        with open(kp, "w") as f:
+        cls.keys = os.path.join(cls.tmp, "keys.json")
+        with open(cls.keys, "w") as f:
             json.dump({"keys": [dict(spec, hash=http_server.token_hash(token)) for token, spec in keys.items()]}, f)
-        cls.store = os.path.join(cls.tmp, "store.json")
-        svc, k = http_server.build(kp, cls.store, "hashing")
-        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), http_server.make_handler(svc, k, cls.store))
+        cls.store = os.path.join(cls.tmp, "store.db")
+        svc = http_server.build(cls.store, "hashing")
+        cls.srv = ThreadingHTTPServer(("127.0.0.1", 0), http_server.make_handler(svc, cls.keys, cls.store))
         cls.port = cls.srv.server_address[1]
         threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
 
@@ -48,6 +50,20 @@ class HTTPBinding(unittest.TestCase):
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
             return e.code, json.loads(e.read())
+
+    def test_revocation_and_invalid_reload_apply_to_the_next_request(self):
+        with open(self.keys) as f:
+            original = f.read()
+        try:
+            self.assertEqual(self.call("GET", "/v1/whoami", "tok_a")[0], 200)
+            for data in ('{"keys": []}', "invalid"):
+                with open(self.keys, "w") as f:
+                    f.write(data)
+                self.assertEqual(self.call("GET", "/v1/whoami", "tok_a")[0], 401)
+        finally:
+            with open(self.keys, "w") as f:
+                f.write(original)
+        self.assertEqual(self.call("GET", "/v1/whoami", "tok_a")[0], 200)
 
     def test_flow(self):
         c, r = self.call("POST", "/v1/acme/remember", "tok_a", {"memories": [
