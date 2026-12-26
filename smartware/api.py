@@ -509,7 +509,7 @@ class Service:
                         m.meta[k] = existing.meta[k]
                 for hk in [hk for hk, v in self.engine._hash.items() if v == m.id]:
                     del self.engine._hash[hk]
-                stale = self.engine.unchain(m.id)  # the new version may state another claim, or none
+                stale = self.engine.unchain({m.id})  # the new version may state another claim, or none
                 del self.engine.mem[m.id]
                 self.engine.order.remove(m.id)
                 self.engine.tcount[existing.tenant] -= 1
@@ -816,17 +816,13 @@ class Service:
                 m = self.engine.mem.get(i)
                 if m is not None:
                     self._blocked[(m.tenant, m.content_hash())].append(i)
-        done = []
-        for i in ids:
-            if i in self.engine.mem:
-                done += self.engine.forget(i, mode=mode, cascade=cascade, principal=principal,
-                                           reason=str(body.get("reason", "")))
-        for i in dict.fromkeys(done):
+        self.engine.apply_forget(affected, mode, principal, body.get("reason", ""))
+        for i in affected:
             if mode == "purge":
                 self._tombstones[i] = {"id": self._out(t, i), "_iid": i, "tenant": t, "at": _clock.now().isoformat()}
             self._log(f"forget:{mode}", i, principal, reason=str(body.get("reason", "")))
         if mode == "purge":  # a purged record takes its edges with it (a re-used id must not inherit them)
-            gone = set(done)
+            gone = set(affected)
             for eid in [k for k, e in self._edges.items() if e.get("from") in gone or e.get("to") in gone]:
                 del self._edges[eid]
         return {"dry_run": False, "affected": visible}

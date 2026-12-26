@@ -489,14 +489,15 @@ export class Engine {
     return changed;
   }
 
-  forget(memId: string, mode = "retract", cascade = true, principal: Principal = SYSTEM, reason = ""): string[] {
-    const hit = this.cascadeSet([memId], cascade);
-    const tenant = this.mem.get(memId)?.tenant ?? null;
+  /** Apply the single validated cascade plan used by the service for both preview and mutation. */
+  applyForget(hit: string[], mode: string, principal: Principal, reason: string) {
+    if (!hit.length) return;
     const keys = new Set<string>(); // claim chains to re-resolve, collected before a purge removes the records
     for (const i of hit) {
       const m = this.mem.get(i);
       if (m?.claim) keys.add(m.tenant + "\0" + claimKey(m.claim));
     }
+    if (mode === "purge" || mode === "redact") this.unchain(new Set(hit));
     for (const i of hit) {
       const m = this.mem.get(i);
       if (!m) continue;
@@ -530,8 +531,7 @@ export class Engine {
       this.auditTenant.push(m.tenant);
     }
     for (const k of keys) this.resolveChain(k); // a retracted or purged superseder restores the version it replaced
-    this.touch(tenant);
-    return hit;
+    this.touch(principal.tenant);
   }
 
   /** Memories affected by forgetting `ids`: with cascade, everything derived (transitively) from them; without,
@@ -563,13 +563,13 @@ export class Engine {
       .map((i) => this.mem.get(i)!);
   }
 
-  /** Remove a record from every claim chain (an upsert that changed or dropped its claim); returns the chain keys. */
-  unchain(memId: string): string[] {
+  /** Detach removed or replaced records and return the affected claim chains. */
+  unchain(removed: Set<string>): string[] {
     const keys: string[] = [];
     for (const [k, ids] of this.claims) {
-      if (!ids.includes(memId)) continue;
+      const rest = ids.filter((i) => !removed.has(i));
+      if (rest.length === ids.length) continue;
       keys.push(k);
-      const rest = ids.filter((i) => i !== memId);
       // an emptied chain is dropped, not kept empty: storage holds one row per record, so an
       // empty chain would not survive a reopen and the live and reopened engines would differ
       if (rest.length) this.claims.set(k, rest); else this.claims.delete(k);
@@ -577,7 +577,7 @@ export class Engine {
       for (const i of rest) {
         const o = this.mem.get(i);
         const sb = o?.meta._supersedable_by as string[] | undefined;
-        if (o && sb?.includes(memId)) { o.meta._supersedable_by = sb.filter((x) => x !== memId); this.dirty(i); }
+        if (o && sb?.some((id) => removed.has(id))) { o.meta._supersedable_by = sb.filter((x) => !removed.has(x)); this.dirty(i); }
       }
     }
     return keys;

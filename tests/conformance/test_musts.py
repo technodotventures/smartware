@@ -420,6 +420,18 @@ class Lifecycle(unittest.TestCase):
         self.assertEqual(set(r["affected"]), {a, d})
         self.assertEqual(snap, self.s.export(ADMIN)["memories.jsonl"])
 
+    def test_overlapping_forget_plans_mutate_every_affected_record_once(self):
+        a, b = self.s.remember({"memories": [ev("first source"), ev("second source")]}, ALICE)["ids"]
+        d = self.s.remember({"memories": [{"kind": "summary", "origin": "extracted", "derived_from": [a, b],
+                                           "content": "combined summary"}]}, ALICE)["ids"][0]
+        body = {"ids": [a, b, a, d], "mode": "redact"}
+        preview = self.s.forget({**body, "dry_run": True}, ALICE)
+        self.assertEqual(self.s.forget(body, ALICE)["affected"], preview["affected"])
+        self.assertEqual(sorted(preview["affected"]), sorted([a, b, d]))
+        for i in (a, b, d):
+            self.assertEqual(self.s.engine.mem[i].version, 2)
+            self.assertEqual(self.s.engine.mem[i].content, "[redacted]")
+
     def test_M28_cascade_retracts_unsupported_summary(self):
         a = self.s.remember({"memories": [ev("Client churn risk", thread="t")]}, ALICE)["ids"][0]
         d = self.s.remember({"memories": [{"kind": "summary", "origin": "extracted", "derived_from": [a],

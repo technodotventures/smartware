@@ -912,7 +912,7 @@ export class Service {
         m.meta._creator = existing.meta._creator ?? pr.id;
         for (const k of ["_supersedable_by", "_wseq"]) if (k in existing.meta) m.meta[k] = existing.meta[k];
         E.dropHashes(m.id);
-        stale = E.unchain(m.id); // the new version may state another claim, or none
+        stale = E.unchain(new Set([m.id])); // the new version may state another claim, or none
         E.mem.delete(m.id);
         E.removeOrder(m.id, existing.tenant);
         E.tcount.set(existing.tenant, (E.tcount.get(existing.tenant) ?? 0) - 1);
@@ -1286,9 +1286,8 @@ export class Service {
           this.jBlocked.add(k);
         }
       }
-      const done: string[] = [];
-      for (const i of ids) if (E.mem.has(i)) done.push(...E.forget(i, mode, cascade, pr, String(body.reason ?? "")));
-      for (const i of new Set(done)) {
+      E.applyForget(affected, mode, pr, body.reason ?? "");
+      for (const i of affected) {
         if (mode === "purge") {
           this.tombstones.set(i, { id: this.out(t, i), _iid: i, tenant: t, at: isoformat(nowMicros()) });
           this.jTomb.add(i);
@@ -1296,7 +1295,7 @@ export class Service {
         this.log(`forget:${mode}`, i, pr, { reason: String(body.reason ?? "") });
       }
       if (mode === "purge") { // a purged record takes its edges with it (a re-used id must not inherit them)
-        const gone = new Set(done);
+        const gone = new Set(affected);
         for (const [eid, e] of this.edgesMap) {
           if (gone.has(e.from) || gone.has(e.to)) { this.edgesMap.delete(eid); this.jEdges.delete(eid); this.jEdgeDel.add(eid); }
         }

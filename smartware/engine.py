@@ -305,14 +305,14 @@ class Engine:
         self.touch(m.tenant if m else None)
         return changed
 
-    def forget(self, mem_id: str, mode: str = "retract", cascade: bool = True, principal: Principal = SYSTEM,
-               reason: str = "") -> list[str]:
-        """retract: hidden from recall, kept for audit. redact: content and derived metadata erased.
-        purge: record removed. cascade: derived memories are retracted/redacted too (no laundering)."""
-        hit = self.cascade_set([mem_id], cascade)
-        tenant = self.mem[mem_id].tenant if mem_id in self.mem else None
+    def apply_forget(self, hit: list[str], mode: str, principal: Principal, reason: str):
+        """Apply the same validated cascade plan used for the dry run, once per record."""
+        if not hit:
+            return
         chain_keys = {(self.mem[i].tenant, self.mem[i].claim.key()) for i in hit
                       if i in self.mem and self.mem[i].claim is not None}  # before a purge removes them
+        if mode in ("purge", "redact"):
+            self.unchain(set(hit))
         for i in hit:
             m = self.mem.get(i)
             if not m:
@@ -323,8 +323,7 @@ class Engine:
                 self.tcount[m.tenant] -= 1
                 for k in [k for k, v in self._hash.items() if v == i]:
                     del self._hash[k]
-                if mode == "purge":
-                    self._forget_cached_text(m.content)
+                self._forget_cached_text(m.content)
             else:
                 m.status = "retracted"
                 m.version += 1
@@ -341,8 +340,7 @@ class Engine:
                                "at": _clock.now().isoformat()})
         for key in chain_keys:
             self.resolve_chain(key)  # a retracted superseder restores the version it replaced
-        self.touch(tenant)
-        return hit
+        self.touch(principal.tenant)
 
     def cascade_set(self, ids: list[str], cascade: bool = True) -> list[str]:
         """Memories affected by forgetting `ids`: with cascade, everything derived (transitively) from them; without,
@@ -379,19 +377,19 @@ class Engine:
         return [self.mem[i] for i in self._claims.get(key, []) if i in self.mem and self.mem[i].claim is not None
                 and self.mem[i].claim.key() == key[1]]
 
-    def unchain(self, mem_id: str):
-        """Remove a record from every claim chain (an upsert that changed or dropped its claim) and re-resolve them."""
-        keys = [k for k, ids in self._claims.items() if mem_id in ids]
+    def unchain(self, removed: set[str]):
+        """Detach removed or replaced records and return the affected claim chains."""
+        keys = [k for k, ids in self._claims.items() if not removed.isdisjoint(ids)]
         for k in keys:
-            rest = [i for i in self._claims[k] if i != mem_id]
+            rest = [i for i in self._claims[k] if i not in removed]
             if rest:
                 self._claims[k] = rest
             else:  # dropped, not kept empty: storage holds one row per record, so it would not survive a reopen
                 del self._claims[k]
             for i in rest:
                 o = self.mem.get(i)
-                if o is not None and mem_id in o.meta.get("_supersedable_by", []):
-                    o.meta["_supersedable_by"] = [x for x in o.meta["_supersedable_by"] if x != mem_id]
+                if o is not None and "_supersedable_by" in o.meta:
+                    o.meta["_supersedable_by"] = [x for x in o.meta["_supersedable_by"] if x not in removed]
         return keys
 
     # ------------------------------------------------------------ index
