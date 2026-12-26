@@ -14,7 +14,7 @@ import { Log } from "../dist/log.js";
 const PG = process.env.SMARTWARE_TEST_PG;
 const skip = PG ? false : "set SMARTWARE_TEST_PG to run the Postgres tests";
 const enc = new HashingEncoder();
-const BIN = new URL("../bin/smartware.js", import.meta.url).pathname;
+const BIN = join(import.meta.dirname, "../bin/smartware.js");
 
 function schemaUrl(schema) {
   const u = new URL(PG);

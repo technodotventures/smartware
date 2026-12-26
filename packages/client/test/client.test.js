@@ -2,7 +2,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
+import { join } from "node:path";
 import { SmartwareClient, SmartwareError } from "../dist/index.js";
 import { startServer, recordingFetch } from "./server.js";
 
@@ -241,8 +241,8 @@ test("advanced verbs: list pages, thread, links, history, forget dry run, change
 });
 
 test("every key the client sends is a property of the Smartware 0.1 schema", async () => {
-  const schemaDir = fileURLToPath(new URL("../../../schema/smartware-0.1/", import.meta.url));
-  const load = (n) => JSON.parse(readFileSync(schemaDir + n + ".schema.json", "utf8"));
+  const schemaDir = join(import.meta.dirname, "../../../schema/smartware-0.1");
+  const load = (n) => JSON.parse(readFileSync(join(schemaDir, n + ".schema.json"), "utf8"));
   const memIn = load("MemoryInput"), recallReq = load("RecallRequest"), forgetReq = load("ForgetRequest"),
     rememberReq = load("RememberRequest"), profileReq = load("ProfileRequest");
   const rec = recordingFetch();

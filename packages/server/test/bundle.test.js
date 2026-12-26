@@ -12,8 +12,8 @@ import { importLetta, importMcpMemory, importMem0 } from "../dist/importers.js";
 const enc = new HashingEncoder();
 const dir = () => mkdtempSync(join(tmpdir(), "smartware-bundle-"));
 const open = (path) => new Service(enc, { store: path ? new SqliteStore(path) : null, secretScan: false });
-const BIN = new URL("../bin/smartware.js", import.meta.url).pathname;
-const FIXTURE = new URL("../../../clients/python/tests/fixtures/travel_planner.af", import.meta.url).pathname;
+const BIN = join(import.meta.dirname, "../bin/smartware.js");
+const FIXTURE = join(import.meta.dirname, "../../../clients/python/tests/fixtures/travel_planner.af");
 
 async function seed(s, t = "acme") {
   const a = new Principal("alice", [], t), root = new Principal("root", ["*"], t);

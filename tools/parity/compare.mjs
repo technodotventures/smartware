@@ -1,6 +1,7 @@
 // Differential parity, product side: rebuild each haystack in the TypeScript engine from the oracle's own records,
 // recall every question, and compare packs with the oracle's.
 //   bun tools/parity/compare.mjs <dump.jsonl.gz> <config: smartware-linear-1 | smartware-rrf-1 | fast> [--verbose]
+import { join } from "node:path";
 import { createReadStream } from "node:fs";
 import { createGunzip } from "node:zlib";
 import { createInterface } from "node:readline";
@@ -8,7 +9,7 @@ import { Engine, SifEncoder, memoryFromJson, rankerParams, recallRequest, parseT
 
 const [file, config, ...flags] = process.argv.slice(2);
 const verbose = flags.includes("--verbose");
-const enc = new SifEncoder(new URL("../../results/cache/sif-ppmi-256.swenc", import.meta.url).pathname);
+const enc = new SifEncoder(join(import.meta.dirname, "../../results/cache/sif-ppmi-256.swenc"));
 let params = rankerParams(config === "fast" ? "smartware-rrf-1" : config);
 if (config === "fast") params = { ...params, w_prf: 0, ranker: "rrf" };
 
@@ -33,8 +34,8 @@ for await (const line of rl) {
       if (verbose && st.firstDiv.length <= 5) {
         console.log("DIFF", q.qid, q.query, "first divergence at", d);
         for (let i = Math.max(0, d - 1); i < Math.min(d + 3, Math.max(a.length, b.length)); i++) {
-          console.log("  oracle ", i, a[i], q.items[i]?.score, JSON.stringify(q.items[i]?.why).slice(0, 300));
-          console.log("  product", i, b[i], pack.items[i]?.score, JSON.stringify(pack.items[i]?.why).slice(0, 300));
+          console.log("  oracle ", i, a[i], q.items[i]?.score, JSON.stringify(q.items[i]?.why)?.slice(0, 300));
+          console.log("  product", i, b[i], pack.items[i]?.score, JSON.stringify(pack.items[i]?.why)?.slice(0, 300));
         }
       }
     }
@@ -48,6 +49,7 @@ for await (const line of rl) {
     st.covDiff = Math.max(st.covDiff, Math.abs(q.coverage - pack.coverage));
   }
 }
+if (!st.q) throw new Error("no parity questions in the input");
 const pct = (x) => (100 * x / st.q).toFixed(2) + "%";
 console.log(JSON.stringify({ file, config, questions: st.q, ids_exact: pct(st.idsExact), text_exact: pct(st.textExact),
   top1_same: pct(st.top1), mean_set_overlap: pct(st.setOverlap), max_score_diff_same_item: st.scoreMaxDiff,

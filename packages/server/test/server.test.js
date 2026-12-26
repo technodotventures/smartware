@@ -263,7 +263,7 @@ test("MCP subscription acknowledges first and follows HTTP writes", async () => 
 });
 
 test("MCP stdio discovery, tools and confirmed forget", async () => {
-  const p = spawn(process.execPath, [new URL("../bin/smartware.js", import.meta.url).pathname, "serve", "--memory"],
+  const p = spawn(process.execPath, [join(import.meta.dirname, "../bin/smartware.js"), "serve", "--memory"],
     { env: { ...process.env, SMARTWARE_PRINCIPAL: "zed", SMARTWARE_TENANT: "t1" }, stdio: ["pipe", "pipe", "pipe"] });
   const lines = [];
   let buf = "";
