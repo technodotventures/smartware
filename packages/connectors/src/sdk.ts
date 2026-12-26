@@ -380,11 +380,12 @@ async function runSync(c: Connector, opt: SyncOptions): Promise<SyncReport> {
 
   const upsert = async (p: Prepared, st: ItemState, extra: Json = {}) => {
     const key = writeKey(st, p);
-    let v = (await http.get(st.id))?.version ?? 0;
+    // A label can hide an owned record from GET. Keep the last acknowledged version as the write guard.
+    let v = (await http.get(st.id))?.version ?? st.version;
     for (let attempt = 0; ; attempt++) {
       try {
         const r = await w.remember({ memories: [p.body], mode: "upsert", if_version: v || undefined, idempotency_key: key, ...extra });
-        st.version = r.replayed ? (await http.get(st.id))?.version ?? v : v + 1;
+        st.version = r.replayed ? (await http.get(st.id))?.version ?? (v + 1) : v + 1;
         break;
       } catch (e) {
         // the source is the truth for records this connector owns: one retry against the server's current version

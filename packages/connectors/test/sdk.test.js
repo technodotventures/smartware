@@ -85,6 +85,29 @@ test("state survives a lost write acknowledgement: replays are idempotent and ve
   await assert.rejects(sync(other, opts), /belongs to connector/);
 });
 
+test("an owned secret record can be updated with the saved version while reads stay hidden", async (t) => {
+  const srv = await startServer();
+  t.after(() => srv.close());
+  const statePath = join(srv.dir, "state.json");
+  const opts = { url: srv.url, token: srv.tokens.connector, tenant: srv.tenant, statePath };
+  let source = item("hidden", { labels: ["secret"] });
+  const c = defineConnector({ name: "notes", scopePrefix: "vault", pull: () => ({ items: [source], cursor: 1 }) });
+  const id = (await sync(c, opts)).ids.hidden;
+  assert.equal(await getRec(srv, "connector", id), null);
+  source = item("hidden", { content: "updated note", labels: ["secret"] });
+  const saved = readFileSync(statePath);
+  await sync(c, opts);
+  writeFileSync(statePath, saved);
+  await sync(c, opts);
+  assert.equal(JSON.parse(readFileSync(statePath)).items.hidden.version, 2);
+  assert.equal(await getRec(srv, "connector", id), null);
+  source = item("hidden", { content: "published note" });
+  assert.equal((await sync(c, opts)).conflicts, 0);
+  const record = await getRec(srv, "alice", id);
+  assert.equal(record.version, 3);
+  assert.equal(record.content, "published note");
+});
+
 test("purge mode removes deleted items for good", async (t) => {
   const srv = await startServer();
   t.after(() => srv.close());
