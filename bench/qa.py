@@ -44,12 +44,15 @@ in gold, paraphrases allowed)? Reply with exactly one word: CORRECT or WRONG."""
 def call(model: str, prompt: str) -> str:
     req = urllib.request.Request(
         "https://api.anthropic.com/v1/messages",
-        data=json.dumps({"model": model, "max_tokens": 200, "temperature": 0,
+        data=json.dumps({"model": model, "max_tokens": 200,
                          "messages": [{"role": "user", "content": prompt}]}).encode(),
         headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01",
                  "content-type": "application/json"})
     with urllib.request.urlopen(req, timeout=120) as r:
-        return json.loads(r.read())["content"][0]["text"].strip()
+        text = "".join(part["text"] for part in json.load(r)["content"] if part["type"] == "text").strip()
+        if not text:
+            raise ValueError("reader returned no text")
+        return text
 
 
 def main():

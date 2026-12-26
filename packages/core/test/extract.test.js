@@ -134,6 +134,7 @@ test("openAiCompatible: JSON mode, provider-reported cost, retry on 5xx, refusal
     const out = await m.complete([{ role: "user", content: "hi" }], { json: true });
     assert.equal(out.text, "{\"memories\": []}");
     assert.deepEqual(out.usage, { model: "m-1", input_tokens: 12, cached_input_tokens: 4, output_tokens: 3, cost_usd: 0.0002 });
+    assert.equal(lastBody.max_completion_tokens, 1200);
     assert.deepEqual(lastBody.response_format, { type: "json_object" });
     assert.deepEqual(lastBody.thinking, { type: "disabled" });
     assert.equal(calls, 2);
@@ -160,4 +161,14 @@ test("a change to a rule a person wrote is proposed, not applied, until someone 
   await s.approve(draft.id, A);
   const [old] = (await s.get([rule], A)).memories;
   assert.deepEqual([old.status, old.superseded_by], ["superseded", draft.id]);
+});
+
+test("credit and quota responses stop model requests immediately", async () => {
+  for (const status of [402, 429]) {
+    let attempts = 0;
+    const model = openAiCompatible({ baseUrl: "https://fixture.invalid", model: "test",
+      fetchImpl: async () => { attempts++; return new Response("{}", { status }); } });
+    await assert.rejects(model.complete([{ role: "user", content: "sample" }]), /refused/);
+    assert.equal(attempts, 1);
+  }
 });

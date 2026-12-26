@@ -24,6 +24,7 @@ import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 from pathlib import Path
@@ -75,54 +76,28 @@ class _Chat:
         self.extra_body = dict(extra_body or {})
         self.base = base_url.rstrip("/")
         self.model, self.key_env, self.max_tokens = model, key_env, max_tokens
-        self.openrouter = "openrouter.ai" in self.base
+        self.limit_field = "max_tokens" if urllib.parse.urlsplit(self.base).hostname == "api.deepseek.com" else "max_completion_tokens"
 
     def settings(self) -> dict:
-        return {"model": self.model, "temperature": 0, "max_tokens": self.max_tokens}
+        return {"model": self.model, self.limit_field: self.max_tokens}
 
     def complete(self, messages, tools=None, tool_choice=None) -> dict:
         key = os.environ.get(self.key_env)
         if not key:
             raise RuntimeError(f"set {self.key_env} for {self.model}")
-        body = {**self.extra_body, "model": self.model, "messages": messages, "temperature": 0, "max_tokens": self.max_tokens}
+        body = {**self.extra_body, **self.settings(), "messages": messages}
         if tools:
             body["tools"] = tools
             if tool_choice:
                 body["tool_choice"] = tool_choice
-        if self.openrouter:
-            body["usage"] = {"include": True}
         data = json.dumps(body).encode()
-        # HTTP failures get 6 attempts. A lost network (DNS, refused, laptop asleep) is waited out for up to 30 minutes
-        # instead, since giving up there kills a multi-hour run that would otherwise just continue.
-        attempt, offline_until = 0, None
-        while True:
-            req = urllib.request.Request(f"{self.base}/chat/completions", data=data, method="POST",
-                                         headers={"authorization": f"Bearer {key}", "content-type": "application/json"})
-            try:
-                with urllib.request.urlopen(req, timeout=300) as r:
-                    out = json.loads(r.read())
-                if out.get("choices"):
-                    return out
-                err = RuntimeError(f"no choices in reply: {str(out)[:300]}")
-            except urllib.error.HTTPError as e:
-                if e.code in (400, 401, 402, 403, 404):
-                    raise RuntimeError(f"{self.model}: HTTP {e.code} {e.read()[:300]!r}") from None
-                err = e
-            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
-                offline_until = offline_until or time.monotonic() + NETWORK_PATIENCE_S
-                if time.monotonic() < offline_until:
-                    time.sleep(30)
-                    continue
-                err = e
-            else:
-                offline_until = None
-            attempt += 1
-            if attempt >= 6 or (offline_until and time.monotonic() >= offline_until):
-                raise RuntimeError(f"{self.model}: giving up after retries: {err}")
-            time.sleep(min(60, 2 ** attempt))
-
-
-NETWORK_PATIENCE_S = 1800
+        req = urllib.request.Request(f"{self.base}/chat/completions", data=data, method="POST",
+                                     headers={"authorization": f"Bearer {key}", "content-type": "application/json"})
+        with urllib.request.urlopen(req, timeout=300) as response:
+            result = json.load(response)
+        if not result.get("choices"):
+            raise RuntimeError(f"{self.model}: model API returned no choices")
+        return result
 
 
 def _app_calls(request, messages):
@@ -424,21 +399,14 @@ class SmartwareHarness:
         return InteractionRecord(settings=settings, messages=record)
 
     def _extract(self, sw: _Http, persona: str, item: str, source: str):
-        give_up = time.monotonic() + NETWORK_PATIENCE_S
-        while True:
-            job = sw.call("POST", "/reflect", {"kinds": ["fact", "preference", "procedure"], "ids": [source]})["job"]
-            for _ in range(3000):
-                j = sw.call("GET", f"/jobs/{job}")
-                if j["status"] != "running":
-                    break
-                time.sleep(0.1)
-            else:
-                raise RuntimeError(f"extraction job {job} did not finish")
-            # a job that failed because the model API was unreachable wrote nothing: run it again once the network is back
-            if j["status"] == "failed" and "unreachable" in str(j.get("error")) and time.monotonic() < give_up:
-                time.sleep(30)
-                continue
-            break
+        job = sw.call("POST", "/reflect", {"kinds": ["fact", "preference", "procedure"], "ids": [source]})["job"]
+        for _ in range(3000):
+            j = sw.call("GET", f"/jobs/{job}")
+            if j["status"] != "running":
+                break
+            time.sleep(0.1)
+        else:
+            raise RuntimeError(f"extraction job {job} did not finish")
         if j["status"] != "completed":
             raise RuntimeError(f"extraction failed: {j.get('error')}")
         u = j["usage"]
