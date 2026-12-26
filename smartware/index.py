@@ -13,7 +13,7 @@ from collections import Counter
 import numpy as np
 import scipy.sparse as sp
 
-from ._text import terms
+from .text import terms
 
 
 class BM25:

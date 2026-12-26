@@ -44,12 +44,12 @@ def sample():
 
 
 def export(system):
-    from .encoders import DenseEncoder, Encoders
+    from .encoders import Encoders
     from .metrics import chars4, pack
     from .run import make
     from .system import Item
     qids = set(json.load(open(os.path.join(QA, "questions.json"))))
-    enc = Encoders(DenseEncoder.load())
+    enc = Encoders.load()
     out = {}
     for qid, t in _tasks().items():
         if qid not in qids:

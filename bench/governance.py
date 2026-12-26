@@ -46,7 +46,7 @@ from smartware.engine import Params
 from smartware.model import Principal, RecallRequest
 
 from .data import load_locomo
-from .encoders import DenseEncoder, Encoders
+from .encoders import Encoders
 from .metrics import chars4, pack
 from .system import Item
 
@@ -76,7 +76,7 @@ def shingles(text: str, n: int = 8, speakers: frozenset = frozenset()) -> set[st
 
 def run(params: Params, visibility: float = 0.5, private_share: float = 0.2, max_tasks: int | None = None,
         max_queries: int | None = None):
-    enc = Encoders(DenseEncoder.load())
+    enc = Encoders.load()
     tasks = [t for t in load_locomo() if t.queries and t.queries[0].split == "test"]
     if max_queries:  # smoke runs only
         tasks = [type(t)(t.corpus, t.queries[:max_queries]) if hasattr(t, "corpus") else t for t in tasks]

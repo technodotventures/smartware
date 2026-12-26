@@ -69,8 +69,8 @@ APPROXIMATED (no LLM)
 - match_phrase (slop 1) is reimplemented: sloppy frequency sum 1/(1+spread) over matches with spread <= 1. Positions
   are counted over all words, so stopword gaps are kept as Lucene keeps position increments. The phrase is scored with
   Lucene BM25 using the summed idf of its terms. A one-term phrase equals the term match.
-- Token counts use bench.text.count_tokens instead of the embedding model's tokenizer. Sentence splitting uses
-  bench.text.sentences instead of chonkie.
+- Token counts use smartware.text.count_tokens instead of the embedding model's tokenizer. Sentence splitting uses
+  smartware.text.sentences instead of chonkie.
 - The dense encoder is the shared one. There is no nomic query/passage prefix, and kNN is exact, not HNSW.
 - The LLM time filter (auto_detect_filters) is not reproduced by default. A conservative regex stand-in uses q.time as
   "now" (Onyx uses wall-clock now) and applies Onyx's overlap rule (last_updated >= start AND created_at <= end). It is
@@ -113,7 +113,6 @@ TUNABLE KNOBS (dev-split tuning only; product of value counts = 3*2*2*2 = 24)
 from __future__ import annotations
 
 import json
-import math
 import re
 from calendar import monthrange
 from collections import defaultdict
@@ -122,7 +121,7 @@ from datetime import datetime, timedelta
 import numpy as np
 
 from bench.system import Item, System
-from bench.text import STOPWORDS, count_tokens, sentences, stem, words
+from smartware.text import STOPWORDS, count_tokens, sentences, stem
 
 RETURN_SEPARATOR = "\n\r\n"
 SECTION_SEPARATOR = "\n\n"

@@ -18,7 +18,7 @@ system).
 from __future__ import annotations
 
 from .system import Item
-from .text import count_tokens, terms
+from smartware.text import count_tokens, terms
 
 BUDGETS = (500, 1000, 2000, 4000)
 

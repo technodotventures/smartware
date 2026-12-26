@@ -16,7 +16,7 @@ import random
 import urllib.request
 
 from .data import load_lme, load_locomo
-from .encoders import DenseEncoder, Encoders
+from .encoders import Encoders
 from .metrics import pack
 from .run import make
 
@@ -60,7 +60,7 @@ def main():
     ap.add_argument("--limit", type=int, default=300)
     ap.add_argument("--out", default="results/qa.json")
     a = ap.parse_args()
-    enc = Encoders(DenseEncoder.load())
+    enc = Encoders.load()
     tasks = load_locomo() if a.bench == "locomo" else load_lme()
     pairs = [(t, q) for t in tasks for q in t.queries if q.split == "test"]
     random.Random(0).shuffle(pairs)

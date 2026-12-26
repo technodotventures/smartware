@@ -96,7 +96,7 @@ from __future__ import annotations
 import re
 
 from bench.system import Item, System
-from bench.text import STOPWORDS
+from smartware.text import STOPWORDS
 
 MAX_PROBES = 8
 W_NAME, W_FULL, W_KEYWORD = 3.0, 2.0, 1.0

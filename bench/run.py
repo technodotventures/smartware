@@ -11,14 +11,13 @@ import subprocess
 import json
 import os
 import statistics
-import sys
 import time
 import traceback
 from collections import defaultdict
 from multiprocessing import Pool
 
 from .data import load_lme, load_lme_m, load_lme_s, load_locomo, load_hotpot
-from .encoders import DenseEncoder, Encoders
+from .encoders import Encoders
 from .metrics import score_query
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -96,7 +95,7 @@ def make(name: str, **kw):
 def run_one(args):
     name, bench, split, opts = args
     raw_dir = opts.pop("_raw", RAW)
-    enc = Encoders(DenseEncoder.load())
+    enc = Encoders.load()
     tasks = get_tasks(bench, split)
     rows, build_ms, q_ms = [], [], []
     tag = opts.get("_tag", "")

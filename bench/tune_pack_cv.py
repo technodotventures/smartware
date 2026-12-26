@@ -5,13 +5,12 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 from dataclasses import replace
 
 import numpy as np
 
-from .encoders import DenseEncoder, Encoders
-from .ltr import GBDT_GRID, collect, fit_gbdt
+from .encoders import Encoders
+from .ltr import collect, fit_gbdt
 from .metrics import score_query
 from .tune import objective
 
@@ -24,7 +23,7 @@ VARIANTS = [{}, {"expand_next": False}, {"expand_prev_q": False}, {"expand_next"
 def main():
     base = json.load(open(os.path.join(ROOT, "results", "tuned_params.json")))["params"]
     cfg = json.load(open(os.path.join(ROOT, "results", "ltr_params_v1.json")))["C"]
-    runs = collect(base, Encoders(DenseEncoder.load()))
+    runs = collect(base, Encoders.load())
     groups = sorted({r[1] for r in runs})
     rng = np.random.default_rng(0)
     rng.shuffle(groups)

@@ -20,7 +20,7 @@ import time
 from multiprocessing import Pool
 
 from .devtune import evaluate
-from .encoders import DenseEncoder, Encoders
+from .encoders import Encoders
 from .run import REGISTRY
 from .tune import objective
 
@@ -45,7 +45,7 @@ def job(args):
     global _ENC
     name, cfg, subset = args
     if _ENC is None:
-        _ENC = Encoders(DenseEncoder.load())
+        _ENC = Encoders.load()
     C = cls_of(name)
     t0 = time.time()
     try:

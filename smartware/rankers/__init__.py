@@ -7,19 +7,19 @@ fitted weights and is the safe choice for any other encoder.
 from __future__ import annotations
 
 import json
-import os
+from pathlib import Path
 from dataclasses import fields
 
 from ..engine import Params
 
-HERE = os.path.dirname(os.path.abspath(__file__))
+RANKERS = Path(__file__).resolve().parents[2] / "packages" / "core" / "rankers"
 NAMES = ("smartware-linear-1", "smartware-rrf-1")
 
 
 def spec(name: str) -> dict:
     if name not in NAMES:
         raise ValueError(f"unknown ranker {name!r}; shipped: {', '.join(NAMES)}")
-    with open(os.path.join(HERE, name + ".json")) as f:
+    with (RANKERS / f"{name}.json").open(encoding="utf-8") as f:
         return json.load(f)
 
 

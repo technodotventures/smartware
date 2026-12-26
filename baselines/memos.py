@@ -43,8 +43,8 @@ FAITHFUL
 APPROXIMATED
 - LLM fine extraction (key/value/tags facts) is NOT emulated. In MemOS the fast windows are exactly what is
   searchable until the scheduler finishes, so this is MemOS's own LLM-free state, not a proxy.
-- Tokens are counted with bench.text.count_tokens (MemOS uses tiktoken cl100k), and the sentence chunker is
-  bench.text.sentences packed greedily (MemOS uses chonkie). This only matters for very long LME messages.
+- Tokens are counted with smartware.text.count_tokens (MemOS uses tiktoken cl100k), and the sentence chunker is
+  smartware.text.sentences packed greedily (MemOS uses chonkie). This only matters for very long LME messages.
 - The project's LoCoMo harness ingests every conversation twice, once into a cube per speaker, with roles
   user/assistant by perspective and each speaker searched with top_k each.
   - Here there is ONE pool. role = the corpus speaker name (LoCoMo) or user/assistant (LME), and a window
@@ -100,7 +100,7 @@ from collections import Counter
 import numpy as np
 
 from bench.system import Item, System
-from bench.text import count_tokens, sentences
+from smartware.text import count_tokens, sentences
 
 # ---------------------------------------------------------------- MemOS constants
 CONTENT_MAX_CHARS = 8000          # harness msg["content"][:8000]

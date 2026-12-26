@@ -82,7 +82,6 @@ export class HashingEncoder implements Encoder {
 }
 
 const MAGIC = "SWENC01\n";
-const LEGACY_MAGIC = "O" + "RPENC1\n"; // the format's first name; same layout, still read
 const sha = (t: string) => createHash("sha256").update(t).digest("hex");
 
 export class SifEncoder implements Encoder {
@@ -111,11 +110,16 @@ export class SifEncoder implements Encoder {
   constructor(path: string) {
     const data = readFileSync(path);
     const magic = data.subarray(0, 8).toString("latin1");
-    if (magic !== MAGIC && magic !== LEGACY_MAGIC) throw new Error(`${path}: not an .swenc file`);
+    if (data.length < 12 || magic !== MAGIC) throw new Error(`${path}: not an .swenc file`);
     const h = data.readUInt32LE(8);
     const head = JSON.parse(data.subarray(12, 12 + h).toString("utf8"));
-    if (head.type !== "sif") throw new Error(`${path}: unsupported encoder type ${head.type}`);
-    const V = head.vocab_size as number, D = head.dim as number;
+    if (head?.type !== "sif") throw new Error(`${path}: expected a SIF encoder`);
+    const { vocab_size: V, dim: D, vocab, a, name } = head;
+    if (!Number.isSafeInteger(V) || V <= 0 || !Number.isSafeInteger(D) || D <= 0 ||
+        !Array.isArray(vocab) || vocab.length !== V || vocab.some((w: unknown) => typeof w !== "string") ||
+        new Set(vocab).size !== V || typeof name !== "string" || !Number.isFinite(a) || a <= 0) {
+      throw new Error(`${path}: invalid SIF header`);
+    }
     const body = data.subarray(12 + h);
     if (body.length !== (V * D + V + D) * 4) throw new Error(`${path}: payload size mismatch`);
     if (createHash("sha256").update(body).digest("hex") !== head.sha256) throw new Error(`${path}: checksum mismatch`);
@@ -123,10 +127,10 @@ export class SifEncoder implements Encoder {
     this.vecs = arr.subarray(0, V * D);
     this.pw = arr.subarray(V * D, V * D + V);
     this.pc = arr.subarray(V * D + V);
-    (head.vocab as string[]).forEach((w, i) => this.vocab.set(w, i));
+    vocab.forEach((w, i) => this.vocab.set(w, i));
     this.dim = D;
-    this.a = f(head.a ?? 1e-3);
-    this.name = `${head.name ?? "sif"}@${String(head.sha256).slice(0, 12)}`;
+    this.a = f(a);
+    this.name = `${name}@${String(head.sha256).slice(0, 12)}`;
   }
 
   embed(text: string): Float32Array {

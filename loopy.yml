@@ -44,6 +44,7 @@ targets:
     - results/smartware_params.json     # the benchmarked learned ranker's fitted values
     - results/tuned_params.json         # the benchmarked hand-tuned ranker's values
   frozen:
+    - smartware/text.py               # shared tokenisation for every system
     - bench/**                          # the benchmark, its data loading, metrics and splits
     - baselines/**                      # the 15 competitors; weakening one is never a win
     - tests/**                          # conformance, including admissibility (M67)

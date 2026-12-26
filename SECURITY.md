@@ -7,7 +7,7 @@ Report vulnerabilities privately to security@techno.ventures (placeholder addres
 - **Identity comes from credentials only.** No verb, tool or adapter accepts a principal, tenant or reader set from a request body as identity. Tested by `smartware doctor` (M56) on every build.
 - **Admissibility before ranking.** A record you cannot read never changes what you recall, including scores and order (M67). Tested by the doctor against both engines, and checked on your own data with `smartware doctor --principals`.
 - **Fail-closed writes.** The MCP `safe` toolset and the clients default every write to the writer's own audience; widening is an explicit share.
-- **Data is never code.** Stores are SQLite with JSON text; encoder files are data-only `.swenc` with a checksum; bundles and connector payloads are parsed as JSON. Pickle files are refused unless explicitly allowed for a file you created yourself.
+- **Data is never code.** Stores are SQLite with JSON text; encoder files are data-only `.swenc` with a checksum; bundles and connector payloads are parsed as JSON. Both engines reject pickle files.
 - **Secrets in content.** Text that looks like a credential is labelled `secret` on write and is not recalled without an explicit request and the `label:secret` token. This is a safety net, not a guarantee: do not paste credentials into chats.
 
 ## Supply chain

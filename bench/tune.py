@@ -14,7 +14,7 @@ import time
 from smartware.engine import SmartwareSystem, Params
 
 from .devtune import evaluate
-from .encoders import DenseEncoder, Encoders
+from .encoders import Encoders
 
 GRID = {
     "w_bm25": [0.6, 1.0, 1.4],
@@ -52,7 +52,7 @@ def objective(r: dict) -> float:
 def main():
     out = sys.argv[1] if len(sys.argv) > 1 else os.path.join(os.path.dirname(__file__), "..", "results", "tuned_params.json")
     passes = int(sys.argv[2]) if len(sys.argv) > 2 else 2
-    enc = Encoders(DenseEncoder.load())
+    enc = Encoders.load()
     best = {}
     if os.path.exists(out):
         best = json.load(open(out))["params"]

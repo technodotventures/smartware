@@ -121,7 +121,7 @@ from collections import Counter, deque
 import numpy as np
 
 from bench.system import Item, System
-from bench.text import sentences, terms, words
+from smartware.text import sentences, terms, words
 
 PARAMS = {
     "paper": dict(stm_cap=1, theta=0.6, kw_mode="overlap", heat=(0.8, 0.8, 0.0001), heat_thr=5.0,

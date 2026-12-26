@@ -28,10 +28,9 @@ bun run build >/dev/null
 
 mkdir -p results/cache
 if [ "${1:-}" = "--encoder-from" ]; then
-  cp "$2/results/cache/dense.pkl" "$2/results/cache/sif-ppmi-256.swenc" results/cache/
-elif [ ! -f results/cache/dense.pkl ]; then
-  python3 -m bench.train_encoder results/cache/dense_rebuilt.pkl >/dev/null
-  mv results/cache/dense_rebuilt.pkl results/cache/dense.pkl
-  PYTHONPATH=. python3 tools/export_encoder.py results/cache/dense.pkl results/cache/sif-ppmi-256.swenc >/dev/null
+  cp "$2/results/cache/sif-ppmi-256.swenc" results/cache/
+elif [ ! -f results/cache/sif-ppmi-256.swenc ]; then
+  python3 -m bench.train_encoder results/cache/rebuilt.swenc >/dev/null
+  mv results/cache/rebuilt.swenc results/cache/sif-ppmi-256.swenc
 fi
 echo "setup done"

@@ -14,7 +14,6 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
-import pickle
 import re
 import uuid
 from collections import Counter, defaultdict
@@ -22,9 +21,9 @@ from dataclasses import replace
 from datetime import datetime
 
 from . import __version__
-from ._text import STOPWORDS, count_tokens, sentences, stem, terms, words
+from .text import STOPWORDS, count_tokens, sentences, stem, terms, words
 from .engine import Engine, Params, aliases_of
-from .model import KINDS, ORIGINS, SYSTEM, Claim, Memory, Principal, RecallRequest, Source, new_id
+from .model import KINDS, ORIGINS, SYSTEM, Claim, Memory, Principal, RecallRequest, Source
 from . import clock as _clock
 
 SPEC_VERSION = "0.1"
@@ -1048,10 +1047,6 @@ class Service:
         return {"imported": n, "id_map": {k: self._out(t, v) for k, v in id_map.items()}}
 
     # ------------------------------------------------------------ persistence (reference servers)
-    _STATE = ("_keys", "_jobs", "_feedback", "_edges", "_tombstones", "_blocked", "_changes")
-    _ENGINE_STATE = ("mem", "order", "_hash", "_claims", "audit", "mutations", "tmut", "tcount", "_epoch", "_wseq",
-                     "_secret", "_has_expiry")
-
     def save(self, path: str):
         """Full server state (records, idempotency keys, re-ingest blocks, change feeds, audit log) in a SQLite file
         (smartware/store.py, schema smartware-store-1), written in one transaction."""
@@ -1060,21 +1055,9 @@ class Service:
 
     def load(self, path: str):
         from . import store
-        if store.is_sqlite(path):
-            store.load(self, path)
-            return
-        # legacy pickle stores (v0.1.3 and earlier): only on explicit opt-in, since loading a pickle can run code
-        import os
-        if os.environ.get("SMARTWARE_ALLOW_PICKLE") != "1":
-            raise ValueError(f"{path} is not an Smartware SQLite store. If it is a legacy pickle store you created, set "
-                             "SMARTWARE_ALLOW_PICKLE=1 once to migrate it; it is rewritten as SQLite on the next save.")
-        with open(path, "rb") as f:
-            state = pickle.load(f)
-        for k, v in state["service"].items():
-            setattr(self, k, v)
-        for k, v in state["engine"].items():
-            setattr(self.engine, k, v)
-        self.engine._dirty = True
+        if not store.is_sqlite(path):
+            raise ValueError(f"{path} is not a Smartware SQLite store")
+        store.load(self, path)
 
 
 # ---------------------------------------------------------------- deterministic helpers

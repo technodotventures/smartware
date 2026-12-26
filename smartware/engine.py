@@ -38,7 +38,7 @@ from typing import Protocol
 import numpy as np
 
 from . import timeparse
-from ._text import STOPWORDS, count_tokens, sentences, stem, terms, words
+from .text import STOPWORDS, count_tokens, sentences, terms
 from .index import BM25
 from .model import SYSTEM, ContextItem, ContextPack, Memory, Principal, RecallRequest
 from . import clock as _clock
@@ -601,7 +601,6 @@ class Engine:
             qvec = np.zeros(self.E.shape[1] if self.E.ndim == 2 else 1, np.float32)
         if not np.any(qvec):
             notes.append("degraded:dense_unavailable")
-        NEG = -1e9
         apm, anm = self._admissible_neighbours(mask)
         if p.admissible_stats:
             pm, nm = apm, anm

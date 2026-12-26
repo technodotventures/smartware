@@ -10,7 +10,7 @@ import sys
 
 import numpy as np
 
-from .encoders import DenseEncoder, Encoders
+from .encoders import Encoders
 from .metrics import score_query
 from .run import get_tasks, make
 
@@ -20,7 +20,7 @@ KEYS = ["recall@500", "recall@1000", "recall@2000", "e_recall@1000", "ans@500", 
 
 
 def run(system, kw, bench):
-    enc = Encoders(DenseEncoder.load())
+    enc = Encoders.load()
     rows = []
     for task in get_tasks(bench, "dev") if bench.startswith("lme") and bench != "lme" else get_tasks(bench):
         qs = [q for q in task.queries if q.split == "dev"]

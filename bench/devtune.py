@@ -9,7 +9,7 @@ import sys
 from collections import defaultdict
 
 from .data import load_lme, load_locomo
-from .encoders import DenseEncoder, Encoders
+from .encoders import Encoders
 from .metrics import score_query
 
 _cache = {}
@@ -24,7 +24,7 @@ def tasks(bench):
 
 def evaluate(make_system, benches=("locomo", "lme"), enc=None, cats=False, subset: dict | None = None):
     """subset: optional {"locomo": n_tasks, "lme": n_tasks} to evaluate on the first n dev tasks only."""
-    enc = enc or Encoders(DenseEncoder.load())
+    enc = enc or Encoders.load()
     out = {}
     for b in benches:
         rows = []

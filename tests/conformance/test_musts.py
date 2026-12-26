@@ -9,11 +9,10 @@ import json
 import unittest
 from datetime import datetime, timedelta
 
-import numpy as np
 
-from smartware.api import SmartwareError, Service
+from smartware.api import SmartwareError
 from smartware.model import Memory, Principal
-from tests.conformance.test_smartware import ADMIN, ALICE, BOB, EVE, HashEmbedder, RandomEmbedder, ev, make_service, texts
+from tests.conformance.test_smartware import ADMIN, ALICE, HashEmbedder, RandomEmbedder, ev, make_service, texts
 
 EXEC = Principal("erin", frozenset({"exec"}), tenant="acme")
 ACME_ROOT = ADMIN

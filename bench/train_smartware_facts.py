@@ -19,7 +19,7 @@ import numpy as np
 from smartware.engine import SmartwareSystem
 
 from .devtune import tasks
-from .encoders import DenseEncoder, Encoders
+from .encoders import Encoders
 from .facts import fact_corpus
 from .ltr import fit
 from .metrics import score_query
@@ -76,7 +76,7 @@ def score(runs, plist):
 def main():
     shipped = json.load(open(R("smartware_params.json")))["params"]
     rrf = json.load(open(R("tuned_params.json")))["params"]
-    enc = Encoders(DenseEncoder.load())
+    enc = Encoders.load()
     runs = collect(shipped, enc)
     print(f"collected {len(runs)} dev queries, {sum(len(r[6]) for r in runs)} candidates, "
           f"{sum(int(r[6].sum()) for r in runs)} positives", flush=True)

@@ -21,7 +21,7 @@ from dataclasses import replace
 
 import numpy as np
 
-from .encoders import DenseEncoder, Encoders
+from .encoders import Encoders
 from .ltr import GBDT_GRID, collect, fit, fit_gbdt
 from .metrics import score_query
 from .tune import objective
@@ -58,7 +58,7 @@ def main():
             os.remove(R("tuned_params.json"))
         subprocess.run([sys.executable, "-m", "bench.tune", R("tuned_params.json"), "1"], cwd=ROOT, check=True)
     base = json.load(open(R("tuned_params.json")))["params"]
-    runs = collect(base, Encoders(DenseEncoder.load()))
+    runs = collect(base, Encoders.load())
     print(f"collected {len(runs)} dev queries", flush=True)
     groups = sorted({r[1] for r in runs})
     rng = np.random.default_rng(0)

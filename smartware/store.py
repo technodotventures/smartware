@@ -1,4 +1,4 @@
-"""SQLite store for the reference servers (replaces the pickle file).
+"""SQLite store for the reference servers.
 
 One file, schema `smartware-store-1`, shared with the TypeScript engine so either can open a store the other wrote.
 Everything in it is data: JSON text and integers. Nothing is evaluated on load.

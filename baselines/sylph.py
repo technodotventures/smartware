@@ -76,7 +76,7 @@ from collections import Counter, defaultdict
 import numpy as np
 
 from bench.system import Item, System, fmt_turn
-from bench.text import STOPWORDS, count_tokens, terms, words
+from smartware.text import STOPWORDS, count_tokens, terms, words
 
 S_SEL, R_RECENT, P_PINS, N_LAST, K_TOP = 3, 2, 5, 3, 10
 RRF_K = 60
