@@ -373,14 +373,18 @@ test("re-importing a bundle whose engine ids collide with another tenant's is id
   const mem = sw(b.get("memories.jsonl")), edges = sw(b.get("edges.jsonl"));
   const man = JSON.parse(b.get("manifest.json"));
   man.tenant = "dst";
+  for (const tomb of man.tombstones) tomb.tenant = man.tenant;
   const { createHash } = await import("node:crypto");
+  man.sha256 = createHash("sha256").update(mem.toString().trimEnd()).digest("hex");
   man.files = { "memories.jsonl": { sha256: createHash("sha256").update(mem).digest("hex") }, "edges.jsonl": { sha256: createHash("sha256").update(edges).digest("hex") } };
   const files = new Map([["manifest.json", Buffer.from(JSON.stringify(man))], ["memories.jsonl", mem], ["edges.jsonl", edges]]);
   const counts = [];
   for (let i = 0; i < 3; i++) {
     await importBundle(s, "dst", files);
     const e = await exportBundle(s, "dst");
-    counts.push([e.get("memories.jsonl").toString().trim().split("\n").length, JSON.parse(e.get("manifest.json")).tombstones.length]);
+    const { tombstones } = JSON.parse(e.get("manifest.json"));
+    assert.equal(tombstones[0].tenant, "dst");
+    counts.push([e.get("memories.jsonl").toString().trim().split("\n").length, tombstones.length]);
   }
   assert.deepEqual(counts, [[2, 1], [2, 1], [2, 1]]);
   await s.close();

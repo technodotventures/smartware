@@ -1,4 +1,5 @@
 // Executes a generated op against a TS Service (used by persist_fuzz.mjs and debugging scripts).
+import { createHash } from "node:crypto";
 import { star, Principal } from "./lib.mjs";
 const pr = (p) => new Principal(p.id, p.groups, p.tenant);
 export async function call(s, op, state) {
@@ -25,8 +26,13 @@ export async function call(s, op, state) {
   }
   throw new Error("verb " + op.verb);
 }
-function retenant(b, t) {
-  const fix = (l) => { const d = JSON.parse(l); d.tenant = t; return JSON.stringify(d); };
-  return { manifest: { ...b.manifest, tenant: t }, "memories.jsonl": b["memories.jsonl"].split("\n").filter(Boolean).map(fix).join("\n"),
-    "edges.jsonl": b["edges.jsonl"].split("\n").filter(Boolean).map(fix).join("\n") };
+
+function retenant(bundle, tenant) {
+  const rewrite = (name) => bundle[name].split("\n").filter(Boolean)
+    .map(line => JSON.stringify({ ...JSON.parse(line), tenant })).join("\n");
+  const memories = rewrite("memories.jsonl");
+  const tombstones = bundle.manifest.tombstones.map(row => ({ ...row, tenant }));
+  const sha256 = createHash("sha256").update(memories).digest("hex");
+  return { manifest: { ...bundle.manifest, tenant, tombstones, sha256 },
+    "memories.jsonl": memories, "edges.jsonl": rewrite("edges.jsonl") };
 }

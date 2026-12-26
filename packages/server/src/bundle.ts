@@ -233,7 +233,7 @@ export function verifyBundle(files: BundleFiles): Json {
 export async function importBundle(svc: Service, tenant: string, files: BundleFiles): Promise<Json> {
   const manifest = verifyBundle(files);
   const text = (n: string) => (files.get(n)?.toString("utf8") ?? "").replace(/\n+$/, "");
-  const out = await svc.import({ manifest: { tenant: manifest.tenant, tombstones: manifest.tombstones },
+  const out = await svc.import({ manifest,
     "memories.jsonl": text("memories.jsonl"), "edges.jsonl": text("edges.jsonl") }, operator(tenant));
   const { request_id: _r, ...rest } = out;
   return rest;

@@ -96,7 +96,7 @@ test("inconsistent manifest metadata fails before import", async () => {
   await seed(source);
   const files = await exportBundle(source, "acme");
   const man = JSON.parse(files.get("manifest.json"));
-  for (const change of [{ tenant: null }, { format: "wrong" }, { count: 0 }, { counts: {} }, { tombstones: [] }]) {
+  for (const change of [{ tenant: null }, { format: "wrong" }, { count: 0 }, { sha256: "stale" }, { counts: {} }, { tombstones: [] }]) {
     files.set("manifest.json", Buffer.from(JSON.stringify({ ...man, ...change })));
     await assert.rejects(importBundle(destination, "acme", files));
     assert.equal(destination.engine.mem.size, 0);
