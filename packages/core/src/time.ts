@@ -44,7 +44,7 @@ export function parts(t: Micros): Parts {
   };
 }
 
-const ISO = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2})(?::(\d{2})(?::(\d{2})(?:[.,](\d{1,6})\d*)?)?)?)?\s*(Z|[+-]\d{2}(?::?\d{2})?)?$/;
+const ISO = /^(\d{4})-(\d{2})-(\d{2})(?:[T ](\d{2})(?::(\d{2})(?::(\d{2})(?:[.,](\d{1,6})\d{0,3})?)?)?)?\s*(Z|[+-]\d{2}(?::?\d{2})?)?$/;
 
 /** Parse an ISO 8601 timestamp. Offsets are converted to UTC (never just dropped). Throws on bad input. */
 export function parseTime(v: string): Micros {
@@ -59,8 +59,10 @@ export function parseTime(v: string): Micros {
     const sign = off[0] === "-" ? -1 : 1;
     const digits = off.slice(1).replace(":", "");
     const oh = +digits.slice(0, 2), om = +(digits.slice(2, 4) || 0);
+    if (oh > 23 || om > 59) throw new RangeError(`bad timestamp ${JSON.stringify(v)}`);
     t -= sign * (oh * 3600 + om * 60) * US;
   }
+  if (t < MIN_TIME || t >= 253402300800 * US) throw new RangeError(`bad timestamp ${JSON.stringify(v)}`);
   return t;
 }
 

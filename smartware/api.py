@@ -94,16 +94,11 @@ def _enum(v, allowed, name):
     return v
 
 
-_TS_RX = re.compile(r"^\d{4}-\d{2}-\d{2}([T ]\d{2}(:\d{2}(:\d{2}([.,]\d{1,9})?)?)?)?\s*(Z|[+-]\d{2}(:?\d{2})?)?$")
-
-
 def _ts(v):
     """ISO 8601 / RFC 3339 timestamps only (YYYY-MM-DD[THH[:MM[:SS[.f]]]][Z|±HH[:MM]]); numbers are rejected rather
     than guessed at (M18)."""
     if v is None or isinstance(v, datetime):
         return v
-    if not isinstance(v, str) or not _TS_RX.match(v.strip()):
-        raise SmartwareError("invalid_parameter", f"bad timestamp {v!r}: use ISO 8601, e.g. 2026-05-12T09:30:00Z")
     try:
         return _clock.parse(v)  # offsets are converted to UTC, never just dropped
     except ValueError:

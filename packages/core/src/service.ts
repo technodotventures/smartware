@@ -109,16 +109,14 @@ function enumv<T extends string>(v: unknown, allowed: readonly T[], name: string
 
 const pyRepr = (v: unknown) => (typeof v === "string" ? `'${v}'` : v === undefined || v === null ? "None" : String(v));
 
-const TS_RX = /^\d{4}-\d{2}-\d{2}([T ]\d{2}(:\d{2}(:\d{2}([.,]\d{1,9})?)?)?)?\s*(Z|[+-]\d{2}(:?\d{2})?)?$/;
-
 /** ISO 8601 / RFC 3339 timestamps only; numbers are rejected rather than guessed at (M18). */
 function ts(v: unknown): Micros | null {
   if (v === undefined || v === null) return null;
-  if (typeof v !== "string" || !TS_RX.test(v.trim())) {
+  if (typeof v !== "string") {
     throw new SmartwareError("invalid_parameter", `bad timestamp ${pyRepr(v)}: use ISO 8601, e.g. 2026-05-12T09:30:00Z`);
   }
   try {
-    return parseTime(String(v));
+    return parseTime(v);
   } catch {
     throw new SmartwareError("invalid_parameter", `bad timestamp ${pyRepr(v)}`);
   }

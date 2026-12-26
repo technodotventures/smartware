@@ -234,7 +234,7 @@ class Engine:
 
     def _authored_valid_to(self, m: Memory):
         v = m.meta.get("_valid_to")
-        return datetime.fromisoformat(v) if isinstance(v, str) else v
+        return _clock.parse(v) if isinstance(v, str) else v
 
     def _supersede(self, m: Memory, principal: Principal = SYSTEM):
         """Register m in its claim chain. A newer claim may supersede an older one only if whoever wrote the later

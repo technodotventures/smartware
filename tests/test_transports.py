@@ -49,7 +49,8 @@ class HTTPBinding(unittest.TestCase):
             with urllib.request.urlopen(req) as r:
                 return r.status, json.loads(r.read())
         except urllib.error.HTTPError as e:
-            return e.code, json.loads(e.read())
+            with e:
+                return e.code, json.loads(e.read())
 
     def test_revocation_and_invalid_reload_apply_to_the_next_request(self):
         with open(self.keys) as f:

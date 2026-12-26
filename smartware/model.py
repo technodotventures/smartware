@@ -11,6 +11,8 @@ from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from typing import Any
 
+from . import clock
+
 KINDS = ("event", "document", "fact", "preference", "procedure", "observation", "summary", "profile", "entity")
 ORIGINS = ("observed", "extracted", "inferred", "human", "imported", "seed")
 STATUSES = ("active", "superseded", "retracted", "draft", "expired")
@@ -132,7 +134,7 @@ class Memory:
         d = dict(d)
         for k in ("observed_at", "event_time", "valid_from", "valid_to", "expires_at"):
             if d.get(k):
-                d[k] = datetime.fromisoformat(d[k])
+                d[k] = clock.parse(d[k])
         for k in ("readers", "writers"):
             if d.get(k) is not None:
                 d[k] = frozenset(d[k])
