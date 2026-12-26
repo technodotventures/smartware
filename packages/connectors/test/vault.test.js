@@ -10,6 +10,8 @@ import { getRec, recallIds, startServer, api } from "./helpers.js";
 test("frontmatter: simple key/value and lists, safe on odd input", () => {
   const n = parseNote('---\ntitle: "Plan: Q3"\nreaders: [alice, "group:eng", \'bob\']\ntags:\n  - a\n  - b\ncount: 3\n__proto__: x\nnested:\n  key: v\n---\n# Body\n');
   assert.equal(n.frontmatter.title, "Plan: Q3");
+  const tagged = parseNote('---\ntitle: "Plan #1" # heading\nreaders: ["a] #1", "b"] # ACL\nnote: plain # tail\n---\n');
+  assert.deepEqual(tagged.frontmatter, { title: "Plan #1", readers: ["a] #1", "b"], note: "plain" });
   assert.deepEqual(n.frontmatter.readers, ["alice", "group:eng", "bob"]);
   assert.deepEqual(n.frontmatter.tags, ["a", "b"]);
   assert.equal(n.frontmatter.count, 3);

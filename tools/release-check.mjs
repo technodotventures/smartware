@@ -136,7 +136,7 @@ if (output) {
   const sbom = { bomFormat: "CycloneDX", specVersion: "1.6", version: 1,
     metadata: { component: { type: "application", name: root.name, version: root.version } },
     components: components.map((c) => ({ type: "library", "bom-ref": c.name, name: c.name, version: c.version,
-      purl: `pkg:npm/${c.name.replace("@", "%40")}@${c.version}`, licenses: [{ license: { id: "Apache-2.0" } }],
+      purl: `pkg:npm/${c.name.split("/").map(encodeURIComponent).join("/")}@${c.version}`, licenses: [{ license: { id: "Apache-2.0" } }],
       hashes: [{ alg: "SHA-256", content: createHash("sha256").update(c.bytes).digest("hex") }] })),
     dependencies: components.map((c) => ({ ref: c.name, dependsOn: c.deps })) };
   writeFileSync(join(output, "sbom.cdx.json"), JSON.stringify(sbom, null, 1) + "\n");
