@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import unittest
-from typing import List, Tuple
 
 from smartware_client import NotFoundError, SmartwareClient
 from smartware_client.mem0 import Memory
@@ -12,7 +11,7 @@ from ._server import ServerTestCase
 
 class Mem0Tests(ServerTestCase):
     def setUp(self) -> None:
-        self.degraded: List[Tuple[str, List[str]]] = []
+        self.degraded: list[tuple[str, list[str]]] = []
         alice = SmartwareClient(self.server.url, token=self.server.tokens["alice"],
                           on_degraded=lambda v, d: self.degraded.append((v, d)))
         self.m = Memory(alice)

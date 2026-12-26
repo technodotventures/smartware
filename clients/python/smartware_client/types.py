@@ -7,9 +7,9 @@ fields are never lost. ``degraded`` is a typed field on every response: the clie
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
 
-Json = Dict[str, Any]
+Json = dict[str, Any]
 
 #: meta keys the engine derives from content on write
 ENGINE_DERIVED_META = frozenset({"entities", "time_refs"})
@@ -17,17 +17,17 @@ ENGINE_DERIVED_META = frozenset({"entities", "time_refs"})
 
 @dataclass
 class ContextItem:
-    memory_ids: List[str]
+    memory_ids: list[str]
     text: str
     tokens: int
     score: float
     why: Json
     validity: str
-    citations: List[str]
+    citations: list[str]
     ref: str = ""
     kind: str = ""
     scope: str = ""
-    superseded: List[str] = field(default_factory=list)
+    superseded: list[str] = field(default_factory=list)
     raw: Json = field(default_factory=dict, repr=False)
 
     @property
@@ -36,7 +36,7 @@ class ContextItem:
         return self.memory_ids[0] if self.memory_ids else ""
 
     @classmethod
-    def from_json(cls, d: Json) -> "ContextItem":
+    def from_json(cls, d: Json) -> ContextItem:
         return cls(memory_ids=list(d.get("memory_ids") or []), text=d.get("text", ""), tokens=int(d.get("tokens", 0)),
                    score=float(d.get("score", 0.0)), why=dict(d.get("why") or {}), validity=d.get("validity", ""),
                    citations=list(d.get("citations") or []), ref=d.get("ref", ""), kind=d.get("kind", ""),
@@ -46,22 +46,22 @@ class ContextItem:
 @dataclass
 class ContextPack:
     """The result of ``recall``: a budgeted, cited pack of context items."""
-    items: List[ContextItem]
+    items: list[ContextItem]
     tokens: int
     budget: Json
     coverage: float
     snapshot: str
-    degraded: List[str]
+    degraded: list[str]
     request_id: str
     abstain_hint: bool = False
-    notes: List[str] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
     #: content words of the query that no returned item contains: ask about these rather than guess (spec §5.7)
-    uncovered: List[str] = field(default_factory=list)
+    uncovered: list[str] = field(default_factory=list)
     tokenizer: str = ""
     raw: Json = field(default_factory=dict, repr=False)
 
     @classmethod
-    def from_json(cls, d: Json) -> "ContextPack":
+    def from_json(cls, d: Json) -> ContextPack:
         return cls(items=[ContextItem.from_json(x) for x in d.get("items") or []], tokens=int(d.get("tokens", 0)),
                    budget=dict(d.get("budget") or {}), coverage=float(d.get("coverage", 0.0)),
                    snapshot=str(d.get("snapshot", "")), degraded=list(d.get("degraded") or []),
@@ -70,7 +70,7 @@ class ContextPack:
                    uncovered=list(d.get("uncovered") or []), raw=d)
 
     @property
-    def ids(self) -> List[str]:
+    def ids(self) -> list[str]:
         return [i.id for i in self.items]
 
 
@@ -81,36 +81,36 @@ class Memory:
     tenant: str
     kind: str
     content: str
-    readers: Optional[List[str]]
+    readers: list[str] | None
     origin: str
-    observed_at: Optional[str]
+    observed_at: str | None
     status: str
     version: int
     scope: str = ""
-    writers: Optional[List[str]] = None
+    writers: list[str] | None = None
     actor: str = ""
     role: str = ""
     thread: str = ""
     seq: int = 0
     load: str = "on_query"
-    claim: Optional[Json] = None
-    event_time: Optional[str] = None
-    valid_from: Optional[str] = None
-    valid_to: Optional[str] = None
-    expires_at: Optional[str] = None
-    labels: List[str] = field(default_factory=list)
+    claim: Json | None = None
+    event_time: str | None = None
+    valid_from: str | None = None
+    valid_to: str | None = None
+    expires_at: str | None = None
+    labels: list[str] = field(default_factory=list)
     meta: Json = field(default_factory=dict)
-    sources: List[Json] = field(default_factory=list)
-    derived_from: List[str] = field(default_factory=list)
-    supersedes: List[str] = field(default_factory=list)
-    superseded_by: Optional[str] = None
-    written_by: Optional[str] = None
+    sources: list[Json] = field(default_factory=list)
+    derived_from: list[str] = field(default_factory=list)
+    supersedes: list[str] = field(default_factory=list)
+    superseded_by: str | None = None
+    written_by: str | None = None
     confidence: float = 1.0
     support: int = 1
     raw: Json = field(default_factory=dict, repr=False)
 
     @classmethod
-    def from_json(cls, d: Json) -> "Memory":
+    def from_json(cls, d: Json) -> Memory:
         return cls(
             id=d["id"], tenant=d.get("tenant", ""), kind=d.get("kind", ""), content=d.get("content", ""),
             readers=list(d["readers"]) if d.get("readers") is not None else None, origin=d.get("origin", ""),
@@ -150,14 +150,14 @@ class Memory:
 
 @dataclass
 class RememberResult:
-    ids: List[str]
+    ids: list[str]
     replayed: bool
     stage: str
-    degraded: List[str]
+    degraded: list[str]
     request_id: str
     #: positions whose returned id differs from the id you asked for: the server matched an existing identical
     #: record (same writer, readers, labels, thread, actor and content) instead of writing a new one
-    deduplicated: List[int] = field(default_factory=list)
+    deduplicated: list[int] = field(default_factory=list)
     raw: Json = field(default_factory=dict, repr=False)
 
     @property
@@ -168,8 +168,8 @@ class RememberResult:
 @dataclass
 class ForgetResult:
     dry_run: bool
-    affected: List[str]
-    degraded: List[str]
+    affected: list[str]
+    degraded: list[str]
     request_id: str
     raw: Json = field(default_factory=dict, repr=False)
 
@@ -183,10 +183,10 @@ class ProfileItem:
 
 @dataclass
 class Profile:
-    items: List[ProfileItem]
+    items: list[ProfileItem]
     tokens: int
     budget: Json
-    degraded: List[str]
+    degraded: list[str]
     request_id: str
     raw: Json = field(default_factory=dict, repr=False)
 
@@ -199,5 +199,5 @@ class Profile:
 class Whoami:
     id: str
     tenant: str
-    groups: List[str]
-    tokens: List[str]
+    groups: list[str]
+    tokens: list[str]

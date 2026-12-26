@@ -23,11 +23,13 @@ import re
 import threading
 import urllib.parse
 import uuid
-from typing import Any, Callable, Dict, Iterable, Iterator, List, Optional, Sequence, Union
+from typing import Any
+from collections.abc import Callable, Iterable, Iterator, Sequence
 
 from ._http import Transport
 from .errors import InvalidParameterError, NotFoundError, SmartwareError, UnsupportedParameterError, VersionConflictError
 from .types import ContextPack, ForgetResult, Json, Memory, Profile, ProfileItem, RememberResult, Whoami
+import builtins
 
 log = logging.getLogger("smartware_client")
 
@@ -44,24 +46,24 @@ DEFAULT_RECALL_BUDGET = 2000
 MCP_PROTOCOL = "2025-06-18"
 
 _UNSET: Any = object()
-TimeLike = Union[str, _dt.datetime, None]
-DegradedHook = Callable[[str, List[str]], None]
+TimeLike = str | _dt.datetime | None
+DegradedHook = Callable[[str, list[str]], None]
 
 
-def _iso(t: TimeLike) -> Optional[str]:
+def _iso(t: TimeLike) -> str | None:
     """ISO 8601 in UTC. A naive datetime is taken to be UTC already."""
     if t is None:
         return None
     if isinstance(t, _dt.datetime):
         if t.tzinfo is None:
-            t = t.replace(tzinfo=_dt.timezone.utc)
-        return t.astimezone(_dt.timezone.utc).isoformat()
+            t = t.replace(tzinfo=_dt.UTC)
+        return t.astimezone(_dt.UTC).isoformat()
     if isinstance(t, str) and t.strip():
         return t
     raise TypeError("times are ISO 8601 strings or datetime objects")
 
 
-def as_of_time(t: TimeLike) -> Optional[str]:
+def as_of_time(t: TimeLike) -> str | None:
     """A point in time for ``as_of`` / ``known_at``. A coarse date means "as of the end of that period": ``"2024"``
     is the end of 2024, ``"2024-05"`` the end of May 2024 and ``"2024-05-12"`` the end of that day, so events later
     in the stated period are not hidden by a midnight cut-off. Full timestamps and datetimes are sent unchanged."""
@@ -84,14 +86,14 @@ def as_of_time(t: TimeLike) -> Optional[str]:
 
 
 def utc_now() -> str:
-    return _dt.datetime.now(_dt.timezone.utc).isoformat()
+    return _dt.datetime.now(_dt.UTC).isoformat()
 
 
 def _seg(s: str) -> str:
     return urllib.parse.quote(str(s), safe="")
 
 
-def _default_degraded(verb: str, degraded: List[str]) -> None:
+def _default_degraded(verb: str, degraded: list[str]) -> None:
     log.warning("smartware %s: degraded %s", verb, ", ".join(degraded))
 
 
@@ -106,20 +108,20 @@ class SmartwareClient:
     ``on_degraded(verb, degraded)`` is called whenever a response reports ``degraded[]``.
     """
 
-    def __init__(self, url: str, token: Optional[str] = None, token_env: Optional[str] = None,
-                 get_token: Optional[Callable[[], str]] = None, tenant: Optional[str] = None, timeout: float = 30,
-                 retries: int = 3, on_degraded: Optional[DegradedHook] = None, *, allow_insecure_http: bool = False,
-                 _transport: Optional[Transport] = None) -> None:
+    def __init__(self, url: str, token: str | None = None, token_env: str | None = None,
+                 get_token: Callable[[], str] | None = None, tenant: str | None = None, timeout: float = 30,
+                 retries: int = 3, on_degraded: DegradedHook | None = None, *, allow_insecure_http: bool = False,
+                 _transport: Transport | None = None) -> None:
         self._t = _transport or Transport(url, token=token, token_env=token_env, get_token=get_token,
                                           timeout=timeout, retries=retries, allow_insecure_http=allow_insecure_http)
         if tenant is not None and (not isinstance(tenant, str) or not tenant):
             raise TypeError("tenant must be a non-empty string")
         self._tenant = tenant
-        self._who: Optional[Whoami] = None
+        self._who: Whoami | None = None
         self._who_lock = threading.Lock()
         self._on_degraded: DegradedHook = on_degraded or _default_degraded
-        self._as_of: Optional[str] = None
-        self._run_id: Optional[str] = None
+        self._as_of: str | None = None
+        self._run_id: str | None = None
         self._step = 0
         self._step_lock = threading.Lock()
         self.advanced = Advanced(self)
@@ -141,11 +143,11 @@ class SmartwareClient:
         return self._whoami().id
 
     @property
-    def run_id(self) -> Optional[str]:
+    def run_id(self) -> str | None:
         return self._run_id
 
     @property
-    def as_of(self) -> Optional[str]:
+    def as_of(self) -> str | None:
         """The pinned ``as_of`` of a run-scoped client (``None`` outside a run)."""
         return self._as_of
 
@@ -188,8 +190,8 @@ class SmartwareClient:
 
     # ------------------------------------------------------------------ plumbing
     def _call(self, method: str, segs: Sequence[str], verb: str, *, body: Any = None,
-              query: Optional[Dict[str, Any]] = None, retry: bool = False,
-              headers: Optional[Dict[str, str]] = None) -> Json:
+              query: dict[str, Any] | None = None, retry: bool = False,
+              headers: dict[str, str] | None = None) -> Json:
         path = "/v1/" + _seg(self.tenant) + "/" + "/".join(_seg(s) for s in segs)
         out, _ = self._t.request(method, path, verb=verb, body=body, query=query, retry=retry, headers=headers)
         if isinstance(out, dict):
@@ -198,13 +200,13 @@ class SmartwareClient:
                 self._degraded(verb, [str(x) for x in deg])
         return out
 
-    def _degraded(self, verb: str, degraded: List[str]) -> None:
+    def _degraded(self, verb: str, degraded: list[str]) -> None:
         try:
             self._on_degraded(verb, degraded)
         except Exception:  # noqa: BLE001 - a broken hook must not turn a good response into a failure
             log.exception("smartware on_degraded hook raised")
 
-    def _next_key(self, step: Optional[str]) -> Optional[str]:
+    def _next_key(self, step: str | None) -> str | None:
         if self._run_id is None:
             return None
         if step is None:
@@ -214,10 +216,10 @@ class SmartwareClient:
         return f"run:{self._run_id}:{step}"
 
     # ------------------------------------------------------------------ everyday verbs
-    def recall(self, query: str, *, as_of: TimeLike = None, budget_tokens: Optional[int] = None,
-               kinds: Union[Sequence[str], Dict[str, int], None] = None, include_history: bool = False,
-               mode: Optional[str] = None, min_coverage: Optional[float] = None, scope: Optional[str] = None,
-               budget_items: Optional[int] = None, granularity: Optional[str] = None,
+    def recall(self, query: str, *, as_of: TimeLike = None, budget_tokens: int | None = None,
+               kinds: Sequence[str] | dict[str, int] | None = None, include_history: bool = False,
+               mode: str | None = None, min_coverage: float | None = None, scope: str | None = None,
+               budget_items: int | None = None, granularity: str | None = None,
                known_at: TimeLike = None) -> ContextPack:
         """Recall a budgeted, cited context pack for ``query``.
 
@@ -250,12 +252,12 @@ class SmartwareClient:
             body["granularity"] = granularity
         return ContextPack.from_json(self._call("POST", ["recall"], "recall", body=body, retry=True))
 
-    def remember(self, content_or_memory_or_list: Union[str, Json, Sequence[Union[str, Json]]], *,
-                 kind: Optional[str] = None, readers: Any = _UNSET, audience: Optional[str] = None,
-                 claim: Optional[Json] = None, thread: Optional[str] = None, idempotency_key: Optional[str] = None,
-                 mode: Optional[str] = None, scope: Optional[str] = None, meta: Optional[Json] = None,
-                 if_version: Optional[int] = None, allow_reingest: bool = False,
-                 step: Optional[str] = None) -> RememberResult:
+    def remember(self, content_or_memory_or_list: str | Json | Sequence[str | Json], *,
+                 kind: str | None = None, readers: Any = _UNSET, audience: str | None = None,
+                 claim: Json | None = None, thread: str | None = None, idempotency_key: str | None = None,
+                 mode: str | None = None, scope: str | None = None, meta: Json | None = None,
+                 if_version: int | None = None, allow_reingest: bool = False,
+                 step: str | None = None) -> RememberResult:
         """Store one record, a memory dict (``MemoryInput``), or a list of either.
 
         Readers default to you alone (``["principal:<you>"]``). Pass ``readers=[...]`` to name access tokens, or
@@ -278,7 +280,7 @@ class SmartwareClient:
             if isinstance(readers, str) or not all(isinstance(r, str) for r in readers):
                 raise TypeError("readers is a list of access tokens such as 'principal:bob' or 'group:sales'")
             readers = list(readers)
-        mems: List[Json] = []
+        mems: list[Json] = []
         for raw in items:
             m = dict(raw)
             extra = sorted(set(m) - MEMORY_INPUT_KEYS)
@@ -329,13 +331,13 @@ class SmartwareClient:
                               deduplicated=dedup, raw=out)
 
     @staticmethod
-    def _items(x: Any) -> List[Json]:
+    def _items(x: Any) -> list[Json]:
         if isinstance(x, str):
             return [{"content": x}]
         if isinstance(x, dict):
             return [x]
         if isinstance(x, (list, tuple)):
-            out: List[Json] = []
+            out: list[Json] = []
             for i in x:
                 if isinstance(i, str):
                     out.append({"content": i})
@@ -348,8 +350,8 @@ class SmartwareClient:
             return out
         raise TypeError("remember takes strings, memory dicts, or a list of them")
 
-    def forget(self, ids: Union[str, Sequence[str]], *, mode: str = "retract", dry_run: bool = False,
-               reason: Optional[str] = None, cascade: Optional[bool] = None,
+    def forget(self, ids: str | Sequence[str], *, mode: str = "retract", dry_run: bool = False,
+               reason: str | None = None, cascade: bool | None = None,
                allow_reingest: bool = False) -> ForgetResult:
         """Forget records (and, by default, what was derived from them).
 
@@ -375,7 +377,7 @@ class SmartwareClient:
         return ForgetResult(dry_run=bool(out.get("dry_run")), affected=list(out.get("affected") or []),
                             degraded=list(out.get("degraded") or []), request_id=out.get("request_id", ""), raw=out)
 
-    def profile(self, budget_tokens: int, subject: Optional[str] = None) -> Profile:
+    def profile(self, budget_tokens: int, subject: str | None = None) -> Profile:
         """The always-loaded records (``load: "always"``) that fit ``budget_tokens``. A budget is required."""
         if not isinstance(budget_tokens, int) or isinstance(budget_tokens, bool) or budget_tokens < 1:
             raise InvalidParameterError("invalid_parameter", "profile requires a positive integer budget_tokens")
@@ -390,14 +392,14 @@ class SmartwareClient:
                        tokens=int(out.get("tokens", 0)), budget=dict(out.get("budget") or {}),
                        degraded=list(out.get("degraded") or []), request_id=out.get("request_id", ""), raw=out)
 
-    def share(self, id: str, readers: Union[Sequence[str], str]) -> Memory:
+    def share(self, id: str, readers: Sequence[str] | str) -> Memory:
         """Widen who can read a record: add access tokens to its readers, or pass ``"tenant"`` for everyone.
 
         This reads the record and writes it back with ``if_version``, so a concurrent change is never overwritten
         (it re-reads and tries again, up to three times). You need write access to the record.
         """
         if readers == "tenant":
-            add: Optional[List[str]] = None
+            add: list[str] | None = None
         elif isinstance(readers, str):
             raise TypeError("readers is a list of access tokens, or the string 'tenant'")
         else:
@@ -431,13 +433,13 @@ class SmartwareClient:
             return self.advanced.get(id)
         raise AssertionError("unreachable")
 
-    def history(self, subject: str, predicate: str) -> List[Json]:
+    def history(self, subject: str, predicate: str) -> list[Json]:
         """Every version of the claim ``(subject, predicate)`` you can read, oldest first."""
         out = self._call("GET", ["history"], "history", query={"subject": subject, "predicate": predicate}, retry=True)
         return list(out.get("versions") or [])
 
     # ------------------------------------------------------------------ scoped clients
-    def run(self, run_id: Optional[str] = None, as_of: TimeLike = None) -> "SmartwareClient":
+    def run(self, run_id: str | None = None, as_of: TimeLike = None) -> SmartwareClient:
         """A run-scoped client: ``as_of`` is pinned once (now, unless given) for every recall and profile, and
         writes get idempotency keys ``run:<run_id>:<step>`` (step counts up from 1, or pass ``step=``).
 
@@ -459,7 +461,7 @@ class SmartwareClient:
         c.advanced = Advanced(c)
         return c
 
-    def for_user(self, assertion_token: str) -> "SmartwareClient":
+    def for_user(self, assertion_token: str) -> SmartwareClient:
         """A client acting as one end user, from a signed assertion issued by your identity provider.
 
         The server verifies the assertion (OIDC/JWT) and maps its claims to that user's principal, groups and
@@ -488,8 +490,7 @@ class ChangeFeed:
             out = self._c._call("GET", ["changes"], "changes", query={"cursor": self.cursor, "limit": self._limit},
                                 retry=True)
             nxt = int(out.get("cursor", self.cursor))
-            for ch in out.get("changes") or []:
-                yield ch
+            yield from out.get("changes") or []
             if nxt <= self.cursor:
                 return
             self.cursor = nxt
@@ -511,9 +512,9 @@ class Advanced:
         """One record. Raises ``NotFoundError`` when it is absent or you cannot read it (the two look the same)."""
         return Memory.from_json(self._c._call("GET", ["memories", id], "get", retry=True))
 
-    def get_many(self, ids: Iterable[str]) -> List[Memory]:
+    def get_many(self, ids: Iterable[str]) -> builtins.list[Memory]:
         """The readable records among ``ids``, in order; missing ones are skipped."""
-        out: List[Memory] = []
+        out: list[Memory] = []
         for i in ids:
             try:
                 out.append(self.get(i))
@@ -521,8 +522,8 @@ class Advanced:
                 pass
         return out
 
-    def list(self, *, kinds: Optional[Sequence[str]] = None, thread: Optional[str] = None, scope: Optional[str] = None,
-             limit: int = 100, cursor: Optional[int] = None) -> Json:
+    def list(self, *, kinds: Sequence[str] | None = None, thread: str | None = None, scope: str | None = None,
+             limit: int = 100, cursor: int | None = None) -> Json:
         """One page of the records you can read, newest first: ``{"memories": [Memory], "cursor": next or None}``.
 
         Uses the same admissibility as recall, so it never shows what recall would hide.
@@ -539,10 +540,10 @@ class Advanced:
         out = self._c._call("GET", ["memories"], "list", query=q, retry=True)
         return {"memories": [Memory.from_json(m) for m in out.get("memories") or []], "cursor": out.get("cursor")}
 
-    def iter_list(self, *, kinds: Optional[Sequence[str]] = None, thread: Optional[str] = None,
-                  scope: Optional[str] = None, page_size: int = 100) -> Iterator[Memory]:
+    def iter_list(self, *, kinds: Sequence[str] | None = None, thread: str | None = None,
+                  scope: str | None = None, page_size: int = 100) -> Iterator[Memory]:
         """Every record you can read (filtered), across pages."""
-        cursor: Optional[int] = None
+        cursor: int | None = None
         while True:
             page = self.list(kinds=kinds, thread=thread, scope=scope, limit=page_size, cursor=cursor)
             yield from page["memories"]
@@ -550,17 +551,17 @@ class Advanced:
             if cursor is None:
                 return
 
-    def neighbours(self, id: str, before: int = 2, after: int = 2) -> List[Json]:
+    def neighbours(self, id: str, before: int = 2, after: int = 2) -> builtins.list[Json]:
         out = self._c._call("GET", ["memories", id, "neighbours"], "neighbours",
                             query={"before": before, "after": after}, retry=True)
         return list(out.get("memories") or [])
 
-    def thread(self, thread: str) -> List[Json]:
+    def thread(self, thread: str) -> builtins.list[Json]:
         out = self._c._call("GET", ["threads", thread, "neighbours"], "thread", retry=True)
         return list(out.get("memories") or [])
 
     def link(self, type: str, from_id: str, to_id: str, *, valid_from: TimeLike = None, valid_to: TimeLike = None,
-             sources: Optional[List[Json]] = None) -> str:
+             sources: builtins.list[Json] | None = None) -> str:
         """Add an edge; returns its id. Not retried (links carry no idempotency key)."""
         body: Json = {"type": type, "from": from_id, "to": to_id}
         if valid_from is not None:
@@ -574,11 +575,11 @@ class Advanced:
     def unlink(self, edge_id: str) -> Json:
         return self._c._call("DELETE", ["edges", edge_id], "unlink")
 
-    def edges(self, id: str) -> List[Json]:
+    def edges(self, id: str) -> builtins.list[Json]:
         return list(self._c._call("GET", ["memories", id, "edges"], "edges", retry=True).get("edges") or [])
 
-    def feedback(self, target: str, signal: str, *, draft: Optional[str] = None, final: Optional[str] = None,
-                 note: Optional[str] = None) -> Json:
+    def feedback(self, target: str, signal: str, *, draft: str | None = None, final: str | None = None,
+                 note: str | None = None) -> Json:
         body: Json = {"target": target, "signal": signal}
         for k, v in (("draft", draft), ("final", final), ("note", note)):
             if v is not None:
@@ -588,8 +589,8 @@ class Advanced:
     def approve(self, id: str) -> Json:
         return self._c._call("POST", ["memories", id, "approve"], "approve")
 
-    def reflect(self, *, scope: Optional[str] = None, threads: Optional[Sequence[str]] = None,
-                kinds: Optional[Sequence[str]] = None) -> Json:
+    def reflect(self, *, scope: str | None = None, threads: Sequence[str] | None = None,
+                kinds: Sequence[str] | None = None) -> Json:
         body: Json = {}
         if scope is not None:
             body["scope"] = scope

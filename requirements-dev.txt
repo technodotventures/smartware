@@ -3,3 +3,5 @@ numpy==2.5.5
 scipy==1.18.1
 jsonschema==4.26.0
 PyYAML==6.0.5
+ruff==0.17.8
+langgraph-checkpoint==4.4.2

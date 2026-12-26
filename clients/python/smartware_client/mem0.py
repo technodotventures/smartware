@@ -26,7 +26,8 @@ import datetime as _dt
 import hashlib
 import urllib.parse
 import uuid
-from typing import Any, Dict, List, Optional, Sequence, Tuple, Union
+from typing import Any
+from collections.abc import Sequence
 
 from .client import SmartwareClient, _UNSET, utc_now
 from .errors import NotFoundError, UnsupportedParameterError, VersionConflictError
@@ -41,11 +42,11 @@ def _seg(s: str) -> str:
     return urllib.parse.quote(str(s), safe="").replace("~", "%7E")
 
 
-def _utc(s: Optional[str]) -> Optional[str]:
+def _utc(s: str | None) -> str | None:
     if not s:
         return None
     d = _dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
-    return (d if d.tzinfo else d.replace(tzinfo=_dt.timezone.utc)).isoformat()
+    return (d if d.tzinfo else d.replace(tzinfo=_dt.UTC)).isoformat()
 
 
 class Memory:
@@ -53,12 +54,12 @@ class Memory:
 
     level = LEVEL
 
-    def __init__(self, client: SmartwareClient, *, readers: Any = _UNSET, audience: Optional[str] = None,
+    def __init__(self, client: SmartwareClient, *, readers: Any = _UNSET, audience: str | None = None,
                  scope_root: str = "mem0", budget_tokens: int = 4000, delete_mode: str = "retract") -> None:
         if not isinstance(client, SmartwareClient):
             raise TypeError("client must be an SmartwareClient")
         self.client = client
-        self._kw: Dict[str, Any] = {}
+        self._kw: dict[str, Any] = {}
         if readers is not _UNSET:
             self._kw["readers"] = readers
         if audience is not None:
@@ -68,7 +69,7 @@ class Memory:
         self.delete_mode = delete_mode
 
     @classmethod
-    def from_config(cls, config: Dict[str, Any]) -> "Memory":
+    def from_config(cls, config: dict[str, Any]) -> Memory:
         """Build from ``{"smartware": {"url": ..., "token_env": "SMARTWARE_TOKEN", "tenant": ...}}``.
 
         A token itself is never read from a config dict (config files get committed); name an environment variable.
@@ -80,7 +81,7 @@ class Memory:
                            timeout=c.get("timeout", 30), retries=c.get("retries", 3))
         return cls(client, scope_root=c.get("scope_root", "mem0"), budget_tokens=c.get("budget_tokens", 4000))
 
-    def capabilities(self) -> Dict[str, Any]:
+    def capabilities(self) -> dict[str, Any]:
         return {"adapter": "mem0", "level": LEVEL, "losses": [
             "infer: no LLM fact extraction; messages are stored verbatim",
             "history: no old text for updates",
@@ -88,7 +89,7 @@ class Memory:
             "reset: refused"]}
 
     # ------------------------------------------------------------------ mapping
-    def _ids(self, user_id: Optional[str], agent_id: Optional[str], run_id: Optional[str]) -> Dict[str, str]:
+    def _ids(self, user_id: str | None, agent_id: str | None, run_id: str | None) -> dict[str, str]:
         ids = {k: v for k, v in (("user", user_id), ("agent", agent_id), ("run", run_id)) if v is not None}
         for k, v in ids.items():
             if not isinstance(v, str) or not v:
@@ -97,10 +98,10 @@ class Memory:
             raise ValueError("At least one of 'user_id', 'agent_id', or 'run_id' must be provided.")
         return ids
 
-    def _scope(self, ids: Dict[str, str], prefix_only: bool = False) -> Tuple[str, Dict[str, str]]:
+    def _scope(self, ids: dict[str, str], prefix_only: bool = False) -> tuple[str, dict[str, str]]:
         """The scope path for these ids and the ids left over to filter on (those after a gap in user/agent/run)."""
         segs = [self.scope_root] if self.scope_root else []
-        rest: Dict[str, str] = {}
+        rest: dict[str, str] = {}
         gap = False
         for k in _ID_ORDER:
             if k not in ids:
@@ -113,13 +114,13 @@ class Memory:
         return "/".join(segs), rest
 
     @staticmethod
-    def _owned(m: SmartwareMemory) -> Optional[Dict[str, Any]]:
+    def _owned(m: SmartwareMemory) -> dict[str, Any] | None:
         x = m.meta.get("mem0")
         return x if isinstance(x, dict) else None
 
-    def _result(self, m: SmartwareMemory, score: Optional[float] = None) -> Dict[str, Any]:
+    def _result(self, m: SmartwareMemory, score: float | None = None) -> dict[str, Any]:
         x = self._owned(m) or {}
-        out: Dict[str, Any] = {"id": m.id, "memory": m.content, "hash": hashlib.md5(m.content.encode("utf-8")).hexdigest(),
+        out: dict[str, Any] = {"id": m.id, "memory": m.content, "hash": hashlib.md5(m.content.encode("utf-8")).hexdigest(),
                                "metadata": x.get("metadata"), "created_at": _utc(m.observed_at),
                                "updated_at": _utc(x.get("updated_at"))}
         if score is not None:
@@ -130,7 +131,7 @@ class Memory:
         return out
 
     @staticmethod
-    def _keep(m: SmartwareMemory, x: Dict[str, Any], rest: Dict[str, str], filters: Optional[Dict[str, Any]]) -> bool:
+    def _keep(m: SmartwareMemory, x: dict[str, Any], rest: dict[str, str], filters: dict[str, Any] | None) -> bool:
         if m.status != "active":
             return False
         for k, v in rest.items():
@@ -146,9 +147,9 @@ class Memory:
         return True
 
     # ------------------------------------------------------------------ mem0 surface
-    def add(self, messages: Union[str, Dict[str, Any], Sequence[Dict[str, Any]]], *, user_id: Optional[str] = None,
-            agent_id: Optional[str] = None, run_id: Optional[str] = None, metadata: Optional[Dict[str, Any]] = None,
-            infer: bool = True, memory_type: Optional[str] = None, prompt: Optional[str] = None) -> Dict[str, Any]:
+    def add(self, messages: str | dict[str, Any] | Sequence[dict[str, Any]], *, user_id: str | None = None,
+            agent_id: str | None = None, run_id: str | None = None, metadata: dict[str, Any] | None = None,
+            infer: bool = True, memory_type: str | None = None, prompt: str | None = None) -> dict[str, Any]:
         if memory_type is not None:
             raise UnsupportedParameterError("unsupported_parameter", "memory_type is not supported by this shim",
                                             None, {"parameters": ["memory_type"], "where": "mem0"})
@@ -160,7 +161,7 @@ class Memory:
         ids = self._ids(user_id, agent_id, run_id)
         scope, _ = self._scope(ids)
         if isinstance(messages, str):
-            msgs: List[Dict[str, Any]] = [{"role": "user", "content": messages}]
+            msgs: list[dict[str, Any]] = [{"role": "user", "content": messages}]
         elif isinstance(messages, dict):
             msgs = [messages]
         else:
@@ -168,7 +169,7 @@ class Memory:
         if infer:
             self.client._degraded("mem0.add", ["mem0:infer_not_supported:messages_stored_verbatim"])
         now = utc_now()
-        mems: List[Dict[str, Any]] = []
+        mems: list[dict[str, Any]] = []
         for msg in msgs:
             if not isinstance(msg, dict):
                 raise TypeError("messages are strings or {'role', 'content'} dicts")
@@ -191,9 +192,9 @@ class Memory:
             results.append({"id": got, "memory": m["content"], "event": "ADD"})
         return {"results": results}
 
-    def search(self, query: str, *, user_id: Optional[str] = None, agent_id: Optional[str] = None,
-               run_id: Optional[str] = None, limit: int = 100, filters: Optional[Dict[str, Any]] = None,
-               threshold: Optional[float] = None) -> Dict[str, Any]:
+    def search(self, query: str, *, user_id: str | None = None, agent_id: str | None = None,
+               run_id: str | None = None, limit: int = 100, filters: dict[str, Any] | None = None,
+               threshold: float | None = None) -> dict[str, Any]:
         ids = self._ids(user_id, agent_id, run_id)
         scope, rest = self._scope(ids, prefix_only=True)
         post = bool(rest or filters)
@@ -201,7 +202,7 @@ class Memory:
             self.client._degraded("mem0.search", ["mem0:filter_applied_after_recall"])
         pack = self.client.recall(query, scope=scope, kinds=["event"], budget_tokens=self.budget_tokens,
                                   budget_items=200 if post else max(1, min(200, limit)), granularity="unit")
-        out: List[Dict[str, Any]] = []
+        out: list[dict[str, Any]] = []
         seen = set()
         for it in pack.items:
             if it.id in seen:
@@ -221,7 +222,7 @@ class Memory:
                 break
         return {"results": out}
 
-    def get(self, memory_id: str) -> Optional[Dict[str, Any]]:
+    def get(self, memory_id: str) -> dict[str, Any] | None:
         try:
             m = self.client.advanced.get(memory_id)
         except NotFoundError:
@@ -230,9 +231,9 @@ class Memory:
             return None
         return self._result(m)
 
-    def _all(self, ids: Dict[str, str], filters: Optional[Dict[str, Any]], limit: Optional[int]) -> List[SmartwareMemory]:
+    def _all(self, ids: dict[str, str], filters: dict[str, Any] | None, limit: int | None) -> list[SmartwareMemory]:
         scope, rest = self._scope(ids, prefix_only=True)
-        out: List[SmartwareMemory] = []
+        out: list[SmartwareMemory] = []
         for m in self.client.advanced.iter_list(scope=scope, kinds=["event"]):  # complete: filtering here cuts nothing
             x = self._owned(m)
             if x is None or not self._keep(m, x, rest, filters):
@@ -242,11 +243,11 @@ class Memory:
                 break
         return out
 
-    def get_all(self, *, user_id: Optional[str] = None, agent_id: Optional[str] = None, run_id: Optional[str] = None,
-                filters: Optional[Dict[str, Any]] = None, limit: int = 100) -> Dict[str, Any]:
+    def get_all(self, *, user_id: str | None = None, agent_id: str | None = None, run_id: str | None = None,
+                filters: dict[str, Any] | None = None, limit: int = 100) -> dict[str, Any]:
         return {"results": [self._result(m) for m in self._all(self._ids(user_id, agent_id, run_id), filters, limit)]}
 
-    def update(self, memory_id: str, data: str) -> Dict[str, Any]:
+    def update(self, memory_id: str, data: str) -> dict[str, Any]:
         if not isinstance(data, str) or not data.strip():
             raise ValueError("data must be non-empty text")
         for attempt in range(3):
@@ -268,28 +269,28 @@ class Memory:
             return {"message": "Memory updated successfully!"}
         raise AssertionError("unreachable")
 
-    def delete(self, memory_id: str) -> Dict[str, Any]:
+    def delete(self, memory_id: str) -> dict[str, Any]:
         m = self.client.advanced.get(memory_id)
         if self._owned(m) is None or m.status != "active":
             raise NotFoundError("not_found", memory_id)
         self.client.forget(memory_id, mode=self.delete_mode, allow_reingest=True, reason="mem0 delete")
         return {"message": "Memory deleted successfully!"}
 
-    def delete_all(self, *, user_id: Optional[str] = None, agent_id: Optional[str] = None,
-                   run_id: Optional[str] = None) -> Dict[str, Any]:
+    def delete_all(self, *, user_id: str | None = None, agent_id: str | None = None,
+                   run_id: str | None = None) -> dict[str, Any]:
         ms = self._all(self._ids(user_id, agent_id, run_id), None, None)
         for i in range(0, len(ms), 100):
             self.client.forget([m.id for m in ms[i:i + 100]], mode=self.delete_mode, allow_reingest=True,
                                reason="mem0 delete_all")
         return {"message": "Memories deleted successfully!"}
 
-    def history(self, memory_id: str) -> List[Dict[str, Any]]:
+    def history(self, memory_id: str) -> list[dict[str, Any]]:
         m = self.client.advanced.get(memory_id)  # raises NotFoundError when you cannot read it
         x = self._owned(m)
         if x is None:
             raise NotFoundError("not_found", memory_id)
         self.client._degraded("mem0.history", ["mem0:history_without_old_text"])
-        events: List[Dict[str, Any]] = []
+        events: list[dict[str, Any]] = []
         for ch in self.client.advanced.changes():
             if ch.get("id") != memory_id:
                 continue

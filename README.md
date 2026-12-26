@@ -112,6 +112,7 @@ bun install --frozen-lockfile --ignore-scripts  # Bun 1.5+
 python3 -m pip install -r requirements-dev.txt  # Python 3.12+ in a virtual environment
 bun run typecheck             # check and build all workspaces
 bun run lint                  # Oxlint, warnings fail the build
+bun run lint:py               # Ruff
 bun test                      # 100+ TypeScript tests
 bun run test:py               # oracle suite, oracle suite against the TS engine, Python client
 bun run check:schemas         # verify the wire schemas

@@ -10,7 +10,6 @@ import threading
 import time
 import unittest
 from pathlib import Path
-from typing import Dict, List, Optional
 
 ROOT = Path(__file__).resolve().parents[3]  # .../smartware
 SMARTWARE_BIN = ROOT / "packages" / "server" / "bin" / "smartware.js"
@@ -20,11 +19,11 @@ BUN = shutil.which("bun") or "bun"
 class SmartwareServer:
     """A server subprocess with its own keys file. ``tokens[name]`` holds each principal's token."""
 
-    def __init__(self, principals: Dict[str, Dict], extra_args: Optional[List[str]] = None,
-                 env: Optional[Dict[str, str]] = None) -> None:
+    def __init__(self, principals: dict[str, dict], extra_args: list[str] | None = None,
+                 env: dict[str, str] | None = None) -> None:
         self.dir = tempfile.mkdtemp(prefix="smartware-pytest-")
         self.keys = os.path.join(self.dir, "keys.json")
-        self.tokens: Dict[str, str] = {}
+        self.tokens: dict[str, str] = {}
         for name, spec in principals.items():
             cmd = [BUN, str(SMARTWARE_BIN), "keys", "add", "--keys", self.keys, "--id", spec.get("id", name),
                    "--tenant", spec.get("tenant", "acme"), "--label", name]
@@ -35,9 +34,9 @@ class SmartwareServer:
         args = [BUN, str(SMARTWARE_BIN), "serve", "--http", "0", "--memory", "--keys", self.keys, "--log-level", "info"]
         self.proc = subprocess.Popen(args + list(extra_args or []), stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
                                      text=True, env={**os.environ, **(env or {})})
-        self.url: Optional[str] = None
+        self.url: str | None = None
         ready = threading.Event()
-        self.log_lines: List[str] = []
+        self.log_lines: list[str] = []
 
         def drain() -> None:  # keep reading so the pipe never fills
             assert self.proc.stderr is not None
@@ -78,8 +77,8 @@ DEFAULT_PRINCIPALS = {
 class ServerTestCase(unittest.TestCase):
     """Each subclass gets its own server, started in setUpClass and stopped in tearDownClass."""
 
-    principals: Dict[str, Dict] = DEFAULT_PRINCIPALS
-    server_args: List[str] = []
+    principals: dict[str, dict] = DEFAULT_PRINCIPALS
+    server_args: list[str] = []
     server: SmartwareServer
 
     @classmethod

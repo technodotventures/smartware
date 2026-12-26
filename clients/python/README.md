@@ -1,7 +1,7 @@
 # smartware-client (Python)
 
-A Python client for the Smartware memory protocol over its HTTP binding (spec 0.1), plus compatibility shims for
-LangGraph, mem0 and Letta. Standard library only, Python 3.10 or later, no dependencies.
+A Python client for the Smartware memory protocol over its HTTP binding (spec 0.1), plus adapters for
+LangGraph, mem0 and Letta. The base client uses only the standard library on Python 3.11+.
 
 ```python
 from smartware_client import SmartwareClient
@@ -162,9 +162,7 @@ store.search(("users", "u1"), query="what coffee?")
 * `ttl` is not supported (`supports_ttl = False`), and `put(..., ttl=...)` raises `NotImplementedError`.
 * A `filter` combined with a `query` is applied after recall (reported as `langgraph:filter_applied_after_recall`).
   A `filter` without a query is applied to the complete namespace listing, so it misses nothing.
-* LangGraph is not imported. If it is installed, `SmartwareStore` subclasses its `BaseStore` and returns its `Item` and
-  `SearchItem`; otherwise the module defines stand-ins with the same fields and operation tuples (`GetOp`,
-  `SearchOp`, `PutOp`, `ListNamespacesOp`, `MatchCondition`).
+* Install `smartware-client[langgraph]` to use the native LangGraph `BaseStore`, `Item`, and `SearchItem` classes.
 
 ### mem0 (`smartware_client.mem0.Memory`, level L2)
 
@@ -180,12 +178,12 @@ m.search("diet", user_id="priya")   # {"results": [{"id", "memory", "hash", "met
 * `user_id`, `agent_id` and `run_id` are scope and filters, never the principal. They become scope segments
   `mem0/user/<id>/agent/<id>/run/<id>`. The principal comes from the API key.
 * **mem0's own REST API checks the API key but not the user**: any key holder can read any user's memories by
-  passing that user's `user_id`. This shim does not repeat that. Records are readable only by the key's principal
+  passing that user's `user_id`. This adapter does not repeat that. Records are readable only by the key's principal
   unless you configure other readers, so passing someone else's `user_id` with your key finds nothing of theirs.
-* What it loses, reported through `on_degraded`: `infer=True` needs an LLM to extract facts, which the shim does not
+* What it loses, reported through `on_degraded`: `infer=True` needs an LLM to extract facts, which the adapter does not
   have, so messages are stored as they are (`mem0:infer_not_supported`; `prompt` and `memory_type` are refused).
   `history` lists add, update and delete events with times but not the old text of an update, because Smartware's upsert
-  replaces content in place and the shim keeps no shadow copies (`mem0:history_without_old_text`). Ids that are not
+  replaces content in place and the adapter keeps no shadow copies (`mem0:history_without_old_text`). Ids that are not
   a scope prefix (for example `agent_id` without `user_id`) are filtered after recall in `search`
   (`mem0:filter_applied_after_recall`); `get_all` and `delete_all` page through the complete scope, so they miss
   nothing.

@@ -25,7 +25,7 @@ jobs:
         with: { bun-version-file: "package.json" }
       - run: bun install --frozen-lockfile --ignore-scripts
       - run: "pip install --only-binary=:all: -r requirements-dev.txt"
-      - run: bun run lint && bun run typecheck
+      - run: bun run lint && bun run lint:py && bun run typecheck
       - name: release gate (lifecycle scripts, dependency allowlist, payload signatures, credentials)
         run: bun tools/release-check.mjs
       - run: bun run check:schemas

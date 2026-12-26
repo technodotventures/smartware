@@ -1,4 +1,4 @@
-"""The LangGraph store shim: put/get/search/delete round trips, namespace isolation, fail-closed audience."""
+"""The LangGraph store: put/get/search/delete round trips, namespace isolation, fail-closed audience."""
 from __future__ import annotations
 
 import asyncio
@@ -6,7 +6,8 @@ import datetime as dt
 import time
 import unittest
 
-from smartware_client.langgraph import GetOp, SmartwareStore, PutOp, SearchOp
+from langgraph.store.base import GetOp, PutOp, SearchOp
+from smartware_client.langgraph import SmartwareStore
 
 from ._server import ServerTestCase
 
@@ -83,6 +84,14 @@ class LangGraphStoreTests(ServerTestCase):
         open_store.put(("wiki",), "wifi", {"text": "Guest wifi password is on the fridge"})
         bob_open = SmartwareStore(self.client("bob"), per_principal_keys=False, scope_root="lg-open")
         self.assertEqual(bob_open.get(("wiki",), "wifi").value["text"], "Guest wifi password is on the fridge")
+
+    def test_empty_and_invalid_pages(self) -> None:
+        self.assertEqual(self.store.search((), query="coffee", limit=0), [])
+        self.assertEqual(self.store.list_namespaces(limit=0), [])
+        with self.assertRaises(ValueError):
+            self.store.search((), offset=-1)
+        with self.assertRaises(ValueError):
+            SmartwareStore(self.client("alice"), scope_root="///")
 
     def test_list_namespaces(self) -> None:
         s = SmartwareStore(self.client("alice"), scope_root="lg-ns")

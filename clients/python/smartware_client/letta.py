@@ -23,7 +23,7 @@ import hashlib
 import json
 import os
 import urllib.parse
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any
 
 from .client import SmartwareClient, _UNSET
 
@@ -46,20 +46,20 @@ def _text(content: Any) -> str:
     return ""
 
 
-def _load(src: Union[str, "os.PathLike[str]", Dict[str, Any]]) -> Dict[str, Any]:
+def _load(src: str | os.PathLike[str] | dict[str, Any]) -> dict[str, Any]:
     if isinstance(src, dict):
         return src
     path = os.fspath(src)
     if os.path.getsize(path) > MAX_FILE_BYTES:
         raise ValueError(f"agent file is over {MAX_FILE_BYTES} bytes")
-    with open(path, "r", encoding="utf-8") as f:
+    with open(path, encoding="utf-8") as f:
         data = json.load(f)
     if not isinstance(data, dict):
         raise ValueError("an agent file is a JSON object")
     return data
 
 
-def _agents(data: Dict[str, Any]) -> Tuple[str, List[Tuple[Dict[str, Any], List[Dict[str, Any]]]]]:
+def _agents(data: dict[str, Any]) -> tuple[str, list[tuple[dict[str, Any], list[dict[str, Any]]]]]:
     """(format, [(agent, blocks)]) for either layout."""
     if isinstance(data.get("agents"), list):
         blocks = {b.get("id"): b for b in data.get("blocks") or [] if isinstance(b, dict)}
@@ -76,7 +76,7 @@ def _agents(data: Dict[str, Any]) -> Tuple[str, List[Tuple[Dict[str, Any], List[
     raise ValueError("not a Letta agent file: expected core_memory/messages or agents/blocks")
 
 
-def _message(m: Dict[str, Any], include_reasoning: bool) -> Tuple[Optional[str], str, str]:
+def _message(m: dict[str, Any], include_reasoning: bool) -> tuple[str | None, str, str]:
     """(text or None to skip, role, skip reason)."""
     role = m.get("role")
     text = _text(m.get("content", m.get("text")))
@@ -123,9 +123,9 @@ def _key(agent_key: str, part: str, payload: Any) -> str:
     return f"letta:{agent_key}:{part}:{digest}"
 
 
-def _write(client: SmartwareClient, mems: List[Dict[str, Any]], agent_key: str, part: str, batch: int,
-           kw: Dict[str, Any]) -> Tuple[List[str], int]:
-    ids: List[str] = []
+def _write(client: SmartwareClient, mems: list[dict[str, Any]], agent_key: str, part: str, batch: int,
+           kw: dict[str, Any]) -> tuple[list[str], int]:
+    ids: list[str] = []
     dedup = 0
     for i in range(0, len(mems), batch):
         chunk = mems[i:i + batch]
@@ -136,13 +136,13 @@ def _write(client: SmartwareClient, mems: List[Dict[str, Any]], agent_key: str, 
     return ids, dedup
 
 
-def import_af(path_or_dict: Union[str, "os.PathLike[str]", Dict[str, Any]], client: SmartwareClient, *,
-              readers: Any = _UNSET, audience: Optional[str] = None, include_reasoning: bool = False,
-              batch_size: int = 100) -> Dict[str, Any]:
+def import_af(path_or_dict: str | os.PathLike[str] | dict[str, Any], client: SmartwareClient, *,
+              readers: Any = _UNSET, audience: str | None = None, include_reasoning: bool = False,
+              batch_size: int = 100) -> dict[str, Any]:
     """Import a Letta agent file. Returns what was written, per agent, and what was skipped and why."""
     data = _load(path_or_dict)
     fmt, agents = _agents(data)
-    kw: Dict[str, Any] = {}
+    kw: dict[str, Any] = {}
     if readers is not _UNSET:
         kw["readers"] = readers
     if audience is not None:
@@ -152,12 +152,12 @@ def import_af(path_or_dict: Union[str, "os.PathLike[str]", Dict[str, Any]], clie
         name = str(agent.get("name") or agent.get("id") or "letta-agent")
         agent_key = _enc(str(agent.get("id") or name))
         scope = f"letta/{_enc(name)}"
-        skipped: Dict[str, int] = {}
+        skipped: dict[str, int] = {}
 
         def skip(reason: str) -> None:
             skipped[reason] = skipped.get(reason, 0) + 1
 
-        profiles: List[Dict[str, Any]] = []
+        profiles: list[dict[str, Any]] = []
         for b in blocks:
             value, label = b.get("value"), b.get("label") or "block"
             if not isinstance(value, str) or not value.strip():
@@ -172,7 +172,7 @@ def import_af(path_or_dict: Union[str, "os.PathLike[str]", Dict[str, Any]], clie
                              "scope": scope, "thread": f"{name}/core-memory",
                              "sources": [{"uri": f"letta-af://{_enc(name)}/blocks/{_enc(label)}"}], "meta": meta})
 
-        events: List[Dict[str, Any]] = []
+        events: list[dict[str, Any]] = []
         for n, m in enumerate(agent.get("messages") or []):
             if not isinstance(m, dict):
                 continue
@@ -180,7 +180,7 @@ def import_af(path_or_dict: Union[str, "os.PathLike[str]", Dict[str, Any]], clie
             if text is None:
                 skip(reason)
                 continue
-            ev: Dict[str, Any] = {"kind": "event", "origin": "imported", "content": text, "role": role,
+            ev: dict[str, Any] = {"kind": "event", "origin": "imported", "content": text, "role": role,
                                   "actor": name if role == "assistant" else (m.get("name") or "user"),
                                   "thread": name, "seq": n, "scope": scope,
                                   "sources": [{"uri": f"letta-af://{_enc(name)}/messages/{_enc(m.get('id') or n)}"}],
@@ -191,7 +191,7 @@ def import_af(path_or_dict: Union[str, "os.PathLike[str]", Dict[str, Any]], clie
                 ev["event_time"] = m["created_at"]
             events.append(ev)
 
-        docs: List[Dict[str, Any]] = []
+        docs: list[dict[str, Any]] = []
         passages = list(agent.get("passages") or []) + list(agent.get("archival_memory") or [])
         if agent is not data:  # multi-entity layout: top-level passages name their agent
             passages += [x for x in data.get("passages") or []
@@ -201,7 +201,7 @@ def import_af(path_or_dict: Union[str, "os.PathLike[str]", Dict[str, Any]], clie
             if not isinstance(text, str) or not text.strip():
                 skip("empty_passages")
                 continue
-            d: Dict[str, Any] = {"kind": "document", "origin": "imported", "content": text, "scope": scope,
+            d: dict[str, Any] = {"kind": "document", "origin": "imported", "content": text, "scope": scope,
                                  "thread": f"{name}/archival",
                                  "sources": [{"uri": f"letta-af://{_enc(name)}/passages/"
                                                      f"{_enc((p.get('id') if isinstance(p, dict) else None) or n)}"}],
