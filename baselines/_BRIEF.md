@@ -1,11 +1,10 @@
 # Brief: implement your project's LLM-free retrieval baseline
 
-Harness lives in /home/claude/mp/smartware (Python 3.13, numpy/scipy/sklearn/networkx available, no network, no pip installs).
+Run from the repository root with the benchmark dependencies installed. Use local data only.
 Read these first: bench/system.py (System/Item interface), bench/encoders.py (shared BM25 + dense embedder),
 smartware/text.py (shared tokeniser/stemmer/token counter), bench/data.py (Turn/Corpus/Query), baselines/reference.py (tiny example).
 
-Write ONE file, baselines/<module>.py, defining the class named in your message. Implement section 13 of your own report
-(/home/claude/mp/reports/<slug>.md) as faithfully as possible. Rules:
+Write ONE file, baselines/<module>.py, defining the class named in your message. Implement the retrieval recipe from section 13 of your project report as faithfully as possible. Rules:
 1. Faithful, not improved. Use the project's real constants (k, RRF constants, weights, thresholds, decay, chunk sizes,
    expansion rules). Where the project ships several modes, use the strongest one it ships by default that does not need
    an LLM or paid reranker. If your recipe has a "fixed/upgraded" variant, it may exist as an option but must NOT be the default.
@@ -22,7 +21,7 @@ Write ONE file, baselines/<module>.py, defining the class named in your message.
 6. You may use q.time (the question's timestamp) only where the project uses a "now"; note that several projects use
    wall-clock now: in that case use q.time (the benchmark's "now"), and say so.
 7. Do NOT run bench.run and do NOT compute recall/accuracy on any split. The only allowed check is:
-     cd /home/claude/mp/smartware && python3 -m bench.smoke <system-name>
+     python3 -m bench.smoke <system-name>
    which prints no scores. It must pass and stay under ~2 s per query.
 8. Put a module docstring listing: what is faithful, what is approximated, parameters, and any deliberate deviations.
    Also set class attributes name="<system-name>", family="<one of: memory-sdk | company-brain | personal-brain |

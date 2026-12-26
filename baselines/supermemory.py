@@ -1,7 +1,5 @@
 """Supermemory (supermemoryai/supermemory @3535ff7): LLM-free retrieval baseline.
 
-This implements section 13 of /home/claude/mp/reports/supermemory.md.
-
 The engine is closed. The public repo has only clients, the MCP proxy, zod schemas and docs. So this baseline
 reproduces:
   - the documented API behaviour;

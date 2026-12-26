@@ -1,7 +1,5 @@
 """Graphiti (getzep/graphiti v0.30.2) LLM-free retrieval baseline.
 
-Implements section 13 of /home/claude/mp/reports/graphiti.md.
-
 Default mode reproduces ``Graphiti.search(query, num_results=k)`` (graphiti.py:1653), the path used by
 the MCP tool ``search_memory_facts`` and REST ``/search``: recipe ``EDGE_HYBRID_SEARCH_RRF`` =
 edge (fact) BM25 + edge cosine, fused by RRF, top ``limit`` facts. Graphiti's ``search_`` default

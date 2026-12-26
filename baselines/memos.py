@@ -1,6 +1,6 @@
 """MemOS (MemTensor/MemOS, commit a7367d07, "MemOS 2.0") LLM-free retrieval baseline.
 
-Implements section 13 of /home/claude/mp/reports/memos.md. It reproduces the DEFAULT server search
+Reproduces the default server search
 (POST /product/search with mode="fast", dedup="mmr", relativity=0.45, rerank=True, which is what the
 project's own LoCoMo/LongMemEval harness calls with SEARCH_MODE=fast). The search runs over the memories
 that MemOS stores WITHOUT an LLM: the fast-mode "raw window" items written synchronously by add() before the

@@ -1,6 +1,6 @@
 """Letta (letta-ai/letta archive @56ba9c2 + letta-ai/letta-code @4b028fa) LLM-free retrieval baseline.
 
-Implements section 13 of /home/claude/mp/reports/letta.md. The default is the Letta Cloud hybrid configuration,
+The default is the Letta Cloud hybrid configuration,
 Letta's strongest shipped search: recall over the message log via Turbopuffer vector ANN + BM25 fused by RRF.
 That is what ``conversation_search`` (archive) and the letta-code recall subagent's ``letta messages search``
 hit on Cloud. This is followed by the recall subagent's "needle + expand" step and the in-context tail.

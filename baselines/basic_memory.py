@@ -1,6 +1,6 @@
 """Basic Memory (basicmachines-co/basic-memory, HEAD 53d1c46, v0.23.x/0.24.0) LLM-free retrieval baseline.
 
-Implements section 13 of /home/claude/mp/reports/basic-memory.md: ``search_notes(search_type="hybrid")`` with
+Implements ``search_notes(search_type="hybrid")`` with
 reranking off, over corpora ingested the way Basic Memory's own benchmark harness ingests conversations
 (benchmarks/src/basic_memory_benchmarks/converters/locomo_to_corpus.py, longmemeval_to_corpus.py).
 

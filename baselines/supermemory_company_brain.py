@@ -1,6 +1,6 @@
 """Supermemory Company Brain (supermemoryai/company-brain @ef8a45e): LLM-free retrieval baseline.
 
-This implements section 13 of /home/claude/mp/reports/supermemory-company-brain.md. Company Brain stores all memory
+Company Brain stores all memory
 in the hosted supermemory API. The repo decides only:
   - what is written (curated per-batch documents, each tagged and prefixed with ``DOCUMENT_DATE``);
   - which containers are read;

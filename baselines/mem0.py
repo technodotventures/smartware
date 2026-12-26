@@ -1,6 +1,6 @@
 """mem0 (mem0ai/mem0, mem0ai 2.2.1, commit d62ce07) LLM-free retrieval baseline.
 
-Implements section 13 of /home/claude/mp/reports/mem0.md. That section reproduces ``Memory.search`` (OSS, V3
+Reproduces ``Memory.search`` (OSS, V3
 pipeline; mem0/memory/main.py:1393-1827, mem0/utils/scoring.py) over memory units built the way ``add()`` would
 build them without its LLM. The default is the FAITHFUL dense-pool variant.
 

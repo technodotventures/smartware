@@ -1,6 +1,6 @@
 """GBrain (garrytan/gbrain v0.60.102.0, commit 5b58910) LLM-free retrieval baseline.
 
-Implements section 13 of /home/claude/mp/reports/gbrain.md. The configuration is the `balanced` search mode
+The configuration is the `balanced` search mode
 (the shipped default) with the cross-encoder reranker OFF and no LLM query expansion. This is the like-for-like
 "A1" row of GBrain's own LongMemEval receipt. Results are delivered the way the agent-facing `search`
 operation delivers them (evidence delivery `return_unit=auto`).
