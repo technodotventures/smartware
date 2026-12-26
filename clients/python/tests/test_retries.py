@@ -7,7 +7,7 @@ import threading
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from smartware_client import SmartwareClient, RateLimitedError, TransportError, UnavailableError
+from smartware_client import SmartwareClient, SmartwareError, RateLimitedError, TransportError, UnavailableError
 
 from ._server import ServerTestCase
 
@@ -18,6 +18,8 @@ class _Stub:
     def __init__(self) -> None:
         self.counts: dict[str, int] = {}
         self.fail: dict[str, int] = {}
+        self.redirect = False
+        self.invalid = False
         self.bodies: list[dict] = []
         stub = self
 
@@ -31,6 +33,11 @@ class _Stub:
                 if n:
                     stub.bodies.append(json.loads(self.rfile.read(n)))
                 stub.counts[verb] = stub.counts.get(verb, 0) + 1
+                if stub.redirect and verb == "whoami":
+                    self.send_response(302)
+                    self.send_header("Location", "/redirected")
+                    self.end_headers()
+                    return
                 if stub.fail.get(verb, 0) != 0:
                     stub.fail[verb] -= 1
                     body = {"error": {"code": "unavailable", "message": "try later", "details": {}}}
@@ -45,7 +52,7 @@ class _Stub:
                 else:
                     body, status = {"ids": ["x"], "replayed": False, "stage": "indexed", "degraded": [],
                                     "request_id": "r"}, 200
-                data = json.dumps(body).encode()
+                data = b"[]" if stub.invalid else json.dumps(body).encode()
                 self.send_response(status)
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(data)))
@@ -70,10 +77,19 @@ def _client(url: str, retries: int = 3, **kw) -> SmartwareClient:
     return c
 
 
-class StubRetryTests(ServerTestCase):
-    """Uses an in-process stub for exact request counts (the class still owns a real server, unused here)."""
+class StubRetryTests(unittest.TestCase):
+    def test_gateway_redirects_are_never_followed(self) -> None:
+        self.stub.redirect = True
+        with self.assertRaises(SmartwareError) as error:
+            _client(self.stub.url).advanced.whoami()
+        self.assertEqual(error.exception.status, 302)
+        self.assertEqual(self.stub.counts, {"whoami": 1})
 
-    principals = {"alice": {"tenant": "acme"}}
+    def test_invalid_success_response_is_an_error(self) -> None:
+        self.stub.invalid = True
+        with self.assertRaises(TransportError):
+            _client(self.stub.url).remember("test", audience="tenant")
+        self.assertEqual(self.stub.counts, {"remember": 1})
 
     def setUp(self) -> None:
         self.stub = _Stub()

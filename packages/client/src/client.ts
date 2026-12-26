@@ -31,7 +31,7 @@ export interface ClientOptions {
   /** Called with degraded[] whenever a response carries any. Default: console.warn once per distinct value,
    * naming the value only, never memory content. */
   onDegraded?: (values: string[], info: DegradedInfo) => void;
-  /** Extra attempts after a 429, a 503 or a network error. Only reads and writes with an idempotency key are
+  /** Extra attempts after 429, 502, 503, 504 or a network error. Only reads and writes with an idempotency key are
    * retried. Default 2. */
   retries?: number;
   /** Base delay for jittered exponential backoff, in ms. Default 200. */
@@ -68,6 +68,15 @@ export interface MemoryApi {
   profile(opts: ProfileOptions): Promise<ProfilePack>;
   /** Report degraded[] values that did not come from a response (for example an adapter that cannot carry as_of). */
   reportDegraded(values: string[], source: string): void;
+}
+
+const RETRY_STATUSES = new Set([429, 502, 503, 504]);
+
+function segment(value: string): string {
+  if (typeof value !== "string" || !value || value === "." || value === "..") {
+    throw new SmartwareError("invalid_parameter", "invalid URL path segment");
+  }
+  return encodeURIComponent(value);
 }
 
 const DEFAULT_RECALL_BUDGET = 2000;
@@ -112,8 +121,8 @@ export class SmartwareClient implements MemoryApi {
   /** Verbs most applications never need directly. */
   readonly advanced: AdvancedApi;
   private readonly shared: Shared;
-  private readonly token?: string;
-  private readonly getTokenFn?: () => string | Promise<string>;
+  readonly #token?: string;
+  readonly #getTokenFn?: () => string | Promise<string>;
   private readonly configuredTenant?: string;
   private meP: Promise<Whoami> | null = null;
 
@@ -124,25 +133,35 @@ export class SmartwareClient implements MemoryApi {
     if (!opts || typeof opts.url !== "string" || !opts.url) throw new SmartwareError("invalid_parameter", "url is required");
     if (opts.token === undefined && opts.getToken === undefined) throw new SmartwareError("invalid_parameter", "token or getToken is required");
     if (opts.token !== undefined && opts.getToken !== undefined) throw new SmartwareError("invalid_parameter", "pass token or getToken, not both");
+    const url = URL.parse(opts.url);
+    if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+      throw new SmartwareError("invalid_parameter", "expected an HTTP(S) base URL without credentials, query or fragment");
+    }
+    for (const key of ["retries", "retryDelayMs", "maxRetryDelayMs", "timeoutMs"] as const) {
+      const value = opts[key];
+      if (value !== undefined && (!Number.isSafeInteger(value) || value < (key === "timeoutMs" ? 1 : 0) || value > 2_147_483_647)) {
+        throw new SmartwareError("invalid_parameter", "invalid " + key);
+      }
+    }
     const f = opts.fetch ?? (globalThis.fetch as FetchLike | undefined);
     if (!f) throw new SmartwareError("invalid_parameter", "no fetch implementation available");
     let end = opts.url.length;
     while (end && opts.url[end - 1] === "/") end--;
     this.shared = shared ?? {
       url: opts.url.slice(0, end), fetch: f, onDegraded: opts.onDegraded ?? defaultOnDegraded(),
-      retries: Math.max(0, Math.trunc(opts.retries ?? 2)), retryDelayMs: opts.retryDelayMs ?? 200,
+      retries: opts.retries ?? 2, retryDelayMs: opts.retryDelayMs ?? 200,
       maxRetryDelayMs: opts.maxRetryDelayMs ?? 5000, timeoutMs: opts.timeoutMs ?? 30_000,
     };
-    this.token = opts.token;
-    this.getTokenFn = opts.getToken;
+    this.#token = opts.token;
+    this.#getTokenFn = opts.getToken;
     this.configuredTenant = opts.tenant;
     this.advanced = new AdvancedApi(this);
   }
 
   // ------------------------------------------------------------ transport
   private async bearer(): Promise<string> {
-    const t = this.token ?? (await this.getTokenFn!());
-    if (typeof t !== "string" || !t) throw new SmartwareError("unauthorized", "getToken returned no token");
+    const t = this.#token ?? (await this.#getTokenFn!());
+    if (typeof t !== "string" || !/^[!-~]+$/.test(t)) throw new SmartwareError("unauthorized", "expected a non-empty bearer token without whitespace");
     return t;
   }
 
@@ -166,7 +185,7 @@ export class SmartwareClient implements MemoryApi {
 
   /** @internal */
   async request<T>(method: "GET" | "POST" | "DELETE", path: string, o: RequestOptions): Promise<T> {
-    const route = path === "whoami" ? path : `${encodeURIComponent(await this.tenant())}/${path}`;
+    const route = path === "whoami" ? path : `${segment(await this.tenant())}/${path}`;
     let url = `${this.shared.url}/v1/${route}`;
     if (o.query) {
       const qs = new URLSearchParams();
@@ -180,26 +199,27 @@ export class SmartwareClient implements MemoryApi {
       const headers: Record<string, string> = { authorization: `Bearer ${await this.bearer()}`, accept: "application/json" };
       if (payload !== undefined) headers["content-type"] = "application/json";
       let res: Response;
+      let text: string;
       try {
-        res = await S.fetch(url, { method, headers, body: payload, signal: AbortSignal.timeout(S.timeoutMs) });
+        res = await S.fetch(url, { method, headers, body: payload, signal: AbortSignal.timeout(S.timeoutMs), redirect: "manual" });
+        if (RETRY_STATUSES.has(res.status) && o.retry && attempt < S.retries) {
+          await res.body?.cancel().catch(() => undefined);
+          await sleep(this.backoff(attempt, res.headers.get("retry-after")));
+          continue;
+        }
+        text = await res.text();
       } catch (e) {
         // The request may or may not have reached the gateway: only safe requests go again.
         if (o.retry && attempt < S.retries) { await sleep(this.backoff(attempt)); continue; }
         const timeout = (e as Error)?.name === "TimeoutError";
         throw new SmartwareError("network", timeout ? `${o.verb}: timed out` : `${o.verb}: network error`, 0);
       }
-      if ((res.status === 429 || res.status === 503) && o.retry && attempt < S.retries) {
-        await res.body?.cancel().catch(() => undefined);
-        await sleep(this.backoff(attempt, res.headers.get("retry-after")));
-        continue;
-      }
-      const text = await res.text();
       let body: unknown = undefined;
       if (text) { try { body = JSON.parse(text); } catch { body = undefined; } }
       const rid = res.headers.get("x-request-id") ?? undefined;
       if (!res.ok) throw SmartwareError.fromResponse(res.status, body, rid);
-      if (body === undefined || body === null || typeof body !== "object") {
-        throw new SmartwareError("internal", `${o.verb}: response is not JSON`, res.status, {}, rid);
+      if (!body || typeof body !== "object" || Array.isArray(body)) {
+        throw new SmartwareError("internal", `${o.verb}: expected a JSON object`, res.status, {}, rid);
       }
       const deg = (body as Json).degraded;
       if (Array.isArray(deg) && deg.length) this.reportDegraded(deg.map(String), o.verb);
@@ -346,7 +366,7 @@ export class SmartwareClient implements MemoryApi {
 }
 
 /** meta keys the engine derives from content on write. */
-export const ENGINE_DERIVED_META: ReadonlySet<string> = new Set(["entities", "time_refs"]);
+const ENGINE_DERIVED_META: ReadonlySet<string> = new Set(["entities", "time_refs"]);
 
 const INPUT_KEYS = ["id", "kind", "content", "claim", "scope", "writers", "actor", "origin", "thread", "seq", "event_time",
   "valid_from", "valid_to", "expires_at", "sources", "derived_from", "labels", "load", "confidence", "support", "meta"] as const;
@@ -360,7 +380,7 @@ function recordToInput(rec: Memory, readers: string[]): MemoryInput {
   }
   if (rec.role) out.role = rec.role;
   if (out.meta) { // entities and time_refs are derived by the engine; the server rejects them on input
-    const meta: Json = {};
+    const meta: Json = Object.create(null);
     for (const [k, v] of Object.entries(out.meta as Json)) if (!ENGINE_DERIVED_META.has(k) && !k.startsWith("_")) meta[k] = v;
     out.meta = meta;
   }
@@ -426,11 +446,12 @@ export class RunClient implements MemoryApi {
 
 /** Verbs for tools, operators and adapters. */
 export class AdvancedApi {
-  constructor(private readonly c: SmartwareClient) {}
+  readonly #client: SmartwareClient;
+  constructor(client: SmartwareClient) { this.#client = client; }
 
   /** One record by id. Throws SmartwareError not_found when it is absent or you may not read it (they look the same). */
   get(id: string): Promise<Memory> {
-    return this.c.request<Memory>("GET", `memories/${encodeURIComponent(id)}`, { retry: true, verb: "get" });
+    return this.#client.request<Memory>("GET", `memories/${segment(id)}`, { retry: true, verb: "get" });
   }
 
   /** Several records by id; missing or unreadable ids are listed in not_found. */
@@ -444,7 +465,7 @@ export class AdvancedApi {
 
   /** One page of admissible records, newest first (extension x-list). */
   list(opts: ListOptions = {}): Promise<ListPage> {
-    return this.c.request<ListPage>("GET", "memories", { retry: true, verb: "list", query: {
+    return this.#client.request<ListPage>("GET", "memories", { retry: true, verb: "list", query: {
       kind: opts.kinds?.length ? opts.kinds.join(",") : undefined, thread: opts.thread, scope: opts.scope,
       limit: opts.limit, cursor: opts.cursor } });
   }
@@ -465,45 +486,45 @@ export class AdvancedApi {
   }
 
   neighbours(id: string, opts: { before?: number; after?: number } = {}): Promise<UnitsResponse> {
-    return this.c.request<UnitsResponse>("GET", `memories/${encodeURIComponent(id)}/neighbours`, { retry: true, verb: "neighbours",
+    return this.#client.request<UnitsResponse>("GET", `memories/${segment(id)}/neighbours`, { retry: true, verb: "neighbours",
       query: { before: opts.before, after: opts.after } });
   }
 
   thread(thread: string): Promise<UnitsResponse> {
-    return this.c.request<UnitsResponse>("GET", `threads/${encodeURIComponent(thread)}/neighbours`, { retry: true, verb: "thread" });
+    return this.#client.request<UnitsResponse>("GET", `threads/${segment(thread)}/neighbours`, { retry: true, verb: "thread" });
   }
 
   link(req: LinkRequest): Promise<Envelope & { id: string }> {
-    return this.c.request("POST", "link", { body: req, retry: false, verb: "link" });
+    return this.#client.request("POST", "link", { body: req, retry: false, verb: "link" });
   }
 
   unlink(edgeId: string): Promise<Envelope & { id: string; removed: boolean }> {
-    return this.c.request("DELETE", `edges/${encodeURIComponent(edgeId)}`, { retry: false, verb: "unlink" });
+    return this.#client.request("DELETE", `edges/${segment(edgeId)}`, { retry: false, verb: "unlink" });
   }
 
   async edges(id: string): Promise<Edge[]> {
-    return (await this.c.request<{ edges: Edge[] }>("GET", `memories/${encodeURIComponent(id)}/edges`, { retry: true, verb: "edges" })).edges;
+    return (await this.#client.request<{ edges: Edge[] }>("GET", `memories/${segment(id)}/edges`, { retry: true, verb: "edges" })).edges;
   }
 
   feedback(req: FeedbackRequest): Promise<Envelope & { recorded: boolean; rule_candidate?: string }> {
-    return this.c.request("POST", "feedback", { body: req, retry: false, verb: "feedback" });
+    return this.#client.request("POST", "feedback", { body: req, retry: false, verb: "feedback" });
   }
 
   approve(id: string): Promise<Envelope & { id: string; status: string; version: number }> {
-    return this.c.request("POST", `memories/${encodeURIComponent(id)}/approve`, { retry: false, verb: "approve" });
+    return this.#client.request("POST", `memories/${segment(id)}/approve`, { retry: false, verb: "approve" });
   }
 
   reflect(req: ReflectRequest = {}): Promise<JobResponse> {
-    return this.c.request("POST", "reflect", { body: req, retry: false, verb: "reflect" });
+    return this.#client.request("POST", "reflect", { body: req, retry: false, verb: "reflect" });
   }
 
   job(id: string): Promise<JobResponse> {
-    return this.c.request("GET", `jobs/${encodeURIComponent(id)}`, { retry: true, verb: "job" });
+    return this.#client.request("GET", `jobs/${segment(id)}`, { retry: true, verb: "job" });
   }
 
   /** One page of the change feed (only changes to records you can read). */
   changesPage(cursor = 0, limit?: number): Promise<ChangesResponse> {
-    return this.c.request("GET", "changes", { retry: true, verb: "changes", query: { cursor, limit } });
+    return this.#client.request("GET", "changes", { retry: true, verb: "changes", query: { cursor, limit } });
   }
 
   /** Changes from `cursor`, following the feed. Stops at the end unless `follow` is set, in which case it polls
@@ -513,7 +534,10 @@ export class AdvancedApi {
     for (;;) {
       if (opts.signal?.aborted) return;
       const page = await this.changesPage(cursor, opts.limit);
-      for (const c of page.changes) yield c;
+      for (const c of page.changes) {
+        if (opts.signal?.aborted) return;
+        yield c;
+      }
       const moved = page.cursor !== cursor;
       cursor = page.cursor;
       if (moved) continue;
@@ -523,25 +547,25 @@ export class AdvancedApi {
   }
 
   export(): Promise<Bundle> {
-    return this.c.request("GET", "export", { retry: true, verb: "export" });
+    return this.#client.request("GET", "export", { retry: true, verb: "export" });
   }
 
   /** Tenant administrators only (M71). */
   import(bundle: Bundle): Promise<Envelope & { imported: number; id_map: Record<string, string> }> {
-    return this.c.request("POST", "import", { body: bundle, retry: false, verb: "import" });
+    return this.#client.request("POST", "import", { body: bundle, retry: false, verb: "import" });
   }
 
   capabilities(): Promise<Capabilities> {
-    return this.c.request("GET", "capabilities", { retry: true, verb: "capabilities" });
+    return this.#client.request("GET", "capabilities", { retry: true, verb: "capabilities" });
   }
 
   /** Who the token resolves to (always asks the gateway). */
   whoami(): Promise<Whoami> {
-    return this.c.request("GET", "whoami", { retry: true, verb: "whoami" });
+    return this.#client.request("GET", "whoami", { retry: true, verb: "whoami" });
   }
 
   /** The audit log (auditor role). */
   audit(): Promise<Envelope & { entries: Json[] }> {
-    return this.c.request("GET", "audit", { retry: true, verb: "audit" });
+    return this.#client.request("GET", "audit", { retry: true, verb: "audit" });
   }
 }

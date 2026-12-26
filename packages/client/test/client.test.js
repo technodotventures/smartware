@@ -306,3 +306,38 @@ test("coarse as_of means the end of the stated period", async () => {
   assert.equal(asOfTime(new Date("2024-05-12T08:00:00Z")), "2024-05-12T08:00:00.000Z");
   assert.throws(() => asOfTime("2024-13"), SmartwareError);
 });
+
+test("broken response streams and gateway timeouts retry only safe requests", async () => {
+  const calls = [];
+  const fetch = async (_url, init) => {
+    assert.equal(init.redirect, "manual");
+    calls.push(init.method);
+    if (calls.length === 1) return new Response(null, { status: 504 });
+    if (calls.length === 3) return Response.json({ items: [] });
+    return new Response(new ReadableStream({ start(c) { c.error(new Error("dropped connection")); } }));
+  };
+  const client = new SmartwareClient({ url: srv.url, tenant: "acme", token: "private-key", retryDelayMs: 0, fetch });
+  assert.doesNotMatch(JSON.stringify(client), /private-key/);
+  assert.deepEqual(await client.recall("read"), { items: [] });
+  await assert.rejects(client.remember("write", { audience: "tenant" }), (e) => e instanceof SmartwareError && e.code === "network");
+  assert.equal(calls.length, 4);
+});
+
+test("invalid client settings and path segments never reach fetch", async () => {
+  const opts = { url: srv.url, tenant: "acme", token: "t" };
+  for (const invalid of [{ retries: Infinity }, { timeoutMs: -1 }, { url: "https://user:pass@example.com" }]) {
+    assert.throws(() => new SmartwareClient({ ...opts, ...invalid }), SmartwareError);
+  }
+  const client = new SmartwareClient(opts);
+  for (const id of ["", ".", ".."]) assert.throws(() => client.advanced.get(id), SmartwareError);
+});
+
+test("cancelling a change feed stops the current page immediately", async () => {
+  const controller = new AbortController();
+  const client = new SmartwareClient({ url: srv.url, tenant: "acme", token: "t",
+    fetch: async () => Response.json({ changes: [{ cursor: 1 }, { cursor: 2 }], cursor: 2 }) });
+  const feed = client.advanced.changes({ signal: controller.signal });
+  assert.equal((await feed.next()).done, false);
+  controller.abort();
+  assert.equal((await feed.next()).done, true);
+});

@@ -7,7 +7,6 @@ import shutil
 import subprocess
 import tempfile
 import threading
-import time
 import unittest
 from pathlib import Path
 
@@ -93,12 +92,3 @@ class ServerTestCase(unittest.TestCase):
     def client(cls, name: str, **kw):
         from smartware_client import SmartwareClient
         return SmartwareClient(cls.server.url, token=cls.server.tokens[name], **kw)
-
-
-def wait_until(pred, timeout: float = 5.0, every: float = 0.05) -> bool:
-    end = time.time() + timeout
-    while time.time() < end:
-        if pred():
-            return True
-        time.sleep(every)
-    return pred()

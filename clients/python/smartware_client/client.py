@@ -103,7 +103,9 @@ def utc_now() -> str:
 
 
 def _seg(s: str) -> str:
-    return urllib.parse.quote(str(s), safe="")
+    if not isinstance(s, str) or s in ("", ".", ".."):
+        raise ValueError("invalid URL path segment")
+    return urllib.parse.quote(s, safe="")
 
 
 def _default_degraded(verb: str, degraded: list[str]) -> None:
@@ -174,14 +176,12 @@ class SmartwareClient:
 
     # ------------------------------------------------------------------ plumbing
     def _call(self, method: str, segs: Sequence[str], verb: str, *, body: Any = None,
-              query: dict[str, Any] | None = None, retry: bool = False,
-              headers: dict[str, str] | None = None) -> Json:
+              query: dict[str, Any] | None = None, retry: bool = False) -> Json:
         path = "/v1/whoami" if segs == ["whoami"] else "/v1/" + _seg(self.tenant) + "/" + "/".join(_seg(s) for s in segs)
-        out, _ = self._t.request(method, path, verb=verb, body=body, query=query, retry=retry, headers=headers)
-        if isinstance(out, dict):
-            deg = out.get("degraded")
-            if isinstance(deg, list) and deg:
-                self._degraded(verb, [str(x) for x in deg])
+        out = self._t.request(method, path, verb=verb, body=body, query=query, retry=retry)
+        deg = out.get("degraded")
+        if isinstance(deg, list) and deg:
+            self._degraded(verb, [str(x) for x in deg])
         return out
 
     def _degraded(self, verb: str, degraded: list[str]) -> None:
