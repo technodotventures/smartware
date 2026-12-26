@@ -9,11 +9,13 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { existsSync } from "node:fs";
-import { chatModelFrom, chooseRanker, loadEncoder, PgStore, Principal, Service, SqliteStore, type Store } from "@technodotventures/smartware-core";
+import { chatModelFrom, chooseRanker, listReview, loadEncoder, PgStore, Principal, restoreReview, reviewMemories,
+  Service, SqliteStore, type Store } from "@technodotventures/smartware-core";
 import { Authenticator, JwtVerifier, KeyStore } from "./auth.js";
 import { Gateway } from "./http.js";
 import { McpServer, type McpOptions, type Subscription, stdioPrincipal } from "./mcp.js";
 import { Log } from "./log.js";
+import { startReview } from "./review.js";
 
 export const VERSION = "2.0.0";
 
@@ -23,7 +25,7 @@ export function parseFlags(argv: string[]): { pos: string[]; f: Flags } {
   const pos: string[] = [];
   const f: Flags = Object.create(null);
   const switches = new Set(["dev", "read-only", "no-secret-scan", "no-preload", "preload", "version", "help", "memory",
-    "render", "no-audit", "self", "setup", "require-scopes", "include-reasoning"]);
+    "render", "no-audit", "self", "setup", "require-scopes", "include-reasoning", "append-only-events", "apply", "history"]);
   const repeatable = new Set(["groups", "tools", "write-scope", "allowed-origin", "oidc-audience", "token", "only"]);
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i]!;
@@ -46,7 +48,9 @@ export function parseFlags(argv: string[]): { pos: string[]; f: Flags } {
   const store = "store node-id node-url lease-s pool";
   const engine = `${store} encoder ranker no-secret-scan`;
   const flags: Record<string, string> = {
-    serve: `${engine} memory idle-tenant-s tools default-readers rules extract-model extract-key-env extract-body` +
+    review: `${store} tenant as scope apply history restore`,
+    serve: `${engine} memory idle-tenant-s tools default-readers rules extract-model extract-key-env extract-body append-only-events` +
+      " review-minutes review-tenant review-as review-scope" +
       (f.http === undefined ? "" : " http host keys oidc-issuer oidc-audience jwks public-url principal-claim groups-claim tenant-claim" +
         " default-tenant require-scopes dev rate membership membership-connector membership-tenant allowed-origin metrics-token-env preload no-preload"),
     keys: pos[1] === "add" ? "keys id tenant groups write-scope read-only label" : pos[1] === "revoke" ? "keys id label tenant" : "keys",
@@ -93,6 +97,7 @@ function buildService(f: Flags, log: Log): Service {
   }
   const model = spec ? chatModelFrom(spec, process.env[keyEnv], extraBody) : undefined;
   return new Service(enc, { params, store: openStore(f), rankerName: name, notes, secretScan: f["no-secret-scan"] !== true,
+    appendOnlyEvents: f["append-only-events"] === true,
     idleTenantMs: f["idle-tenant-s"] !== undefined ? Number(f["idle-tenant-s"]) * 1000 : undefined, ...(model ? { model } : {}) });
 }
 
@@ -116,7 +121,7 @@ function mcpOptions(f: Flags): McpOptions {
     defaultReaders: readers === "self" || readers === "tenant" ? readers : list(f, "default-readers") };
 }
 
-async function serveStdio(svc: Service, f: Flags, log: Log) {
+async function serveStdio(svc: Service, f: Flags, log: Log, stopReview: () => Promise<void>) {
   const pr = stdioPrincipal(process.env);
   const out = (m: unknown) => process.stdout.write(JSON.stringify(m) + "\n");
   const server = new McpServer(svc, pr, mcpOptions(f));
@@ -140,11 +145,12 @@ async function serveStdio(svc: Service, f: Flags, log: Log) {
     }
     for (const sub of subscriptions.values()) out(sub.complete);
   } finally {
+    await stopReview();
     await svc.close();
   }
 }
 
-async function serveHttp(svc: Service, f: Flags, log: Log) {
+async function serveHttp(svc: Service, f: Flags, log: Log, stopReview: () => Promise<void>) {
   const keys = new KeyStore(s(f, "keys", process.env.SMARTWARE_KEYS) ?? null);
   const issuer = s(f, "oidc-issuer", process.env.SMARTWARE_OIDC_ISSUER);
   const port = Number(f.http);
@@ -190,7 +196,7 @@ async function serveHttp(svc: Service, f: Flags, log: Log) {
     void svc.preload((t, ms) => log.info("tenant warmed", { tenant: t, ms })).catch((e) => log.warn("preload failed", { err: String(e) }));
   }
   log.info("smartware http ready", { url: gw.url, mcp: `${gw.url}/mcp`, store: svc.store?.location ?? "(memory)", auth: [keys.size ? "keys" : "", jwt ? "oidc" : "", dev ? "dev" : ""].filter(Boolean) });
-  const stop = async () => { log.info("shutting down"); await gw.close(); await svc.close(); process.exit(0); };
+  const stop = async () => { log.info("shutting down"); await gw.close(); await stopReview(); await svc.close(); process.exit(0); };
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
 }
@@ -198,7 +204,8 @@ async function serveHttp(svc: Service, f: Flags, log: Log) {
 const HELP = `smartware ${VERSION}: the Smartware memory kit
 
   smartware serve [--store <db>] [--encoder hashing|sif:<file.swenc>|openai:<model>:<dim>] [--ranker auto|smartware-linear-1|smartware-rrf-1]
-            [--tools safe|full,...] [--default-readers self|tenant|<tokens>] [--rules draft|user-stated]
+            [--tools safe|full,...] [--default-readers self|tenant|<tokens>] [--rules draft|user-stated] [--append-only-events]
+            [--review-minutes <n> --review-tenant <tenant> --review-as <principal> [--review-scope <path>]]
             [--extract-model openai:<model>@<base-url> [--extract-key-env SMARTWARE_MODEL_KEY] [--extract-body '<json>']]
       MCP over stdio. Principal from SMARTWARE_PRINCIPAL / SMARTWARE_GROUPS / SMARTWARE_TENANT.
 
@@ -212,6 +219,8 @@ const HELP = `smartware ${VERSION}: the Smartware memory kit
       [--lease-s 30] [--idle-tenant-s 600] [--pool 4] [--preload]
       Smartware HTTP binding at /v1/<tenant>/... and MCP Streamable HTTP at /mcp, on one port.
 
+  smartware review --tenant <tenant> --as <principal> [--store <db>] [--scope <path>] [--apply | --history | --restore <id>]
+      Preview by default. Apply to merge duplicates, trim repeated lines and link related notes. Undo lasts up to 30 days.
   smartware keys add --keys <keys.json> --id <principal> --tenant <tenant> [--groups a,b] [--write-scope <prefix> | --read-only] [--label <name>]
   smartware keys list --keys <keys.json>
   smartware keys revoke --keys <keys.json> --id <principal> [--tenant <tenant>] [--label <name>]
@@ -239,6 +248,29 @@ export async function main(argv: string[]) {
   const log = new Log(level);
   if (cmd === "version" || f.version) { process.stdout.write(VERSION + "\n"); return; }
   if (!cmd || cmd === "help" || f.help) { process.stdout.write(HELP); return; }
+  if (cmd === "review") {
+    const tenant = s(f, "tenant"), id = s(f, "as"), scope = s(f, "scope");
+    if (!tenant || !id) throw new Error("review needs --tenant and --as");
+    if ([f.apply, f.history, f.restore].filter(Boolean).length > 1) {
+      throw new Error("choose one of --apply, --history or --restore <id>");
+    }
+    // Review reads and edits records directly. It never needs the configured embedding provider,
+    // and opening a store for a preview must not reset the encoder used by the serving process.
+    const store = openStore(f);
+    let svc: Service | undefined;
+    try {
+      svc = new Service(loadEncoder("hashing"), { store, encoderName: (await store?.meta())?.encoder });
+      const pr = new Principal(id, [], tenant);
+      const result = f.restore ? await restoreReview(svc, pr, { id: s(f, "restore")!, scope })
+        : f.history ? await listReview(svc, pr, { scope })
+        : await reviewMemories(svc, pr, { scope, dryRun: !f.apply });
+      process.stdout.write(JSON.stringify(result) + "\n");
+    } finally {
+      if (svc) await svc.close();
+      else await store?.close();
+    }
+    return;
+  }
   if (cmd === "serve") {
     if (f.memory && f.store) throw new Error("--memory and --store exclude each other");
     if (f.preload && f["no-preload"]) throw new Error("--preload and --no-preload exclude each other");
@@ -247,13 +279,22 @@ export async function main(argv: string[]) {
         throw new Error(`--${key} must be a positive integer`);
       }
     }
+    const minutes = Number(f["review-minutes"]);
+    const tenant = s(f, "review-tenant"), id = s(f, "review-as");
+    if (Object.keys(f).some(k => k.startsWith("review-")) &&
+        (!Number.isSafeInteger(minutes) || minutes < 1 || minutes > 35_791 || !tenant || !id)) {
+      throw new Error("background review needs --review-minutes (1–35791), --review-tenant and --review-as");
+    }
     const svc = buildService(f, log);
-    await svc.ready();
-    for (const n of svc.notes) if (n.startsWith("encoder changed")) log.warn(n);
+    let stopReview = async () => {};
     try {
-      if (f.http !== undefined) await serveHttp(svc, f, log);
-      else await serveStdio(svc, f, log);
+      await svc.ready();
+      for (const n of svc.notes) if (n.startsWith("encoder changed")) log.warn(n);
+      if (tenant && id) stopReview = startReview(svc, new Principal(id, [], tenant), s(f, "review-scope"), minutes * 60_000, log);
+      if (f.http !== undefined) await serveHttp(svc, f, log, stopReview);
+      else await serveStdio(svc, f, log, stopReview);
     } catch (e) {
+      await stopReview();
       await svc.close();
       throw e;
     }
