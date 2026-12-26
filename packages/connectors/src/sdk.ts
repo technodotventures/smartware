@@ -348,11 +348,17 @@ async function runSync(c: Connector, opt: SyncOptions): Promise<SyncReport> {
     if (seenIds.has(p.item.id)) throw new Error(`pull returned source id twice: ${clientId(c.name, p.item.id)}`);
     seenIds.add(p.item.id);
   }
+  const groups = new Map<string, string[]>();
   for (const g of groupChanges) {
     const i = g.group.indexOf(":");
-    if (i <= 0 || !TOKEN_NAMESPACES.includes(g.group.slice(0, i)) || g.group.startsWith("principal:")) {
+    if (i <= 0 || i === g.group.length - 1 || !TOKEN_NAMESPACES.includes(g.group.slice(0, i)) || g.group.startsWith("principal:")) {
       throw new ScopeError(`group ${JSON.stringify(g.group)} must be a namespaced group token such as channel:C07`);
     }
+    if (groups.has(g.group) || !Array.isArray(g.members) || g.members.some((m) => typeof m !== "string" || !m)) {
+      throw new ScopeError("duplicate group or invalid members in pull");
+    }
+    const members = g.members.map((m) => c.principalResolver(m)).filter((x): x is string => typeof x === "string" && !!x);
+    groups.set(g.group, [...new Set(members)].sort());
   }
   const deletions = (pulled.deletions ?? []).filter((d) => !seenIds.has(d));
 
@@ -483,15 +489,14 @@ async function runSync(c: Connector, opt: SyncOptions): Promise<SyncReport> {
     if (++sinceSave >= 50) save(false);
   }
 
-  for (const g of groupChanges) {
-    const members = [...new Set(g.members.map((m) => c.principalResolver(m)).filter((x): x is string => typeof x === "string" && !!x))].sort();
-    if (JSON.stringify(state.groups[g.group] ?? null) !== JSON.stringify(members)) {
-      state.groups[g.group] = members;
+  for (const [group, members] of groups) {
+    if (JSON.stringify(state.groups[group] ?? null) !== JSON.stringify(members)) {
+      state.groups[group] = members;
       report.groupsChanged++;
-      log("group", { group: g.group, members: members.length });
+      log("group", { group, members: members.length });
     }
   }
-  if (opt.membershipPath && (report.groupsChanged || !existsSync(opt.membershipPath))) {
+  if (opt.membershipPath) {
     mkdirSync(dirname(opt.membershipPath), { recursive: true });
     writeJsonAtomic(opt.membershipPath, { format: 1, connector: c.name, tenant: me.tenant, updated_at: new Date().toISOString(), groups: state.groups });
   }
