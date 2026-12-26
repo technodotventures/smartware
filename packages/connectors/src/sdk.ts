@@ -378,7 +378,7 @@ export async function sync(connector: Connector, opt: SyncOptions): Promise<Sync
     let v = await currentVersion(st.id, st.version);
     for (let attempt = 0; ; attempt++) {
       try {
-        const r = await w.remember({ memories: [p.body], mode: "upsert", if_version: v, idempotency_key: key, ...extra });
+        const r = await w.remember({ memories: [p.body], mode: "upsert", if_version: v || undefined, idempotency_key: key, ...extra });
         st.version = r.replayed ? Math.max(st.version, v + 1) : v + 1;
         break;
       } catch (e) {

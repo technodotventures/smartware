@@ -15,6 +15,7 @@ import functools
 import hashlib
 import json
 import re
+import sys
 import uuid
 from collections import Counter, defaultdict
 from dataclasses import replace
@@ -117,8 +118,16 @@ def _strs(v, name, nullable=False):
     return list(v)
 
 
+def _check_write_options(body, flags, text):
+    for name in flags:
+        if name in body and not isinstance(body[name], bool):
+            raise SmartwareError("invalid_parameter", f"{name} must be a boolean")
+    if text in body and not isinstance(body[text], str):
+        raise SmartwareError("invalid_parameter", f"{text} must be a string")
+
+
 def _int(v, name, lo=None, hi=None):
-    if isinstance(v, bool) or not isinstance(v, (int, float)) or int(v) != v:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not abs(v) < 2**53 or int(v) != v:
         raise SmartwareError("invalid_parameter", f"{name} must be an integer")
     v = int(v)
     if (lo is not None and v < lo) or (hi is not None and v > hi):
@@ -127,7 +136,7 @@ def _int(v, name, lo=None, hi=None):
 
 
 def _num(v, name, lo=None, hi=None):
-    if isinstance(v, bool) or not isinstance(v, (int, float)):
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not abs(v) <= sys.float_info.max:
         raise SmartwareError("invalid_parameter", f"{name} must be a number")
     if (lo is not None and v < lo) or (hi is not None and v > hi):
         raise SmartwareError("invalid_parameter", f"{name} must be within [{lo}, {hi}]")
@@ -430,16 +439,19 @@ class Service:
     @_enveloped
     def remember(self, body: dict, principal: Principal) -> dict:
         _check_keys(body, _REMEMBER_KEYS, "remember")
+        _check_write_options(body, ("allow_reingest",), "idempotency_key")
+        if body.get("if_version") is not None:
+            _int(body["if_version"], "if_version", 1)
         mode = _enum(body.get("mode", "append"), ("append", "upsert", "supersede", "propose"), "mode")
         _enum(body.get("wait", "indexed"), WAITS, "wait")
-        if not isinstance(body.get("memories", []), list):
+        if not isinstance(body.get("memories"), list):
             raise SmartwareError("invalid_parameter", "memories must be a list")
         t = principal.tenant
         key = body.get("idempotency_key")
         kk = (t, principal.id, key)
-        if key and kk in self._keys:
+        if key is not None and kk in self._keys:
             return {"ids": self._outl(t, self._keys[kk]), "replayed": True, "stage": "indexed"}
-        raws = body.get("memories", [])
+        raws = body["memories"]
         mems = [self._build_memory(raw, principal, mode) for raw in raws]  # validate all first
         # every check runs before any change, so a batch is all-or-nothing
         seen = set()
@@ -449,7 +461,7 @@ class Service:
             seen.add(m.id)
         olds = []
         for raw, m in zip(raws, mems):
-            if not (body.get("allow_reingest") or m.meta.get("allow_reingest")):
+            if not body.get("allow_reingest"):
                 # blocked only if the writer could read the retracted record: never reveals others' content
                 for bid in self._blocked.get((t, m.content_hash()), []):
                     bm = self.engine.mem.get(bid)
@@ -457,6 +469,8 @@ class Service:
                                            bm.meta.get("_creator") == principal.id):
                         raise SmartwareError("forbidden", "content was retracted; re-ingest blocked")
             existing = self.engine.mem.get(m.id)
+            if existing is None and body.get("if_version") is not None:
+                raise SmartwareError("version_conflict", "record does not exist", current=0)
             if existing is not None:
                 if mode != "upsert":
                     raise SmartwareError("version_conflict", f"{self._out(t, m.id)} exists; use mode=upsert with if_version")
@@ -466,7 +480,7 @@ class Service:
                     raise SmartwareError("invalid_parameter", "upsert of an existing record requires if_version")
                 if existing.status == "retracted" and not body.get("allow_reingest"):
                     raise SmartwareError("forbidden", "record was retracted; upsert would restore it (set allow_reingest)")
-                if _int(body["if_version"], "if_version") != existing.version:
+                if body["if_version"] != existing.version:
                     raise SmartwareError("version_conflict", "version mismatch", current=existing.version)
             sup = []
             if mode in ("supersede", "propose") and (mode == "supersede" or raw.get("supersedes")):
@@ -519,7 +533,7 @@ class Service:
                 self.engine.reclose(m.id)
             out += ids
             self._log("remember", ids[0], principal)
-        if key:
+        if key is not None:
             self._keys[kk] = out
         return {"ids": self._outl(t, out), "replayed": False, "stage": "indexed"}
 
@@ -777,10 +791,9 @@ class Service:
     @_enveloped
     def forget(self, body: dict, principal: Principal) -> dict:
         _check_keys(body, _FORGET_KEYS, "forget")
+        _check_write_options(body, ("cascade", "dry_run", "allow_reingest"), "reason")
         mode = _enum(body.get("mode", "retract"), ("retract", "redact", "purge"), "mode")
         cascade = body.get("cascade", True)
-        if not isinstance(cascade, bool):
-            raise SmartwareError("invalid_parameter", "cascade must be a boolean")
         t = principal.tenant
         ids = []
         for cid in _strs(body.get("ids"), "ids"):

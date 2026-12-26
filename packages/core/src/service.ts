@@ -132,8 +132,15 @@ function strs(v: unknown, name: string, nullable = false): string[] | null {
   return [...v];
 }
 
+function checkWriteOptions(body: Json, flags: string[], text: string) {
+  for (const name of flags) {
+    if (body[name] !== undefined && typeof body[name] !== "boolean") throw new SmartwareError("invalid_parameter", `${name} must be a boolean`);
+  }
+  if (body[text] !== undefined && typeof body[text] !== "string") throw new SmartwareError("invalid_parameter", `${text} must be a string`);
+}
+
 function int(v: unknown, name: string, lo?: number, hi?: number): number {
-  if (typeof v !== "number" || !Number.isFinite(v) || !Number.isInteger(v)) {
+  if (typeof v !== "number" || !Number.isSafeInteger(v)) {
     throw new SmartwareError("invalid_parameter", `${name} must be an integer`);
   }
   if ((lo !== undefined && v < lo) || (hi !== undefined && v > hi)) {
@@ -820,13 +827,15 @@ export class Service {
 
   async remember(body: unknown, pr: Principal): Promise<Json> {
     checkKeys(body, REMEMBER_KEYS, "remember");
-    const mode = enumv(body.mode ?? "append", ["append", "upsert", "supersede", "propose"], "mode");
-    enumv(body.wait ?? "indexed", WAITS, "wait");
-    if (!Array.isArray(body.memories ?? [])) throw new SmartwareError("invalid_parameter", "memories must be a list");
+    checkWriteOptions(body, ["allow_reingest"], "idempotency_key");
+    const mode = enumv(body.mode === undefined ? "append" : body.mode, ["append", "upsert", "supersede", "propose"], "mode");
+    if (body.if_version != null) int(body.if_version, "if_version", 1);
+    enumv(body.wait === undefined ? "indexed" : body.wait, WAITS, "wait");
+    if (!Array.isArray(body.memories)) throw new SmartwareError("invalid_parameter", "memories must be a list");
     return this.verb(pr, true, async () => {
       const replay = this.replayed(body, pr); // a retry returns the original ids before anything is re-validated (M17)
       if (replay) return env(replay);
-      const raws = (body.memories ?? []) as Json[];
+      const raws = body.memories as Json[];
       const mems = raws.map((raw) => this.buildMemory(raw, pr, mode)); // validate all first
       await this.warm(mems.flatMap((m) => this.engine.textsFor(m)));
       return env(this.rememberSync(body, pr, mode, mems));
@@ -836,7 +845,7 @@ export class Service {
   private replayed(body: Json, pr: Principal): Json | null {
     const key = body.idempotency_key;
     const kk = `${pr.tenant}\0${pr.id}\0${key}`;
-    return key && this.keys.has(kk) ? { ids: this.outl(pr.tenant, this.keys.get(kk)!), replayed: true, stage: "indexed" } : null;
+    return key !== undefined && this.keys.has(kk) ? { ids: this.outl(pr.tenant, this.keys.get(kk)!), replayed: true, stage: "indexed" } : null;
   }
 
   private rememberSync(body: Json, pr: Principal, mode: string, prebuilt?: Memory[]): Json {
@@ -845,7 +854,7 @@ export class Service {
     const kk = `${t}\0${pr.id}\0${key}`;
     const replay = this.replayed(body, pr);
     if (replay) return replay;
-    const raws = (body.memories ?? []) as Json[];
+    const raws = body.memories as Json[];
     const mems = prebuilt ?? raws.map((raw) => this.buildMemory(raw, pr, mode)); // validate all first
     const E = this.engine;
     // every check runs before any change, so a batch is all-or-nothing (in every mode, and in the oracle)
@@ -856,7 +865,7 @@ export class Service {
     }
     const plan = raws.map((raw, idx) => {
       const m = mems[idx]!;
-      if (!(body.allow_reingest || m.meta.allow_reingest)) {
+      if (!body.allow_reingest) {
         // blocked only if the writer could read the retracted record: never reveals others' content
         for (const bid of this.blocked.get(`${t}\0${contentHash(m)}`) ?? []) {
           const bm = E.mem.get(bid);
@@ -866,6 +875,7 @@ export class Service {
         }
       }
       const existing = E.mem.get(m.id);
+      if (!existing && body.if_version != null) throw new SmartwareError("version_conflict", "record does not exist", { current: 0 });
       if (existing) {
         if (mode !== "upsert") throw new SmartwareError("version_conflict", `${this.out(t, m.id)} exists; use mode=upsert with if_version`);
         if (!this.canWrite(existing, pr)) throw new SmartwareError("forbidden", `no write access to ${this.out(t, m.id)}`);
@@ -875,7 +885,7 @@ export class Service {
         if (existing.status === "retracted" && !body.allow_reingest) {
           throw new SmartwareError("forbidden", "record was retracted; upsert would restore it (set allow_reingest)");
         }
-        if (int(body.if_version, "if_version") !== existing.version) {
+        if (body.if_version !== existing.version) {
           throw new SmartwareError("version_conflict", "version mismatch", { current: existing.version });
         }
       }
@@ -927,7 +937,7 @@ export class Service {
       out.push(...ids);
       this.log("remember", ids[0]!, pr);
     }
-    if (key) {
+    if (key !== undefined) {
       this.keys.set(kk, out);
       this.jIdem.add(kk);
     }
@@ -1243,9 +1253,9 @@ export class Service {
   // ------------------------------------------------------------ forget
   async forget(body: unknown, pr: Principal, opts: { ifVersion?: number } = {}): Promise<Json> {
     checkKeys(body, FORGET_KEYS, "forget");
-    const mode = enumv(body.mode ?? "retract", ["retract", "redact", "purge"], "mode");
+    checkWriteOptions(body, ["cascade", "dry_run", "allow_reingest"], "reason");
+    const mode = enumv(body.mode === undefined ? "retract" : body.mode, ["retract", "redact", "purge"], "mode");
     const cascade = body.cascade ?? true;
-    if (typeof cascade !== "boolean") throw new SmartwareError("invalid_parameter", "cascade must be a boolean");
     const list = strs(body.ids, "ids")!;
     return this.verb(pr, !body.dry_run, () => {
       const t = pr.tenant;

@@ -88,6 +88,33 @@ class L1Core(unittest.TestCase):
         self.assertTrue(c["replayed"])
         self.assertEqual(len(self.s.engine.mem), 1)
 
+    def test_write_options_cannot_be_coerced_or_smuggled_in_metadata(self):
+        memory = ev("blocked text", id="blocked")
+        for bad in ({}, {"memories": None}, {"memories": [], "idempotency_key": ["a"]},
+                    {"memories": [], "wait": None}, {"memories": [], "if_version": True}):
+            with self.assertRaises(SmartwareError):
+                self.s.remember(bad, ALICE)
+        request = {"memories": [memory], "idempotency_key": ""}
+        self.s.remember(request, ALICE)
+        self.assertTrue(self.s.remember(request, ALICE)["replayed"])
+        for bad in ({"dry_run": 0}, {"cascade": None}, {"reason": {}}, {"allow_reingest": "false"}):
+            with self.assertRaises(SmartwareError):
+                self.s.forget({"ids": ["blocked"], **bad}, ALICE)
+        self.s.forget({"ids": ["blocked"]}, ALICE)
+        for bad in ({"memories": [ev("blocked text")], "allow_reingest": "false"},
+                    {"memories": [ev("blocked text", meta={"allow_reingest": True})]}):
+            with self.assertRaises(SmartwareError):
+                self.s.remember(bad, ALICE)
+        self.s.remember({"memories": [ev("blocked text")], "allow_reingest": True}, ALICE)
+
+    def test_version_guard_cannot_recreate_missing_records_or_partially_write(self):
+        self.s.remember({"memories": [ev("original", id="one")]}, ALICE)
+        with self.assertRaises(SmartwareError) as err:
+            self.s.remember({"memories": [ev("edited", id="one"), ev("absent", id="two")],
+                             "mode": "upsert", "if_version": 1}, ALICE)
+        self.assertEqual(err.exception.code, "version_conflict")
+        self.assertEqual([m["content"] for m in self.s.get(["one", "two"], ALICE)["memories"]], ["original"])
+
     def test_unknown_parameters_rejected(self):  # P5, §4.1, §4.2
         with self.assertRaises(SmartwareError) as e:
             self.s.remember({"memories": [ev("x")], "dreaming": True}, ALICE)
