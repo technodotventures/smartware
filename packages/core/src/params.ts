@@ -56,7 +56,7 @@ export function rankerSpec(name: string): RankerSpec {
 export function withParams(base: Params, over: Partial<Params>): Params {
   const out = { ...base };
   for (const [k, v] of Object.entries(over)) {
-    if (!(k in base)) throw new Error(`unknown parameter ${k}`);
+    if (!Object.hasOwn(base, k)) throw new Error(`unknown parameter ${k}`);
     (out as any)[k] = Array.isArray(v) ? [...v] : v;
   }
   return out;

@@ -24,7 +24,7 @@ export function validate(value: unknown, s: JsonSchema, where: string): void {
       if (value === null || typeof value !== "object" || Array.isArray(value)) bad("expected an object");
       const o = value as Record<string, unknown>;
       const props = s.properties ?? {};
-      const extra = Object.keys(o).filter((k) => !(k in props));
+      const extra = Object.keys(o).filter((k) => !Object.hasOwn(props, k));
       if (extra.length) throw new SmartwareError("unsupported_parameter", `${where}: unsupported parameter(s) ${extra.join(", ")}`, 0, { parameters: extra });
       for (const k of s.required ?? []) if (o[k] === undefined) bad(`${k} is required`);
       for (const [k, sub] of Object.entries(props)) if (o[k] !== undefined) validate(o[k], sub, `${where}.${k}`);
