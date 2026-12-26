@@ -16,7 +16,7 @@
     "build": "tsc -b",
     "typecheck": "tsc -b --force",
     "lint": "oxlint --deny-warnings",
-    "lint:py": "ruff check --no-cache --select E9,F . && ruff check --no-cache --select UP --target-version py311 clients/python",
+    "lint:py": "ruff check --no-cache --select E9,F . && ruff check --no-cache --select UP,SIM115 --target-version py311 clients/python && ruff check --no-cache --select UP,SIM115 --target-version py312 bench baselines tools smartware tests .loopy",
     "test": "bun test",
     "test:py": "python3 -m unittest discover -s tests -t . && python3 tools/bridge/run_suite.py -q && cd clients/python && python3 -m unittest discover -s tests -t .",
     "check:schemas": "bun tools/gen-schemas.mjs --check",

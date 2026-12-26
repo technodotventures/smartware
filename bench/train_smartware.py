@@ -17,13 +17,12 @@ import json
 import os
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from dataclasses import replace
 
-import numpy as np
-
 from .encoders import Encoders
-from .ltr import GBDT_GRID, collect, fit, fit_gbdt
-from .metrics import score_query
+from .files import read_json, write_json
+from .ltr import GBDT_GRID, collect, corpus_folds, eval_runs, fit, fit_gbdt
 from .tune import objective
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -33,37 +32,16 @@ PACK_VARIANTS = [{}, {"expand_next": False}, {"expand_next": False, "expand_prev
 ABLATE = ("log_tokens", "prev_is_question", "next_reply", "is_question", "order_pos")
 
 
-def eval_runs(runs, plist):
-    """plist: list of (fold_set_or_None, params). Score each run with the params of the fold it is held out in."""
-    pooled = {}
-    for b in ("locomo", "lme"):
-        rows = []
-        for (bb, cid, s, task, q, X, y) in runs:
-            if bb != b:
-                continue
-            p = next(p for f, p in plist if f is None or cid in f)
-            old = s.eng.p
-            s.eng.p = p
-            items = s.retrieve(q, k=50)
-            s.eng.p = old
-            t2s = {t.id: t.session_id for t in task.corpus.turns}
-            rows.append(score_query(items, q.gold_turns, q.gold_sessions, t2s, q.answer))
-        pooled[b] = {k: float(np.mean([r[k] for r in rows if k in r])) for k in rows[0]}
-    return pooled
-
-
 def main():
     if "--skip-rrf" not in sys.argv:
-        if os.path.exists(R("tuned_params.json")):
-            os.remove(R("tuned_params.json"))
-        subprocess.run([sys.executable, "-m", "bench.tune", R("tuned_params.json"), "1"], cwd=ROOT, check=True)
-    base = json.load(open(R("tuned_params.json")))["params"]
+        with TemporaryDirectory(dir=R("")) as tmp:
+            target = os.path.join(tmp, "tuned_params.json")
+            subprocess.run([sys.executable, "-m", "bench.tune", target, "1"], cwd=ROOT, check=True)
+            os.replace(target, R("tuned_params.json"))
+    base = read_json(R("tuned_params.json"))["params"]
     runs = collect(base, Encoders.load())
     print(f"collected {len(runs)} dev queries", flush=True)
-    groups = sorted({r[1] for r in runs})
-    rng = np.random.default_rng(0)
-    rng.shuffle(groups)
-    folds = [set(groups[i::5]) for i in range(5)]
+    folds = corpus_folds(runs)
     p0 = replace(runs[0][2].eng.p)
     log = {"rrf": objective(eval_runs(runs, [(None, p0)]))}
     print("rrf dev J", round(log["rrf"], 4), flush=True)
@@ -101,7 +79,7 @@ def main():
         w, b, mu, sd = fit(runs, cfg)
         final = dict(base, ranker="linear", lin_w=list(map(float, w)), lin_b=b, lin_mu=list(map(float, mu)),
                      lin_sd=list(map(float, sd)), **pack_best[0])
-    json.dump({"params": final, "model": [kind, cfg], "cv_J": pack_best[1], "log": log}, open(R("smartware_params.json"), "w"))
+    write_json(R("smartware_params.json"), {"params": final, "model": [kind, cfg], "cv_J": pack_best[1], "log": log})
     # ablation without position/length-correlated features (same model family and packing)
     abl_runs = []
     idx = [i for i, n in enumerate(__import__("smartware.engine", fromlist=["Engine"]).Engine.FEATURES) if n in ABLATE]
@@ -117,8 +95,8 @@ def main():
     else:
         ja, abl = None, None
     log["ablation_cv_J"] = ja
-    json.dump({"params": abl, "dropped": list(ABLATE), "cv_J": ja}, open(R("smartware_ablate_params.json"), "w"))
-    json.dump({"params": final, "model": [kind, cfg], "cv_J": pack_best[1], "log": log}, open(R("smartware_params.json"), "w"))
+    write_json(R("smartware_ablate_params.json"), {"params": abl, "dropped": list(ABLATE), "cv_J": ja})
+    write_json(R("smartware_params.json"), {"params": final, "model": [kind, cfg], "cv_J": pack_best[1], "log": log})
     print("final", kind, cfg, pack_best, "ablation", ja, flush=True)
 
 

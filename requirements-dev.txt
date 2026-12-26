@@ -1,6 +1,7 @@
 # Test-only Python dependencies (the oracle and the benchmark harness). Pinned; CI installs exactly these.
 numpy==2.5.5
 scipy==1.18.1
+scikit-learn==1.10.0
 jsonschema==4.26.0
 PyYAML==6.0.5
 ruff==0.17.8

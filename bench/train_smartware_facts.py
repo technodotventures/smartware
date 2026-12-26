@@ -10,7 +10,6 @@ Test splits are never read.
 """
 from __future__ import annotations
 
-import json
 import os
 from dataclasses import replace
 
@@ -21,9 +20,8 @@ from smartware.engine import SmartwareSystem
 from .devtune import tasks
 from .encoders import Encoders
 from .facts import fact_corpus
-from .ltr import fit
-from .metrics import score_query
-from .system import Item
+from .files import read_json, write_json
+from .ltr import corpus_folds, eval_runs, fit
 from .tune import objective
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -53,38 +51,15 @@ def collect(base, enc):
     return runs
 
 
-def score(runs, plist):
-    """plist: [(fold set or None, params)]; each run is scored with the params of the fold that holds it out."""
-    out = {}
-    for b in ("locomo", "lme"):
-        rows = []
-        for (bb, cid, s, task, q, X, y, cites) in runs:
-            if bb != b:
-                continue
-            p = next(pp for f, pp in plist if f is None or cid in f)
-            old, s.eng.p = s.eng.p, p
-            items = s.retrieve(q, k=50)
-            s.eng.p = old
-            items = [Item(list(dict.fromkeys(t for f in it.turn_ids for t in cites.get(f, [f]))), it.text, it.score)
-                     for it in items]
-            t2s = {t.id: t.session_id for t in task.corpus.turns}
-            rows.append(score_query(items, q.gold_turns, q.gold_sessions, t2s, q.answer))
-        out[b] = {k: float(np.mean([r[k] for r in rows if k in r])) for k in rows[0]}
-    return out
-
-
 def main():
-    shipped = json.load(open(R("smartware_params.json")))["params"]
-    rrf = json.load(open(R("tuned_params.json")))["params"]
+    shipped = read_json(R("smartware_params.json"))["params"]
+    rrf = read_json(R("tuned_params.json"))["params"]
     enc = Encoders.load()
     runs = collect(shipped, enc)
     print(f"collected {len(runs)} dev queries, {sum(len(r[6]) for r in runs)} candidates, "
           f"{sum(int(r[6].sum()) for r in runs)} positives", flush=True)
     p0 = replace(runs[0][2].eng.p)
-    groups = sorted({r[1] for r in runs})
-    rng = np.random.default_rng(0)
-    rng.shuffle(groups)
-    folds = [set(groups[i::5]) for i in range(5)]
+    folds = corpus_folds(runs)
     from smartware.engine import Params
     cands = {"shipped": [(None, p0)],
              "rrf": [(None, Params(**{k: tuple(v) if isinstance(v, list) else v for k, v in rrf.items()}))]}
@@ -97,7 +72,7 @@ def main():
         cands[f"linear C={C}"] = pl
     log = {}
     for name, pl in cands.items():
-        j = objective(score(runs, pl))
+        j = objective(eval_runs(runs, pl))
         log[name] = j
         print(f"{name:14s} CV J={j:.4f}", flush=True)
     best = max(log, key=log.get)
@@ -110,7 +85,7 @@ def main():
         final = rrf
     else:
         final = shipped
-    json.dump({"params": final, "selected": best, "cv_J": log}, open(R("smartware_facts_params.json"), "w"))
+    write_json(R("smartware_facts_params.json"), {"params": final, "selected": best, "cv_J": log})
     print("selected", best)
 
 
