@@ -224,6 +224,16 @@ test("MCP over Streamable HTTP authenticates each request", async () => {
   assert.equal((await rpc(9, "tools/call", retry, forms)).result.isError, false);
 });
 
+test("recall emits a readable MCP URI for a client id with reserved characters", async () => {
+  const id = "part/%2F?# café";
+  await call("POST", "/v1/acme/remember", tokA, { memories: [{ id, content: "Heliotrope shipment", kind: "event" }] });
+  const pack = await call("POST", "/v1/acme/recall", tokA, { query: "Heliotrope shipment" });
+  const { ref } = pack.body.items.find(i => i.memory_ids.includes(id));
+  assert.equal(ref, `smartware://acme/mem/${encodeURIComponent(id)}`);
+  const read = await rpcFor(tokA)(1, "resources/read", { uri: ref });
+  assert.equal(JSON.parse(read.result.contents[0].text).id, id);
+});
+
 test("MCP subscription acknowledges first and follows HTTP writes", async () => {
   const uri = "smartware://acme/thread/meetings%2Fteam";
   const method = "subscriptions/listen";

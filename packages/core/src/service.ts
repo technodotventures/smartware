@@ -60,6 +60,10 @@ function remapId(tenant: string, old: string): string {
   return "mem_" + createHash("sha256").update(`${tenant}\0${old}`).digest("hex").slice(0, 24);
 }
 
+function resourceUri(tenant: string, kind: string, id: string): string {
+  return `smartware://${encodeURIComponent(tenant)}/${kind}/${encodeURIComponent(id)}`;
+}
+
 function hasNul(v: unknown, depth = 0): boolean {
   if (typeof v === "string") return v.includes("\0");
   if (depth > 64 || v === null || typeof v !== "object") return false;
@@ -768,7 +772,7 @@ export class Service {
     const meta: Json = { ...raw.meta };
     const eventTime = this.parseTimeField(raw, meta);
     if (origin !== "observed" && !sources.length) {
-      sources = derived.length ? derived.map((s) => src(`smartware://${t}/mem/${this.out(t, s)}`)) : [src(`smartware://${t}/principal/${pr.id}`)];
+      sources = derived.length ? derived.map((s) => src(resourceUri(t, "mem", this.out(t, s)))) : [src(resourceUri(t, "principal", pr.id))];
     }
     if (this.secretScan) {
       const hits = scanSecrets(raw.content);
@@ -993,7 +997,7 @@ export class Service {
             if (nxt && this.readableId(nxt, pr)) sup.push(this.out(t, nxt));
           }
           items.push({
-            ref: `smartware://${t}/mem/${this.out(t, it.memory_ids[0]!)}`, memory_ids: this.outl(t, it.memory_ids),
+            ref: resourceUri(t, "mem", this.out(t, it.memory_ids[0]!)), memory_ids: this.outl(t, it.memory_ids),
             kind: m0 ? m0.kind : "event", scope: m0 ? m0.scope : "", text: it.text, tokens: it.tokens, score: it.score,
             why: (inc.explain ?? true) ? it.why : {}, validity: it.valid,
             citations: it.citations.map((c) => this.out(t, c)), superseded: sup, ...(isStanding ? { standing: true } : {}),
@@ -1384,7 +1388,7 @@ export class Service {
           x.tenant === pr.tenant && sameReaders(x.readers, acl)).map((x) => x.id);
         const last = ms[ms.length - 1]!;
         const r = this.rememberSync({ memories: [{ kind: "summary", content: extractiveSummary(ms), origin: "extracted",
-          derived_from: ms.map((m) => m.id), thread: th, supersedes: prev, sources: [{ uri: `smartware://${pr.tenant}/thread/${th}` }],
+          derived_from: ms.map((m) => m.id), thread: th, supersedes: prev, sources: [{ uri: resourceUri(pr.tenant, "thread", th) }],
           event_time: isoformat((last.event_time ?? last.observed_at)!) }], mode: prev.length ? "supersede" : "append",
           idempotency_key: key }, sysp, prev.length ? "supersede" : "append");
         made.push(...r.ids);

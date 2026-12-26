@@ -19,6 +19,7 @@ import uuid
 from collections import Counter, defaultdict
 from dataclasses import replace
 from datetime import datetime
+from urllib.parse import quote
 
 from . import __version__
 from .text import STOPWORDS, count_tokens, sentences, stem, terms, words
@@ -33,6 +34,11 @@ WAITS = ("accepted", "stored", "indexed")
 DEFAULT_RECALL_BUDGET = 2000
 MAX_ITEMS, MAX_BUDGET = 200, 32000
 _ENGINE_ID = re.compile(r"^mem_[0-9a-f]{24}$")
+
+
+def _resource_uri(tenant: str, kind: str, value: str) -> str:
+    safe = "!'()*"
+    return f"smartware://{quote(tenant, safe=safe)}/{kind}/{quote(value, safe=safe)}"
 
 
 class SmartwareError(Exception):
@@ -385,8 +391,8 @@ class Service:
         m_kw = {"meta": dict(raw.get("meta", {}))}
         self._parse_time(raw, m_kw)
         if origin != "observed" and not sources:
-            sources = [Source(uri=f"smartware://{t}/mem/{self._out(t, s)}") for s in derived] or \
-                      [Source(uri=f"smartware://{t}/principal/{principal.id}")]
+            sources = [Source(uri=_resource_uri(t, "mem", self._out(t, s))) for s in derived] or \
+                      [Source(uri=_resource_uri(t, "principal", principal.id))]
         m = Memory(
             content=raw["content"], kind=kind, tenant=t, scope=raw.get("scope", ""),
             readers=frozenset(readers) if readers is not None else None,
@@ -585,7 +591,7 @@ class Service:
                     if nxt and self._readable_id(nxt, principal):
                         sup.append(self._out(t, nxt))
                 items.append({
-                    "ref": f"smartware://{t}/mem/{self._out(t, it.memory_ids[0])}",
+                    "ref": _resource_uri(t, "mem", self._out(t, it.memory_ids[0])),
                     "memory_ids": self._outl(t, it.memory_ids),
                     "kind": m0.kind if m0 else "event", "scope": m0.scope if m0 else "", "text": it.text,
                     "tokens": it.tokens, "score": it.score, "why": it.why if inc.get("explain", True) else {},
@@ -896,7 +902,7 @@ class Service:
             r = self.remember({"memories": [{"kind": "summary", "content": _extractive_summary(ms),
                                              "origin": "extracted", "derived_from": [m.id for m in ms], "thread": th,
                                              "supersedes": prev,
-                                             "sources": [{"uri": f"smartware://{principal.tenant}/thread/{th}"}],
+                                             "sources": [{"uri": _resource_uri(principal.tenant, "thread", th)}],
                                              "event_time": (ms[-1].event_time or ms[-1].observed_at).isoformat()}],
                                "mode": "supersede" if prev else "append", "idempotency_key": key}, sysp)
             made += r["ids"]
