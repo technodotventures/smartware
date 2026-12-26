@@ -1,2 +1,2 @@
 { "extends": "../../tsconfig.base.json", "compilerOptions": { "rootDir": "src", "outDir": "dist" }, "include": ["src"],
-  "references": [{ "path": "../core" }] }
+  "references": [{ "path": "../client" }, { "path": "../core" }] }

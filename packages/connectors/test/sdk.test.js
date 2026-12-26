@@ -3,7 +3,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { clientId, defineConnector, mapAcl, SmartwareHttp, ScopedWriter, ScopeError, sync, underPrefix } from "../dist/index.js";
+import { clientId, defineConnector, mapAcl, ScopedWriter, ScopeError, sync, underPrefix } from "../dist/index.js";
+import { SmartwareClient } from "@technodotventures/smartware-client";
 import { api, getRec, startServer } from "./helpers.js";
 
 const item = (id, extra = {}) => ({ id, content: `note ${id} about the quarterly roadmap`, acl: ["alice"], uri: `test://${id}`, ...extra });
@@ -39,7 +40,7 @@ test("writes outside the scope prefix are refused and nothing is written", async
   assert.equal(existsSync(statePath), false);
 
   // the writer itself refuses too, for code that bypasses the runner
-  const w = new ScopedWriter(new SmartwareHttp({ url: srv.url, token: srv.tokens.connector, tenant: srv.tenant }), "vault", () => false);
+  const w = new ScopedWriter(new SmartwareClient({ url: srv.url, token: srv.tokens.connector, tenant: srv.tenant }), "vault", () => false);
   await assert.rejects(w.remember({ memories: [{ content: "x", scope: "hr", readers: ["principal:alice"] }] }), ScopeError);
   await assert.rejects(w.remember({ memories: [{ content: "x", scope: "vault", readers: null }] }), /explicit readers/);
   await assert.rejects(w.forget({ ids: ["someone-elses-record"] }), ScopeError);
@@ -161,4 +162,19 @@ test("a sync locks the state before pulling and releases it on failure", async (
   await assert.rejects(sync(c, opts), /source unavailable/);
   assert.equal(existsSync(opts.statePath + ".lock"), false);
   await assert.rejects(sync(c, { ...opts, membershipPath: opts.statePath }), /separate files/);
+});
+
+test("sync discovers tenant before pulling and binds membership snapshots to it", async (t) => {
+  const srv = await startServer();
+  t.after(() => srv.close());
+  let pulls = 0;
+  const connector = defineConnector({ name: "notes", scopePrefix: "vault", pull: () => {
+    pulls++;
+    return { items: [item("a")], aclChanges: [{ group: "group:team", members: ["alice"] }], cursor: 1 };
+  } });
+  const opts = { url: srv.url, token: srv.tokens.connector, statePath: join(srv.dir, "s.json"), membershipPath: srv.membershipPath };
+  await assert.rejects(sync(connector, { ...opts, tenant: "other" }), ScopeError);
+  assert.equal(pulls, 0);
+  await sync(connector, opts);
+  assert.equal(JSON.parse(readFileSync(opts.membershipPath, "utf8")).tenant, srv.tenant);
 });

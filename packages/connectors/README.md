@@ -17,6 +17,10 @@ const report = await sync(vault, {
 console.log(report.created, report.updated, report.aclUpdated, report.deleted, report.lag.p95Ms);
 ```
 
+Sync, replay and rendering use the shared `@technodotventures/smartware-client` transport. For direct scoped
+writes, pass a `SmartwareClient` to `ScopedWriter`. A connector discovers its tenant from the token and
+checks an explicit tenant before reading the source.
+
 ## Trust model
 
 A connector is a broker, not trusted code.

@@ -227,7 +227,7 @@ export interface Bundle {
   request_id?: string;
 }
 
-export type Capabilities = Envelope & Record<string, unknown>;
+export interface Capabilities extends Envelope, Record<string, unknown> { encoder?: string; ranker?: { name: string } }
 
 // ---------------------------------------------------------------- call options
 

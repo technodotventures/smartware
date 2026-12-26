@@ -454,12 +454,19 @@ export class AdvancedApi {
     return this.#client.request<Memory>("GET", `memories/${segment(id)}`, { retry: true, verb: "get" });
   }
 
-  /** Several records by id; missing or unreadable ids are listed in not_found. */
-  async getMany(ids: string[]): Promise<{ memories: Memory[]; not_found: string[] }> {
-    const out = await Promise.all(ids.map((id) => this.get(id).catch((e) => {
+  /** A missing or unreadable record is null. Other errors still propagate. */
+  async getOptional(id: string): Promise<Memory | null> {
+    try {
+      return await this.get(id);
+    } catch (e) {
       if (e instanceof SmartwareError && e.code === "not_found") return null;
       throw e;
-    })));
+    }
+  }
+
+  /** Several records by id; missing or unreadable ids are listed in not_found. */
+  async getMany(ids: string[]): Promise<{ memories: Memory[]; not_found: string[] }> {
+    const out = await Promise.all(ids.map((id) => this.getOptional(id)));
     return { memories: out.filter((m): m is Memory => m !== null), not_found: ids.filter((_, i) => out[i] === null) };
   }
 
