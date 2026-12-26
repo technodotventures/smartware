@@ -906,15 +906,20 @@ class Service:
                                              "event_time": (ms[-1].event_time or ms[-1].observed_at).isoformat()}],
                                "mode": "supersede" if prev else "append", "idempotency_key": key}, sysp)
             made += r["ids"]
-        self._jobs[job] = {"status": "completed", "created": made, "tenant": principal.tenant}
+        self._jobs[job] = {"status": "completed", "created": list(made), "tenant": principal.tenant, "owner": principal.id}
         return {"job": job, "status": "completed", "created": made}
 
     @_enveloped
     def job(self, job_id: str, principal: Principal) -> dict:
         j = self._jobs.get(job_id)
-        if j is None or j["tenant"] != principal.tenant:
+        if j is None or j["tenant"] != principal.tenant or j.get("owner") != principal.id:
             raise SmartwareError("not_found", str(job_id))
-        return dict(j)
+        result = dict(j)
+        del result["owner"]
+        for key in ("created", "replaced", "proposed"):
+            if key in result:
+                result[key] = [i for i in result[key] if self._readable_id(self._in(principal.tenant, i), principal)]
+        return result
 
     # ------------------------------------------------------------ changes / audit
     @_enveloped

@@ -377,6 +377,18 @@ class L4Adaptive(unittest.TestCase):
         r2 = self.s.reflect({"threads": ["t"]}, ADMIN)
         self.assertEqual(r2["created"], [])  # idempotent per (scope, cursor)
 
+    def test_job_results_follow_the_owner_and_current_permissions(self):
+        self.s.remember({"memories": [ev("Confidential decision", thread="team", readers=["group:sales"])]}, ADMIN)
+        result = self.s.reflect({"threads": ["team"]}, ALICE)
+        self.assertTrue(result["created"])
+        job = result["job"]
+        self.assertEqual(self.s.job(job, ALICE)["created"], result["created"])
+        with self.assertRaises(SmartwareError) as err:
+            self.s.job(job, BOB)
+        self.assertEqual(err.exception.code, "not_found")
+        restricted = Principal("alice", frozenset(), tenant="acme")
+        self.assertEqual(self.s.job(job, restricted)["created"], [])
+
     def test_reflect_supersedes_previous_summary(self):  # §4.6
         self.s.remember({"memories": [ev("first decision about pricing tiers", thread="t", seq=0)]}, ADMIN)
         first = self.s.reflect({"threads": ["t"]}, ADMIN)["created"][0]

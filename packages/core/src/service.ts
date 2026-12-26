@@ -207,6 +207,7 @@ export class Service {
   notes: string[];
   keys = new Map<string, string[]>();
   jobs = new Map<string, Json>();
+  private extractions = new Map<string, Promise<void>>();
   /** Per tenant: whether any entity record has aliases, as of a mutation count (recall skips alias lookup if not). */
   private aliasGate = new Map<string, [string, boolean]>();
   feedbackLog: Json[] = [];
@@ -1393,7 +1394,7 @@ export class Service {
           idempotency_key: key }, sysp, prev.length ? "supersede" : "append");
         made.push(...r.ids);
       }
-      this.jobs.set(job, { status: "completed", created: made, tenant: pr.tenant });
+      this.jobs.set(job, { status: "completed", created: [...made], tenant: pr.tenant, owner: pr.id });
       this.jJobs.add(job);
       return env({ job, status: "completed", created: made });
     });
@@ -1408,10 +1409,10 @@ export class Service {
       throw new SmartwareError("invalid_parameter", "extraction takes ids, not threads or scope");
     }
     const job = "job_" + randomBytes(6).toString("hex");
-    const rec: Json = { status: "running", kinds, sources: ids.length, created: [], replaced: [], proposed: [], skipped: 0, model: model.name,
+    const rec: Json = { status: "running", owner: pr.id, kinds, sources: ids.length, created: [], replaced: [], proposed: [], skipped: 0, model: model.name,
       usage: { input_tokens: 0, cached_input_tokens: 0, output_tokens: 0, cost_usd: 0, calls: 0, unpriced_calls: 0 }, tenant: pr.tenant };
     await this.verb(pr, true, () => { this.jobs.set(job, rec); this.jJobs.add(job); });
-    void (async () => {
+    const work = (async () => {
       try {
         for (const id of ids) {
           const r = await extractFrom(this, pr, id, model, kinds);
@@ -1434,17 +1435,33 @@ export class Service {
         rec.error = String(e instanceof Error ? e.message : e);
       }
       try {
-        await this.verb(pr, true, () => { this.jJobs.add(job); });
-      } catch { /* the job record stays in memory; a later write persists it */ }
+        // An idle lease release or rollback may have reloaded the persisted running record.
+        await this.verb(pr, true, () => { this.jobs.set(job, rec); this.jJobs.add(job); });
+      } catch {
+        // A remaining running record is reported as interrupted once this worker exits.
+      } finally {
+        this.extractions.delete(job);
+      }
     })();
+    this.extractions.set(job, work);
     return env({ job, status: "running", created: [] });
   }
 
   async job(jobId: unknown, pr: Principal): Promise<Json> {
     return this.verb(pr, false, () => {
-      const j = this.jobs.get(String(jobId));
-      if (!j || j.tenant !== pr.tenant) throw new SmartwareError("not_found", String(jobId));
-      return env({ ...j });
+      const id = String(jobId);
+      const j = this.jobs.get(id);
+      if (!j || j.tenant !== pr.tenant || j.owner !== pr.id) throw new SmartwareError("not_found", id);
+      const result = structuredClone(j);
+      delete result.owner;
+      if (result.status === "running" && !this.extractions.has(id)) {
+        result.status = "failed";
+        result.error = "extraction interrupted before completion";
+      }
+      for (const key of ["created", "replaced", "proposed"]) {
+        if (result[key]) result[key] = result[key].filter((cid: string) => this.readableId(this.in_(pr.tenant, cid), pr));
+      }
+      return env(result);
     });
   }
 
@@ -1699,6 +1716,7 @@ export class Service {
 
   /** Stop lease renewal, release this process's tenants and close the store. */
   async close(): Promise<void> {
+    await Promise.all(this.extractions.values());
     this.closing = true;
     if (this.leaseTimer) { clearInterval(this.leaseTimer); this.leaseTimer = null; }
     const L = this.store?.leases;

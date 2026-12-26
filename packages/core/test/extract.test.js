@@ -2,7 +2,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { HashingEncoder, Principal, Service, openAiCompatible } from "../dist/index.js";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { HashingEncoder, Principal, Service, SqliteStore, openAiCompatible } from "../dist/index.js";
 
 const A = new Principal("alice", [], "acme");
 
@@ -34,6 +37,30 @@ async function finished(s, job) {
 const say = async (s, content, seq, role = "user", when = "2026-03-02T09:00:00Z") =>
   (await s.remember({ memories: [{ content, role, actor: role === "user" ? "Morgan" : "assistant", thread: "chat", seq,
     event_time: when, readers: ["principal:alice"] }] }, A)).ids[0];
+
+test("close drains extraction and persists the final result for its owner", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "smartware-extract-"));
+  const open = (model) => new Service(new HashingEncoder(), { store: new SqliteStore(join(dir, "db")), model });
+  const model = scripted([{ memories: [{ op: "add", kind: "fact", content: "The office is in Lisbon." }] }]);
+  const complete = model.complete;
+  model.complete = async (messages) => {
+    await new Promise(resolve => setTimeout(resolve, 10));
+    return complete(messages);
+  };
+  try {
+    const s = open(model);
+    const msg = await say(s, "Our office is in Lisbon", 1);
+    const { job } = await s.reflect({ kinds: ["fact"], ids: [msg] }, A);
+    await s.close();
+    const reopened = open();
+    try {
+      const result = await reopened.job(job, A);
+      assert.equal(result.status, "completed");
+      assert.equal(result.created.length, 1);
+      await assert.rejects(reopened.job(job, new Principal("bob", [], "acme")), { code: "not_found" });
+    } finally { await reopened.close(); }
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
 
 test("a rule the user states becomes active standing context, derived from the message", async () => {
   const model = scripted([{ memories: [{ op: "add", kind: "procedure",
