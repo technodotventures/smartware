@@ -1,28 +1,7 @@
 # @technodotventures/smartware-langgraph
 
-A LangGraph JS `BaseStore`-compatible store backed by Smartware, for long-term memory in LangGraph graphs.
-
-## Host interface targeted
-
-Written from my knowledge of `BaseStore` in `@langchain/langgraph-checkpoint` (used by `@langchain/langgraph`
-0.2 to 0.4, 2025). **Check it against the release you run.** The methods:
-
-```ts
-batch(ops) · get(namespace, key) · search(namespacePrefix, { query, filter, limit, offset })
-put(namespace, key, value, index?) · delete(namespace, key) · listNamespaces({ prefix, suffix, maxDepth, limit, offset })
-start() · stop()
-```
-
-`SmartwareStore` implements these structurally and does not extend LangGraph's class. If your release checks
-`instanceof BaseStore`, wrap it:
-
-```js
-import { BaseStore } from "@langchain/langgraph";
-class MemoryStore extends BaseStore {
-  constructor(inner) { super(); this.inner = inner; }
-  batch(ops) { return this.inner.batch(ops); }
-}
-```
+`SmartwareStore` implements the `BaseStore` contract from `@langchain/langgraph-checkpoint` 1.2.
+It imports only the host's types. Batch operations run in order, with results typed by operation.
 
 ## Setup
 

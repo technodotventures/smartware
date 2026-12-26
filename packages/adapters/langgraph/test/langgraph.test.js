@@ -113,3 +113,18 @@ test("audience tenant shares the namespace across principals; config as_of pins 
   assert.equal((await later.search(["kb"], { query: "guest wifi password" }))[0].key, "wifi");
   assert.ok(SmartwareStore.capabilities.loses.length > 0 && SmartwareStore.capabilities.level === "L2");
 });
+
+test("field restrictions, semantic filters and page boundaries", async () => {
+  const store = new SmartwareStore(alice, { prefix: "kv-restricted" });
+  const ns = ["settings"];
+  for (const [key, fields] of [["none", false], ["missing", ["absent"]]]) {
+    await store.put(ns, key, { private: "excluded", data: { a: 1, b: 2 } }, fields);
+  }
+  const { memories } = await alice.advanced.list({ scope: "kv-restricted" });
+  assert.equal(memories.length, 2);
+  for (const m of memories) assert.ok(!m.content.includes("excluded"));
+  assert.deepEqual(await store.search(ns, { limit: 0 }), []);
+  assert.equal((await store.search(ns, { filter: { data: { b: 2, a: 1 } } })).length, 2);
+  await assert.rejects(store.search(ns, { offset: -1 }), /non-negative/);
+  await assert.rejects(store.listNamespaces({ maxDepth: 0 }), /positive/);
+});
