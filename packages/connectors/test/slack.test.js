@@ -160,6 +160,13 @@ test("slack resolver grants only channel tokens, only from the slack connector's
   const r = slackPrincipalResolver({ membershipPath: p });
   assert.deepEqual(r("bob", "acme"), ["channel:C1"]);
   assert.deepEqual(r("bob", "other"), []);
+  const pinned = slackPrincipalResolver({ membershipPath: p, tenant: "other" });
+  assert.deepEqual(pinned("bob", "other"), [], "a tenant flag cannot reassign memberships from another tenant");
+  assert.deepEqual(pinned("bob", "acme"), []);
+  writeFileSync(p, "{");
+  assert.deepEqual(r("bob", "acme"), [], "an unreadable membership file grants no groups");
+  writeFileSync(p, JSON.stringify({ format: 1, connector: "slack", tenant: "acme", groups: { "channel:C2": ["bob"] } }));
+  assert.deepEqual(r("bob", "acme"), ["channel:C2"]);
   writeFileSync(p, JSON.stringify({ format: 1, connector: "vault", tenant: "acme", groups: { "channel:C1": ["bob"] } }));
   assert.deepEqual(r("bob", "acme"), [], "a file from another connector is ignored");
 });

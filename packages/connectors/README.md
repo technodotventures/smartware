@@ -39,10 +39,10 @@ A connector is a broker, not trusted code.
   `principal:<connector id>`), because the server requires read access to forget a record and to report its version.
   It gains no access to anything else.
 
-What the SDK check is not: the scope prefix is enforced in the connector process. The server does not yet bind a
-write scope to a key, so a connector key used outside this SDK could still create records elsewhere (though, since
-records default to `writers` = their creator, it can never change or forget anyone else's). Binding a scope to a key
-at the gateway is listed as open work below.
+At the gateway, issue the connector key with `--write-scope vault` (or its own prefix). This enforces the same
+scope restriction for direct HTTP and MCP requests. Use `--membership <file> --membership-connector slack
+--membership-tenant acme` on `smartware serve` to read channel groups. The tenant must match the membership
+file. A missing or malformed file grants no extra groups.
 
 ## How the runner writes
 
@@ -69,7 +69,7 @@ p50, p95 and max for the pass (`report.lag`) and over the last 1000 writes (`rep
 
 ## How ACLs map to readers
 
-`mapAcl` turns each source ACL entry into an Smartware access token (spec §6.1):
+`mapAcl` turns each source ACL entry into a Smartware access token (spec §6.1):
 
 | Source ACL entry | Reader token |
 |---|---|
@@ -137,7 +137,7 @@ Records say `channel:C07`; who is in C07 is decided at the gateway. The connecto
 with Slack users already mapped to Smartware principal ids), and the gateway must give each user the group
 `channel:<id>` for every channel they are in. A principal holding the group `channel:C07` holds the token
 `channel:C07` (spec §6.1, M77). When someone leaves a channel, the next sync drops them from the file and they lose
-every message and every summary derived from the channel at once, with no record rewritten. Three ways to wire it:
+every message and every summary derived from the channel at once, with no record rewritten. In addition to the gateway flags above, these options are available.
 
 1. **Embedded gateway (what the tests do).** Wrap the authenticator:
    ```js
@@ -158,7 +158,7 @@ every message and every summary derived from the channel at once, with no record
 
 Do not also grant `channel:` groups statically: the resolver adds groups, it never removes them.
 
-`principalResolver` maps a Slack user id to an Smartware principal id. You supply it (for example from `users.info` emails
+`principalResolver` maps a Slack user id to a Smartware principal id. You supply it (for example from `users.info` emails
 to your IdP's subject ids, looked up in the connector process). Users it returns `null` for stay as a raw `actor`
 and are never given channel tokens.
 
@@ -198,16 +198,7 @@ against local fixtures and a fake Slack API, never the real Slack.
 
 ## Known limits and open work
 
-- **Server-side scope binding.** The scope prefix is enforced by the SDK, not by the gateway. A key-to-scope binding
-  in `smartware serve` would make it a hard boundary.
-- **Content de-duplication (engine).** The engine de-duplicates a write against an identical record by the same writer
-  with the same thread, actor, content and readers, even when an idempotency key is given. Two identical Slack
-  messages from one person in one channel (say, two "ok"s) become one record. The runner detects this, reports it as
-  `deduplicated`, and never updates or forgets the other item's record through it. An upsert whose new content equals
-  another record's is folded the same way inside the engine. Fixing this belongs in the engine.
 - **Forget needs read access**, which is why the connector reads its own records (see the trust model).
 - **Slack.** Deletions and edits are seen only inside the re-scan window; replies to a thread whose parent is older
   than the window are not picked up; archived channels and channels the bot leaves stop syncing (their members lose
   the channel token). Enterprise Grid, shared channels, files and message attachments are not handled.
-- **Membership resolver in `smartware serve`.** The CLI has no flag for it yet; today it needs an embedded gateway or the
-  OIDC or key routes above.

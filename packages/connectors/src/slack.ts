@@ -196,11 +196,12 @@ export function slackPrincipalResolver(opt: SlackResolverOptions): (principalId:
   const load = () => {
     if (!existsSync(opt.membershipPath)) { byPrincipal = new Map(); stamp = ""; return; }
     const st = statSync(opt.membershipPath);
-    const s = `${st.ino}:${st.mtimeMs}:${st.size}`;
+    const s = `${st.ino}:${st.ctimeMs}:${st.mtimeMs}:${st.size}`;
     if (s === stamp) return;
     const raw = JSON.parse(readFileSync(opt.membershipPath, "utf8"));
     const m = new Map<string, string[]>();
-    if (raw && raw.format === 1 && raw.connector === (opt.connector ?? "slack") && raw.groups && typeof raw.groups === "object") {
+    if (raw && raw.format === 1 && raw.connector === (opt.connector ?? "slack") && typeof raw.tenant === "string" && raw.tenant
+      && raw.groups && typeof raw.groups === "object" && !Array.isArray(raw.groups)) {
       for (const [g, members] of Object.entries(raw.groups as Record<string, unknown>)) {
         const i = g.indexOf(":");
         if (i <= 0 || !ns.has(g.slice(0, i)) || !Array.isArray(members)) continue;
@@ -211,14 +212,20 @@ export function slackPrincipalResolver(opt: SlackResolverOptions): (principalId:
           a.push(g);
         }
       }
-      fileTenant = typeof raw.tenant === "string" ? raw.tenant : "default";
+      fileTenant = raw.tenant;
     }
     byPrincipal = m;
     stamp = s;
   };
   return (principalId, tenant) => {
-    load();
-    if (tenant !== (opt.tenant ?? fileTenant)) return [];
+    if (opt.tenant !== undefined && tenant !== opt.tenant) return [];
+    try { load(); }
+    catch {
+      stamp = "";
+      byPrincipal.clear();
+      return [];
+    }
+    if (tenant !== fileTenant) return [];
     return [...(byPrincipal.get(principalId) ?? [])].sort();
   };
 }
