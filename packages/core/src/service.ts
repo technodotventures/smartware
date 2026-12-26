@@ -20,7 +20,7 @@ import { emptyDelta, SqliteStore, type Store, type StoreDelta } from "./store.js
 import { countTokens, sentences, stem, STOPWORDS, stripTrailingSlashes, terms, words } from "./text.js";
 import { epochSeconds, isoformat, MIN_TIME, nowMicros, type Micros } from "./time.js";
 import { SmartwareError, type Json, checkKeys, checkWriteOptions, integer, numberInRange, strings, timestamp, enumValue,
-  pyList, pyRepr, META_MAX_DEPTH, jsonDepth, checkAliases, parseClaim, parseSources } from "./validation.js";
+  pyList, pyRepr, META_MAX_DEPTH, jsonDepth, checkAliases, parseClaim, parseSources, validateEdge } from "./validation.js";
 
 const SPEC_VERSION = "0.1";
 const ENGINE_VERSION = "2.0.0";
@@ -56,9 +56,6 @@ export const MEM_KEYS = new Set(["id", "kind", "content", "claim", "scope", "rea
 export const RECALL_KEYS = new Set(["query", "queries", "as_of", "known_at", "scope", "kinds", "budget", "granularity",
   "include", "time", "mode", "min_coverage", "cursor"]);
 export const FORGET_KEYS = new Set(["ids", "mode", "cascade", "dry_run", "reason", "allow_reingest"]);
-const LINK_TYPES = ["about", "mentions", "part_of", "follows", "causes", "supports", "contradicts", "supersedes",
-  "derived_from", "relates"];
-
 function requireWriteScope(pr: Principal, scope: string) {
   if (!pr.mayWriteScope(scope)) {
     throw new SmartwareError("forbidden", `this credential may only write under ${JSON.stringify(pr.writeScopes)}`);
@@ -1078,7 +1075,7 @@ export class Service {
   // ------------------------------------------------------------ link
   async link(body: unknown, pr: Principal): Promise<Json> {
     checkKeys(body, new Set(["type", "from", "to", "valid_from", "valid_to", "sources"]), "link");
-    if (!String(body.type ?? "").startsWith("x-")) enumValue(body.type, LINK_TYPES, "type");
+    validateEdge(body);
     return this.verb(pr, true, () => {
       const e: Json = { ...body };
       for (const end of ["from", "to"]) {

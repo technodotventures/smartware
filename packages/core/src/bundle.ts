@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import type { Engine } from "./engine.js";
 import { memoryFromJson, type Memory, type Principal } from "./model.js";
-import { hasNul, integer, jsonDepth, META_MAX_DEPTH, numberInRange, parseClaim, parseSources, SmartwareError, strings, type Json } from "./validation.js";
+import { hasNul, integer, jsonDepth, META_MAX_DEPTH, numberInRange, parseClaim, parseSources,
+  SmartwareError, strings, timestamp, validateEdge, type Json } from "./validation.js";
 
 export const ENGINE_ID = /^mem_[0-9a-f]{24}$/;
 
@@ -44,6 +45,11 @@ export function parseBundle(bundle: unknown, t: string) {
     for (const key of ["kind", "scope", "thread", "actor", "role", "origin", "load", "status"]) {
       if (key in d && typeof d[key] !== "string") throw new SmartwareError("invalid_parameter", `${key} must be a string`);
     }
+    for (const key of ["observed_at", "event_time", "valid_from", "valid_to", "expires_at"]) timestamp(d[key]);
+    if (d.meta?._creator !== undefined && typeof d.meta._creator !== "string") {
+      throw new SmartwareError("invalid_parameter", "_creator must be a string");
+    }
+    timestamp(d.meta?._valid_to);
     if ("version" in d) integer(d.version, "version", 1);
     if ("seq" in d) integer(d.seq, "seq");
     if ("support" in d) integer(d.support, "support", 0);
@@ -54,16 +60,27 @@ export function parseBundle(bundle: unknown, t: string) {
     if (d.meta?._wseq !== undefined) integer(d.meta._wseq, "_wseq", 0, Number.MAX_SAFE_INTEGER - 1);
   }
   const edgeRows = parseLines("edges.jsonl" in b ? b["edges.jsonl"] : "", "edges.jsonl");
+  ids.clear();
   for (const e of edgeRows) {
     if (e === null || typeof e !== "object" || Array.isArray(e) || typeof e.from !== "string" || typeof e.to !== "string" ||
-      (e.id !== undefined && typeof e.id !== "string")) {
+        !e.from || !e.to || hasNul(e) || (e.id !== undefined && (typeof e.id !== "string" || !e.id || ids.has(e.id)))) {
       throw new SmartwareError("invalid_parameter", "every edges.jsonl line is an edge with string from and to");
     }
+    validateEdge(e);
+    if (e.id !== undefined) ids.add(e.id);
     if (e.tenant !== undefined && e.tenant !== t) throw new SmartwareError("forbidden", "edge tenant mismatch");
   }
   const tombRows: Json[] = "tombstones" in man ? man.tombstones : [];
-  if (!Array.isArray(tombRows) || tombRows.some((x: any) => !x || typeof x.id !== "string")) {
+  if (!Array.isArray(tombRows)) {
     throw new SmartwareError("invalid_parameter", "manifest.tombstones is a list of objects with a string id");
+  }
+  ids.clear();
+  for (const tomb of tombRows) {
+    if (!tomb || typeof tomb.id !== "string" || !tomb.id || tomb.id.includes("~") || ids.has(tomb.id) || hasNul(tomb)) {
+      throw new SmartwareError("invalid_parameter", "invalid or duplicate tombstone");
+    }
+    if (tomb.tenant !== undefined && tomb.tenant !== t) throw new SmartwareError("forbidden", "tombstone tenant mismatch");
+    ids.add(tomb.id);
   }
   return { rows, edgeRows, tombRows };
 }

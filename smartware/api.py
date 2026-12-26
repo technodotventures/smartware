@@ -147,6 +147,10 @@ def _claim_and_sources(raw: dict) -> tuple[Claim | None, list[Source]]:
             raise SmartwareError("invalid_parameter", "claim needs string subject, predicate and object")
         _enum(c.get("cardinality", "one"), ("one", "many"), "claim.cardinality")
         claim = Claim(**c)
+    return claim, _sources(raw)
+
+
+def _sources(raw: dict) -> list[Source]:
     if not isinstance(raw.get("sources", []), list):
         raise SmartwareError("invalid_parameter", "sources must be a list")
     sources = []
@@ -155,7 +159,18 @@ def _claim_and_sources(raw: dict) -> tuple[Claim | None, list[Source]]:
         if "uri" not in s or not all(isinstance(v, str) for v in s.values()):
             raise SmartwareError("invalid_parameter", "source needs a uri and string fields")
         sources.append(Source(**s))
-    return claim, sources
+    return sources
+
+
+def _validate_edge(edge: dict) -> None:
+    if not isinstance(edge.get("type"), str):
+        raise SmartwareError("invalid_parameter", "edges need a string type")
+    if not edge["type"].startswith("x-"):
+        _enum(edge["type"], ("about", "mentions", "part_of", "follows", "causes", "supports", "contradicts",
+                            "supersedes", "derived_from", "relates"), "type")
+    _ts(edge.get("valid_from"))
+    _ts(edge.get("valid_to"))
+    _sources(edge)
 
 
 def _enveloped(fn):
@@ -763,9 +778,7 @@ class Service:
     @_enveloped
     def link(self, body: dict, principal: Principal) -> dict:
         _check_keys(body, {"type", "from", "to", "valid_from", "valid_to", "sources"}, "link")
-        _enum(body.get("type"), ("about", "mentions", "part_of", "follows", "causes", "supports", "contradicts",
-                                 "supersedes", "derived_from", "relates"), "type") \
-            if not str(body.get("type", "")).startswith("x-") else None
+        _validate_edge(body)
         e = dict(body)
         for end in ("from", "to"):
             iid = self._in(principal.tenant, body.get(end))
@@ -1029,6 +1042,11 @@ class Service:
             for key in ("kind", "scope", "thread", "actor", "role", "origin", "load", "status"):
                 if key in d and not isinstance(d[key], str):
                     raise SmartwareError("invalid_parameter", f"{key} must be a string")
+            for key in ("observed_at", "event_time", "valid_from", "valid_to", "expires_at"):
+                _ts(d.get(key))
+            if not isinstance(d.get("meta", {}).get("_creator", ""), str):
+                raise SmartwareError("invalid_parameter", "_creator must be a string")
+            _ts(d.get("meta", {}).get("_valid_to"))
             if "version" in d:
                 _int(d["version"], "version", 1)
             if "seq" in d:
@@ -1045,12 +1063,26 @@ class Service:
                 _strs(meta["_supersedable_by"], "_supersedable_by")
             if "_wseq" in meta:
                 _int(meta["_wseq"], "_wseq", 0, 2**53 - 2)
-        if not all(isinstance(e, dict) and isinstance(e.get("from"), str) and isinstance(e.get("to"), str)
-                   and isinstance(e.get("id", ""), str) for e in edge_rows):
-            raise SmartwareError("invalid_parameter", "every edges.jsonl line is an edge with string from and to")
+        ids.clear()
+        for edge in edge_rows:
+            if (not isinstance(edge, dict) or _has_nul(edge)
+                    or not all(isinstance(edge.get(k), str) and edge[k] for k in ("from", "to"))
+                    or ("id" in edge and (not isinstance(edge["id"], str) or not edge["id"] or edge["id"] in ids))):
+                raise SmartwareError("invalid_parameter", "invalid or duplicate edge")
+            _validate_edge(edge)
+            if "id" in edge:
+                ids.add(edge["id"])
         tomb_rows = man.get("tombstones", [])
-        if not isinstance(tomb_rows, list) or not all(isinstance(x, dict) and isinstance(x.get("id"), str) for x in tomb_rows):
+        if not isinstance(tomb_rows, list):
             raise SmartwareError("invalid_parameter", "manifest.tombstones is a list of objects with a string id")
+        ids.clear()
+        for tomb in tomb_rows:
+            if (not isinstance(tomb, dict) or not isinstance(tomb.get("id"), str) or not tomb["id"]
+                    or "~" in tomb["id"] or tomb["id"] in ids or _has_nul(tomb)):
+                raise SmartwareError("invalid_parameter", "invalid or duplicate tombstone")
+            if tomb.get("tenant", t) != t:
+                raise SmartwareError("forbidden", "tombstone tenant mismatch")
+            ids.add(tomb["id"])
         id_map: dict[str, str] = {}
 
         def conv(x):

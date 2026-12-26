@@ -142,3 +142,14 @@ export function parseSources(value: unknown = []): Source[] {
     return { uri, span, hash, observed_at };
   });
 }
+
+const LINK_TYPES = ["about", "mentions", "part_of", "follows", "causes", "supports", "contradicts", "supersedes",
+  "derived_from", "relates"];
+
+export function validateEdge(edge: Json) {
+  if (typeof edge.type !== "string") throw new SmartwareError("invalid_parameter", "edges need a string type");
+  if (!edge.type.startsWith("x-")) enumValue(edge.type, LINK_TYPES, "type");
+  timestamp(edge.valid_from);
+  timestamp(edge.valid_to);
+  parseSources(edge.sources);
+}

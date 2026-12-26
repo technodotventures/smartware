@@ -163,6 +163,19 @@ class Audit3(unittest.TestCase):
         for sources in (None, 0, {}, [{"uri": "file:test", "span": []}]):
             self.assertEqual(err(s.remember, {"memories": [dict(content="test", sources=sources)]}, ROOT), "invalid_parameter")
 
+    def test_edges_and_tombstones_are_validated_before_writing(self):
+        s = svc()
+        rows = "\n".join(json.dumps({"id": i, "content": i}) for i in ("one", "two"))
+        edge = {"from": "one", "to": "two", "id": "edge", "type": "relates"}
+        for bad in (dict(edge, type=None), dict(edge, valid_to="invalid"), dict(edge, sources=[{}])):
+            self.assertEqual(err(s.import_, {"memories.jsonl": rows, "edges.jsonl": json.dumps(bad)}, ROOT), "invalid_parameter")
+            self.assertEqual(err(s.link, {k: v for k, v in bad.items() if k != "id"}, ROOT), "invalid_parameter")
+        repeated = "\n".join([json.dumps(edge)] * 2)
+        self.assertEqual(err(s.import_, {"memories.jsonl": rows, "edges.jsonl": repeated}, ROOT), "invalid_parameter")
+        for tomb, code in (({"id": "gone", "tenant": "other"}, "forbidden"), ({"id": "a~b"}, "invalid_parameter")):
+            self.assertEqual(err(s.import_, {"memories.jsonl": rows, "manifest": {"tombstones": [tomb]}}, ROOT), code)
+        self.assertEqual(s.export(ROOT)["memories.jsonl"], "")
+
     def test_export_sorted(self):
         s = svc()
         s.remember({"memories": [{"id": c, "content": w} for c, w in zip("abcd", ("alpha", "beta", "gamma", "delta"))]}, ROOT)
