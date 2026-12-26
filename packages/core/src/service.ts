@@ -1500,14 +1500,18 @@ export class Service {
   async export(pr: Principal): Promise<Json> {
     return this.verb(pr, false, () => {
       const t = pr.tenant;
-      const mems = [...this.engine.mem.values()].filter((m) => m.tenant === t && this.canRead(m, pr, ["secret"]));
-      mems.sort((a, b) => pyCmp(this.out(t, a.id), this.out(t, b.id)));
-      const lines = mems.map((m) => pyDumps(this.record(m, pr, true), { sortKeys: true, floatKeys: FLOATS }));
+      // Ranking uses insertion order for ties. Preserve that order through an export/import cycle.
+      const internal = isAdmin(pr);
+      const lines: string[] = [];
+      for (const id of this.engine.order.get(t) ?? []) {
+        const m = this.engine.mem.get(id)!;
+        if (this.canRead(m, pr, ["secret"])) lines.push(pyDumps(this.record(m, pr, internal), { sortKeys: true, floatKeys: FLOATS }));
+      }
       const edges = [...this.edgesMap.values()].sort((x, y) => pyCmp(x.id, y.id)).filter((e) => this.edgeVisible(e, pr, ["secret"]))
         .map((e) => pyDumps({ ...stripUnderscore(e), from: this.out(t, e.from), to: this.out(t, e.to) }, { sortKeys: true }));
       const manifest = { spec: SPEC_VERSION, tenant: t, count: lines.length,
         sha256: createHash("sha256").update(lines.join("\n")).digest("hex"),
-        tombstones: [...this.tombstones.values()].filter((x) => x.tenant === t).sort((x, y) => pyCmp(x.id, y.id))
+        tombstones: [...this.tombstones.values()].filter((x) => internal && x.tenant === t).sort((x, y) => pyCmp(x.id, y.id))
           .map((x) => sortedKeys(stripUnderscore(x))) };
       return env({ manifest, "memories.jsonl": lines.join("\n"), "edges.jsonl": edges.join("\n") });
     });
@@ -1613,7 +1617,7 @@ export class Service {
       }
       for (const m of mems) {
         if (E.mem.has(m.id)) continue;
-        const got = E.remember(m, new Principal((m.meta._creator as string) ?? "system", [], t), true);
+        const got = E.remember(m, new Principal((m.meta._creator as string) ?? "system", [], t), true, ENGINE_ID.test(m.id));
         if (got.length && got[0] === m.id) {
           n++;
           if (m.claim) keys.add(t + "\0" + claimKey(m.claim));

@@ -164,7 +164,7 @@ def canon_lists(verb, v):
         v["affected"] = sorted(v["affected"])
     if verb == "export":
         v["manifest"]["tombstones"].sort(key=lambda row: row["id"])
-        v["memories.jsonl"] = sorted(json.dumps(json.loads(l), sort_keys=True) for l in v["memories.jsonl"].split("\n") if l.strip()) if isinstance(v["memories.jsonl"], str) else v["memories.jsonl"]
+        v["memories.jsonl"] = [json.loads(line) for line in v["memories.jsonl"].splitlines() if line.strip()]
         v["edges.jsonl"] = sorted(json.dumps(json.loads(l), sort_keys=True) for l in v["edges.jsonl"].split("\n") if l.strip()) if isinstance(v["edges.jsonl"], str) else v["edges.jsonl"]
     return v
 

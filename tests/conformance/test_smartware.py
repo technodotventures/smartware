@@ -422,6 +422,24 @@ class L4Adaptive(unittest.TestCase):
         self.assertLessEqual(p["tokens"], 30)
         self.assertNotIn("sushi", json.dumps(p))
 
+    def test_export_preserves_ties_and_distinct_client_ids(self):
+        self.s.remember({"memories": [ev("Archive project", id=i, thread="archive") for i in ("z", "a", "m")]}, ADMIN)
+        query = {"query": "archive project", "as_of": "2030-01-01"}
+        original = self.s.recall(query, ADMIN)["items"]
+        restored = make_service()
+        bundle = self.s.export(ADMIN)
+        self.assertEqual(restored.import_(bundle, ADMIN)["imported"], 3)
+        self.assertEqual(restored.recall(query, ADMIN)["items"], original)
+        self.assertEqual(restored.export(ADMIN)["memories.jsonl"], bundle["memories.jsonl"])
+
+    def test_personal_export_omits_private_tombstones_and_internal_metadata(self):
+        self.s.remember({"memories": [ev("private", id="private-id", readers=["principal:bob"]), ev("public")]}, ADMIN)
+        self.s.forget({"ids": ["private-id"], "mode": "purge"}, ADMIN)
+        bundle = self.s.export(ALICE)
+        self.assertEqual(bundle["manifest"]["tombstones"], [])
+        self.assertNotIn("_creator", bundle["memories.jsonl"])
+        self.assertEqual(self.s.export(ADMIN)["manifest"]["tombstones"][0]["id"], "private-id")
+
     def test_export_import_round_trip(self):  # §8.3
         self.s.remember({"memories": [ev("alpha note", thread="t", seq=0),
                                       {"kind": "fact", "content": "Maya lives in Lisbon",

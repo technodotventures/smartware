@@ -949,16 +949,18 @@ class Service:
     def export(self, principal: Principal) -> dict:
         t = principal.tenant
         # secret-labelled records are exported only to principals holding label:secret (or admins)
-        mems = [m for m in self.engine.mem.values() if m.tenant == t and self._can_read(m, principal, ("secret",))]
-        lines = [json.dumps(self._record(m, principal, internal=True), sort_keys=True, default=str)
-                 for m in sorted(mems, key=lambda m: self._out(t, m.id))]
+        # Preserve the ranking tie-break order when importing this bundle.
+        internal = is_admin(principal)
+        mems = (self.engine.mem[i] for i in self.engine.order)
+        lines = [json.dumps(self._record(m, principal, internal=internal), sort_keys=True, default=str)
+                 for m in mems if m.tenant == t and self._can_read(m, principal, ("secret",))]
         edges = [json.dumps({k: v for k, v in dict(e, **{"from": self._out(t, e["from"]), "to": self._out(t, e["to"])}).items()
                              if not k.startswith("_")}, sort_keys=True)
                  for e in sorted(self._edges.values(), key=lambda e: e["id"]) if self._edge_visible(e, principal, ("secret",))]
         manifest = {"spec": SPEC_VERSION, "tenant": t, "count": len(lines),
                     "sha256": hashlib.sha256("\n".join(lines).encode()).hexdigest(),
                     "tombstones": [{k: x[k] for k in sorted(x) if not k.startswith("_")}
-                                   for x in sorted(self._tombstones.values(), key=lambda x: x["id"]) if x["tenant"] == t]}
+                                   for x in sorted(self._tombstones.values(), key=lambda x: x["id"]) if internal and x["tenant"] == t]}
         return {"manifest": manifest, "memories.jsonl": "\n".join(lines), "edges.jsonl": "\n".join(edges)}
 
     @_enveloped
@@ -1032,7 +1034,8 @@ class Service:
         for m in built:
             if m.id in self.engine.mem:
                 continue
-            got = self.engine.remember(m, Principal(m.meta.get("_creator", "system"), tenant=t), chain_only=True)
+            got = self.engine.remember(m, Principal(m.meta.get("_creator", "system"), tenant=t),
+                                       chain_only=True, dedup_content=bool(_ENGINE_ID.fullmatch(m.id)))
             if got and got[0] == m.id:
                 n += 1
                 if m.claim is not None:
