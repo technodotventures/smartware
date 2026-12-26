@@ -22,6 +22,8 @@ writeFileSync(set, JSON.stringify({ format: "smartware-bench-1", id: "h1", memor
 
 test("metrics: greedy skip packing, evidence recall and MRR", () => {
   const items = [{ ids: ["a"], text: "x".repeat(4000) }, { ids: ["b"], text: "short answer" }];
+  assert.deepEqual(pack(items.slice(0, 1), 2).kept, [{ ids: ["a"], text: "xxxxxxxx" }]);
+  assert.deepEqual(pack(items, 0).kept, []);
   const p = pack(items, 500);
   assert.deepEqual([...p.covered], ["b"]); // the long item is skipped, the next one still fits
   const m = scoreQuery(items, new Set(["b"]), "short answer", new Map([["b", "short answer"]]), new Map([["b", "t"]]));

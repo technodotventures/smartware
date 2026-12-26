@@ -17,6 +17,8 @@ system).
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
 from .system import Item
 from smartware.text import count_tokens, terms
 
@@ -32,34 +34,33 @@ def pack(items: list[Item], budget: int, counter=None, skip: bool = False) -> tu
     skip=False: stop at the first item that does not fit (truncation).
     skip=True : greedy fill, skipping items that do not fit and continuing (charitable to large items)."""
     counter = counter or count_tokens
-    if skip:
-        covered, used, kept = set(), 0, []
-        for it in items:
-            c = counter(it.text)
-            if used + c > budget:
-                continue
-            used += c
-            covered.update(it.turn_ids)
-            kept.append(it)
-        if not kept and items:
-            covered.update(items[0].turn_ids[:1])
-            kept.append(items[0])
-            used = budget
-        return covered, used, kept
     covered: set[str] = set()
     used = 0
     kept = []
-    for i, it in enumerate(items):
-        c = counter(it.text)
-        if used + c > budget:
-            if i == 0:  # always allow the first item, truncated
-                kept.append(it)
-                covered.update(it.turn_ids[: max(1, int(len(it.turn_ids) * budget / max(c, 1)))])
-                used = budget
+    for it in items:
+        cost = counter(it.text)
+        if used + cost > budget:
+            if skip:
+                continue
             break
-        used += c
+        used += cost
         covered.update(it.turn_ids)
         kept.append(it)
+    if not kept and items and budget > 0:
+        # A partial first item may only contribute terms inside the actual budget.
+        first = items[0]
+        lo, hi = 0, len(first.text)
+        while lo < hi:
+            mid = (lo + hi + 1) // 2
+            if counter(first.text[:mid]) <= budget:
+                lo = mid
+            else:
+                hi = mid - 1
+        count = 1 if skip else max(1, len(first.turn_ids) * budget // counter(first.text))
+        truncated = replace(first, text=first.text[:lo], turn_ids=first.turn_ids[:count])
+        kept.append(truncated)
+        covered.update(truncated.turn_ids)
+        used = counter(truncated.text)
     return covered, used, kept
 
 
