@@ -138,6 +138,41 @@ def _num(v, name, lo=None, hi=None):
     return float(v)
 
 
+def _claim_and_sources(raw: dict) -> tuple[Claim | None, list[Source]]:
+    claim = None
+    if raw.get("claim") is not None:
+        c = raw["claim"]
+        _check_keys(c, {"subject", "predicate", "object", "cardinality"}, "claim")
+        if not all(isinstance(c.get(k), str) and c.get(k) for k in ("subject", "predicate", "object")):
+            raise SmartwareError("invalid_parameter", "claim needs string subject, predicate and object")
+        _enum(c.get("cardinality", "one"), ("one", "many"), "claim.cardinality")
+        claim = Claim(**c)
+    return claim, _sources(raw)
+
+
+def _sources(raw: dict) -> list[Source]:
+    if not isinstance(raw.get("sources", []), list):
+        raise SmartwareError("invalid_parameter", "sources must be a list")
+    sources = []
+    for s in raw.get("sources", []):
+        _check_keys(s, {"uri", "span", "hash", "observed_at"}, "source")
+        if "uri" not in s or not all(isinstance(v, str) for v in s.values()):
+            raise SmartwareError("invalid_parameter", "source needs a uri and string fields")
+        sources.append(Source(**s))
+    return sources
+
+
+def _validate_edge(edge: dict) -> None:
+    if not isinstance(edge.get("type"), str):
+        raise SmartwareError("invalid_parameter", "edges need a string type")
+    if not edge["type"].startswith("x-"):
+        _enum(edge["type"], ("about", "mentions", "part_of", "follows", "causes", "supports", "contradicts",
+                            "supersedes", "derived_from", "relates"), "type")
+    _ts(edge.get("valid_from"))
+    _ts(edge.get("valid_to"))
+    _sources(edge)
+
+
 def _enveloped(fn):
     @functools.wraps(fn)
     def wrap(self, *a, **kw):
@@ -283,6 +318,7 @@ class Service:
         d["derived_from"] = [self._out(t, i) for i in m.derived_from if internal or keep(i)]
         if internal:
             meta = dict(d["meta"])
+            meta.pop("_review", None)  # local undo state must stay out of all portable exports
             if "_supersedable_by" in meta:
                 meta["_supersedable_by"] = [self._out(t, i) for i in meta["_supersedable_by"]]
             d["meta"] = meta
@@ -382,20 +418,7 @@ class Service:
             src = self.engine.mem.get(s)
             if src is None or not self._can_read(src, principal, ("secret",)):
                 raise SmartwareError("forbidden", f"cannot derive from {self._out(t, s)}")
-        claim = None
-        if raw.get("claim") is not None:
-            c = raw["claim"]
-            _check_keys(c, {"subject", "predicate", "object", "cardinality"}, "claim")
-            if not all(isinstance(c.get(k), str) and c.get(k) for k in ("subject", "predicate", "object")):
-                raise SmartwareError("invalid_parameter", "claim needs string subject, predicate and object")
-            _enum(c.get("cardinality", "one"), ("one", "many"), "claim.cardinality")
-            claim = Claim(**c)
-        sources = []
-        for s in raw.get("sources", []):
-            _check_keys(s, {"uri", "span", "hash", "observed_at"}, "source")
-            if not isinstance(s.get("uri"), str):
-                raise SmartwareError("invalid_parameter", "source.uri is required")
-            sources.append(Source(**{k: str(v) for k, v in s.items()}))
+        claim, sources = _claim_and_sources(raw)
         m_kw = {"meta": dict(raw.get("meta", {}))}
         self._parse_time(raw, m_kw)
         if origin != "observed" and not sources:
@@ -455,7 +478,8 @@ class Service:
                 raise SmartwareError("invalid_parameter", f"{self._out(t, m.id)} appears twice in one batch")
             seen.add(m.id)
         olds = []
-        for raw, m in zip(raws, mems):
+        replacements = set()
+        for raw, m in zip(raws, mems, strict=True):
             if not body.get("allow_reingest"):
                 # blocked only if the writer could read the retracted record: never reveals others' content
                 for bid in self._blocked.get((t, m.content_hash()), []):
@@ -483,7 +507,7 @@ class Service:
                 # a proposal may name what it would replace; nothing changes until it is approved (§4.1)
                 if m.kind in ("event", "document"):
                     raise SmartwareError("invalid_parameter", "evidence (event/document) is never superseded")
-                for old in _strs(raw.get("supersedes", []), "supersedes"):
+                for old in dict.fromkeys(_strs(raw.get("supersedes", []), "supersedes")):
                     oi = self._in(t, old)
                     om = self.engine.mem.get(oi)
                     if om is None or not self._can_read(om, principal, ("secret",)) or \
@@ -491,10 +515,13 @@ class Service:
                         raise SmartwareError("forbidden", f"cannot supersede {old}")
                     if om.kind in ("event", "document"):
                         raise SmartwareError("invalid_parameter", "evidence (event/document) is never superseded")
+                    if mode == "supersede" and oi in replacements:
+                        raise SmartwareError("invalid_parameter", "multiple replacements for one record")
+                    replacements.add(oi)
                     sup.append(oi)
             olds.append((existing, sup))
         out = []
-        for raw, (existing, sup), m in zip(raws, olds, mems):
+        for raw, (existing, sup), m in zip(raws, olds, mems, strict=True):
             stale = []
             if existing is not None:
                 m.version = existing.version + 1
@@ -510,17 +537,13 @@ class Service:
                 self.engine.order.remove(m.id)
                 self.engine.tcount[existing.tenant] -= 1
             if mode == "propose":
-                m.supersedes.extend(sup)  # pending: applied on approval
-                sup = []
-            for oi in sup:
-                om = self.engine.mem[oi]
-                om.status, om.superseded_by = "superseded", m.id
-                om.valid_to = m.valid_from or m.event_time or _clock.now()
-                om.meta["_explicit_superseded"] = True
-                om.version += 1
-                m.supersedes.append(oi)
-                self._log("supersede", oi, principal)
-            ids = self.engine.remember(m, principal, dedup_content=raw.get("id") is None)
+                m.supersedes = sup
+            # Resolve content replays before touching either side of a replacement.
+            replace = mode == "supersede" and bool(sup)
+            ids = self.engine.remember(m, principal, chain_only=replace,
+                                       dedup_content=raw.get("id") is None and key is None)
+            if replace and ids == [m.id]:
+                self._apply_replacements(m, sup, principal)
             if ids != [m.id] and existing is not None:
                 raise RuntimeError("upsert must store the record under its own id")
             if existing is not None:
@@ -756,9 +779,7 @@ class Service:
     @_enveloped
     def link(self, body: dict, principal: Principal) -> dict:
         _check_keys(body, {"type", "from", "to", "valid_from", "valid_to", "sources"}, "link")
-        _enum(body.get("type"), ("about", "mentions", "part_of", "follows", "causes", "supports", "contradicts",
-                                 "supersedes", "derived_from", "relates"), "type") \
-            if not str(body.get("type", "")).startswith("x-") else None
+        _validate_edge(body)
         e = dict(body)
         for end in ("from", "to"):
             iid = self._in(principal.tenant, body.get(end))
@@ -772,6 +793,12 @@ class Service:
 
     def _edge_visible(self, e: dict, principal: Principal, labels: tuple = ()) -> bool:
         a, b = self.engine.mem.get(e["from"]), self.engine.mem.get(e["to"])
+        if "_review" in e:
+            now = _clock.now()
+            if (not a or not b or e["_review"] != [a.version, b.version] or a.scope != b.scope or
+                    any(m.status != "active" or not self.engine.valid_at(m, now)
+                        or (m.expires_at is not None and m.expires_at <= now) for m in (a, b))):
+                return False
         return bool(e.get("tenant") == principal.tenant and a and b and self._can_read(a, principal, labels)
                     and self._can_read(b, principal, labels))
 
@@ -779,7 +806,8 @@ class Service:
         iid = self._in(principal.tenant, mem_id)
         t = principal.tenant
         # ordered by (from, to, type), not insertion order: an import inserts in its own order
-        out = [dict(e, **{"from": self._out(t, e["from"]), "to": self._out(t, e["to"])})
+        out = [dict({k: v for k, v in e.items() if not k.startswith("_")},
+                    **{"from": self._out(t, e["from"]), "to": self._out(t, e["to"])})
                for e in self._edges.values() if iid in (e["from"], e["to"]) and self._edge_visible(e, principal)]
         return sorted(out, key=lambda e: (str(e["from"]), str(e["to"]), str(e["type"])))
 
@@ -795,7 +823,9 @@ class Service:
         for cid in _strs(body.get("ids"), "ids"):
             i = self._in(t, cid)
             m = self.engine.mem.get(i)
-            if m is None or not self._can_read(m, principal, ("secret",)):
+            # The creator may remove a secret still covered by its source ACL and write permission.
+            if m is None or not (self._can_read(m, principal, ("secret",)) or
+                                 (m.meta.get("_creator") == principal.id and self.engine.matches_readers(m, principal))):
                 raise SmartwareError("not_found", cid)
             if not self._can_write(m, principal):
                 raise SmartwareError("forbidden", f"no write access to {cid}")
@@ -804,7 +834,7 @@ class Service:
             ids.append(i)
         affected = self.engine.cascade_set(ids, cascade)
         # the caller sees only what it may read; cascaded records it cannot read are still forgotten (M28)
-        visible = sorted(self._out(t, i) for i in affected if self._readable_id(i, principal) or i in ids)
+        visible = sorted(self._out(t, i) for i in affected if self._readable_id(i, principal))
         if body.get("dry_run"):
             return {"dry_run": True, "affected": visible}
         if not body.get("allow_reingest"):
@@ -844,6 +874,18 @@ class Service:
                 out["rule_candidate"] = r["ids"][0]
         return out
 
+    def _apply_replacements(self, m: Memory, targets: list[str], principal: Principal) -> None:
+        m.supersedes = targets
+        for oid in targets:
+            old = self.engine.mem[oid]
+            old.status, old.superseded_by = "superseded", m.id
+            old.valid_to = m.valid_from or m.event_time or _clock.now()
+            old.meta["_explicit_superseded"] = True
+            old.version += 1
+            self._log("supersede", oid, principal)
+        if m.claim is not None and m.kind not in ("event", "document"):
+            self.engine._supersede(m, principal)
+
     @_enveloped
     def approve(self, mem_id: str, principal: Principal) -> dict:
         iid = self._in(principal.tenant, mem_id)
@@ -854,20 +896,13 @@ class Service:
             raise SmartwareError("forbidden", "approval requires write access or the approver role")
         m.status = "active"
         m.version += 1
-        pending, m.supersedes = list(m.supersedes), []
-        for oi in pending:  # what the proposal named (§4.1), if it is still current and the approver may write it
-            om = self.engine.mem.get(oi)
-            if om is None or om.status != "active" or not self._can_read(om, principal, ("secret",)) or \
-                    not (self._can_write(om, principal) or "approver" in principal.groups):
-                continue
-            om.status, om.superseded_by = "superseded", m.id
-            om.valid_to = m.valid_from or m.event_time or _clock.now()
-            om.meta["_explicit_superseded"] = True
-            om.version += 1
-            m.supersedes.append(oi)
-            self._log("supersede", oi, principal)
-        if m.claim is not None and m.kind not in ("event", "document"):
-            self.engine._supersede(m, principal)  # an approved claim supersedes like any other (M48)
+        current = []
+        for oid in m.supersedes:
+            old = self.engine.mem.get(oid)
+            if (old and old.status == "active" and self._can_read(old, principal, ("secret",))
+                    and (self._can_write(old, principal) or "approver" in principal.groups)):
+                current.append(oid)
+        self._apply_replacements(m, current, principal)
         self.engine.touch(m.tenant)
         self._log("approve", iid, principal)
         return {"id": mem_id, "status": "active", "version": m.version}
@@ -984,6 +1019,9 @@ class Service:
         t = principal.tenant
         if not isinstance(bundle, dict) or not isinstance(bundle.get("memories.jsonl"), str):
             raise SmartwareError("invalid_parameter", "bundle needs memories.jsonl")
+        edges = bundle.get("edges.jsonl", "")
+        if not isinstance(edges, str):
+            raise SmartwareError("invalid_parameter", "edges.jsonl must be a string")
         man = bundle.get("manifest", {})
         if not isinstance(man, dict):
             raise SmartwareError("invalid_parameter", "manifest must be an object")
@@ -991,9 +1029,13 @@ class Service:
             raise SmartwareError("forbidden", "bundle tenant mismatch")
         try:
             rows = [json.loads(l) for l in bundle["memories.jsonl"].split("\n") if l.strip()]
-            edge_rows = [json.loads(l) for l in str(bundle.get("edges.jsonl", "")).split("\n") if l.strip()]
+            edge_rows = [json.loads(l) for l in edges.split("\n") if l.strip()]
         except ValueError as e:
             raise SmartwareError("invalid_parameter", f"bad bundle line: {e}")
+        if "count" in man and (type(man["count"]) is not int or man["count"] != len(rows)):
+            raise SmartwareError("invalid_parameter", "bundle count mismatch")
+        if "sha256" in man and man["sha256"] != hashlib.sha256(bundle["memories.jsonl"].encode()).hexdigest():
+            raise SmartwareError("invalid_parameter", "bundle hash mismatch")
         ids = set()
         for d in rows:
             if (not isinstance(d, dict) or not isinstance(d.get("id"), str) or not d["id"] or "~" in d["id"]
@@ -1002,6 +1044,25 @@ class Service:
                     or (d.get("superseded_by") is not None and not isinstance(d["superseded_by"], str))):
                 raise SmartwareError("invalid_parameter", "invalid or duplicate memories.jsonl record")
             ids.add(d["id"])
+            if _json_depth(d.get("meta"), 0) > META_MAX_DEPTH:
+                raise SmartwareError("invalid_parameter", "meta too deep")
+            _claim_and_sources(d)
+            for key in ("kind", "scope", "thread", "actor", "role", "origin", "load", "status"):
+                if key in d and not isinstance(d[key], str):
+                    raise SmartwareError("invalid_parameter", f"{key} must be a string")
+            for key in ("observed_at", "event_time", "valid_from", "valid_to", "expires_at"):
+                _ts(d.get(key))
+            if not isinstance(d.get("meta", {}).get("_creator", ""), str):
+                raise SmartwareError("invalid_parameter", "_creator must be a string")
+            _ts(d.get("meta", {}).get("_valid_to"))
+            if "version" in d:
+                _int(d["version"], "version", 1)
+            if "seq" in d:
+                _int(d["seq"], "seq")
+            if "support" in d:
+                _int(d["support"], "support", 0)
+            if "confidence" in d:
+                _num(d["confidence"], "confidence", 0, 1)
             for key in ("supersedes", "derived_from", "labels", "readers", "writers"):
                 if key in d:
                     _strs(d[key], key, nullable=key in ("readers", "writers"))
@@ -1010,12 +1071,26 @@ class Service:
                 _strs(meta["_supersedable_by"], "_supersedable_by")
             if "_wseq" in meta:
                 _int(meta["_wseq"], "_wseq", 0, 2**53 - 2)
-        if not all(isinstance(e, dict) and isinstance(e.get("from"), str) and isinstance(e.get("to"), str)
-                   and isinstance(e.get("id", ""), str) for e in edge_rows):
-            raise SmartwareError("invalid_parameter", "every edges.jsonl line is an edge with string from and to")
+        ids.clear()
+        for edge in edge_rows:
+            if (not isinstance(edge, dict) or _has_nul(edge)
+                    or not all(isinstance(edge.get(k), str) and edge[k] for k in ("from", "to"))
+                    or ("id" in edge and (not isinstance(edge["id"], str) or not edge["id"] or edge["id"] in ids))):
+                raise SmartwareError("invalid_parameter", "invalid or duplicate edge")
+            _validate_edge(edge)
+            if "id" in edge:
+                ids.add(edge["id"])
         tomb_rows = man.get("tombstones", [])
-        if not isinstance(tomb_rows, list) or not all(isinstance(x, dict) and isinstance(x.get("id"), str) for x in tomb_rows):
+        if not isinstance(tomb_rows, list):
             raise SmartwareError("invalid_parameter", "manifest.tombstones is a list of objects with a string id")
+        ids.clear()
+        for tomb in tomb_rows:
+            if (not isinstance(tomb, dict) or not isinstance(tomb.get("id"), str) or not tomb["id"]
+                    or "~" in tomb["id"] or tomb["id"] in ids or _has_nul(tomb)):
+                raise SmartwareError("invalid_parameter", "invalid or duplicate tombstone")
+            if tomb.get("tenant", t) != t:
+                raise SmartwareError("forbidden", "tombstone tenant mismatch")
+            ids.add(tomb["id"])
         id_map: dict[str, str] = {}
 
         def conv(x):
@@ -1036,11 +1111,13 @@ class Service:
         for d in rows:
             d = dict(d)
             d.pop("written_by", None)
+            d["tenant"] = t
             d["id"] = conv(d["id"])
             d["supersedes"] = [conv(x) for x in d.get("supersedes", [])]
             d["superseded_by"] = conv(d["superseded_by"]) if d.get("superseded_by") else None
             d["derived_from"] = [conv(x) for x in d.get("derived_from", [])]
             meta = dict(d.get("meta", {}))
+            meta.pop("_review", None)
             if "_supersedable_by" in meta:
                 meta["_supersedable_by"] = [conv(x) for x in meta["_supersedable_by"]]
             d["meta"] = meta
@@ -1063,7 +1140,7 @@ class Service:
                 continue
             self.engine._wseq = max(self.engine._wseq, m.meta.get("_wseq", 0))
             got = self.engine.remember(m, Principal(m.meta.get("_creator", "system"), tenant=t),
-                                       chain_only=True, dedup_content=bool(_ENGINE_ID.fullmatch(m.id)))
+                                       chain_only=True, dedup_content=False)
             if got and got[0] == m.id:
                 n += 1
                 if m.claim is not None:
@@ -1073,6 +1150,7 @@ class Service:
             self.engine.resolve_chain(k)
         for e in edge_rows:
             e = dict(e)
+            e.pop("_review", None)
             e["from"], e["to"] = conv(e["from"]), conv(e["to"])
             a, b = self.engine.mem.get(e["from"]), self.engine.mem.get(e["to"])
             if not (a and b and a.tenant == t and b.tenant == t):

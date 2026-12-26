@@ -15,6 +15,8 @@ from collections import defaultdict
 
 import numpy as np
 
+from .files import read_json, write_json
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BUDGET, BATCH, SEED = 1000, 15, 3
 CLEAN = {"render": "clean"}
@@ -33,7 +35,7 @@ def _dir(r):
 
 def _tasks(r):
     from .data import load_lme_s
-    split = json.load(open(os.path.join(_dir(r), "meta.json")))["split"]
+    split = read_json(os.path.join(_dir(r), "meta.json"))["split"]
     return {t.queries[0].qid: t for t in load_lme_s(split=split, day=True)}
 
 
@@ -42,7 +44,7 @@ def export(r, name):
     from .metrics import chars4, pack
     from .run import make
     from .system import Item
-    qids = set(json.load(open(os.path.join(_dir(r), "questions.json"))))
+    qids = set(read_json(os.path.join(_dir(r), "questions.json")))
     system, kw, chrono = VARIANTS.get(name, (name, {}, False))
     enc = Encoders.load()
     out = {}
@@ -70,18 +72,18 @@ def export(r, name):
         out[qid] = {"context": "\n".join(i.text for i in kept), "tokens": used}
         enc.dense._cache.clear()
     os.makedirs(os.path.join(_dir(r), "ctx"), exist_ok=True)
-    json.dump(out, open(os.path.join(_dir(r), "ctx", f"{name}.json"), "w"))
+    write_json(os.path.join(_dir(r), "ctx", f"{name}.json"), out)
     print("exported", name, len(out))
 
 
 def batches(r):
     d = _dir(r)
     tasks = _tasks(r)
-    qids = json.load(open(os.path.join(d, "questions.json")))
+    qids = read_json(os.path.join(d, "questions.json"))
     items, key = [], {}
     for f in sorted(glob.glob(os.path.join(d, "ctx", "*.json"))):
         name = os.path.basename(f)[:-5]
-        ctx = json.load(open(f))
+        ctx = read_json(f)
         assert set(ctx) == set(qids), name
         items += [(name, qid, ctx[qid]) for qid in qids]
     random.Random(SEED).shuffle(items)
@@ -102,8 +104,8 @@ def batches(r):
         pending = rest
     os.makedirs(os.path.join(d, "batches"), exist_ok=True)
     for i, b in enumerate(bs):
-        json.dump(b, open(os.path.join(d, "batches", f"b{i:03d}.json"), "w"), indent=0)
-    json.dump(key, open(os.path.join(d, "_key.json"), "w"), indent=0)
+        write_json(os.path.join(d, "batches", f"b{i:03d}.json"), b, indent=0)
+    write_json(os.path.join(d, "_key.json"), key, indent=0)
     os.makedirs(os.path.join(d, "answers"), exist_ok=True)
     print(len(out), "items,", len(bs), "batches")
 
@@ -112,21 +114,20 @@ def external_inputs(r):
     d = _dir(r)
     items = []
     for f in sorted(glob.glob(os.path.join(d, "batches", "b[0-9][0-9][0-9].json"))):
-        items += json.load(open(f))
-    key = json.load(open(os.path.join(d, "_key.json")))
+        items += read_json(f)
+    key = read_json(os.path.join(d, "_key.json"))
     os.makedirs(os.path.join(d, "external"), exist_ok=True)
-    json.dump(items, open(os.path.join(d, "external", "items.json"), "w"))
-    json.dump({u: {"question": k["question"], "question_type": k["category"], "gold": k["gold"]} for u, k in key.items()},
-              open(os.path.join(d, "external", "judge_meta.json"), "w"))
+    write_json(os.path.join(d, "external", "items.json"), items)
+    write_json(os.path.join(d, "external", "judge_meta.json"), {u: {"question": k["question"], "question_type": k["category"], "gold": k["gold"]} for u, k in key.items()})
     print(len(items), "external items")
 
 
 def judge(r, size: int = 150):
     d = _dir(r)
-    key = json.load(open(os.path.join(d, "_key.json")))
+    key = read_json(os.path.join(d, "_key.json"))
     ans = {}
     for f in glob.glob(os.path.join(d, "answers", "a*.json")):
-        ans.update(json.load(open(f)))
+        ans.update(read_json(f))
     missing = sorted(set(key) - set(ans))
     if missing:
         sys.exit(f"{len(missing)} answers missing, e.g. {missing[:5]}")
@@ -135,21 +136,22 @@ def judge(r, size: int = 150):
     random.Random(7).shuffle(items)
     os.makedirs(os.path.join(d, "judge"), exist_ok=True)
     for i in range(0, len(items), size):
-        json.dump(items[i:i + size], open(os.path.join(d, "judge", f"j{i // size:02d}.json"), "w"), indent=0)
+        write_json(os.path.join(d, "judge", f"j{i // size:02d}.json"), items[i:i + size], indent=0)
     print((len(items) + size - 1) // size, "judge batches")
 
 
 def score(r, source="claude", ref="smartware"):
     d = _dir(r)
-    key = json.load(open(os.path.join(d, "_key.json")))
+    key = read_json(os.path.join(d, "_key.json"))
     v = {}
     if source == "external":
-        for line in open(os.path.join(d, "external", "verdicts.jsonl")):
-            x = json.loads(line)
-            v[x["uid"]] = 1.0 if x["verdict"] == "CORRECT" else 0.0
+        with open(os.path.join(d, "external", "verdicts.jsonl"), encoding="utf-8") as verdicts:
+            for line in verdicts:
+                x = json.loads(line)
+                v[x["uid"]] = 1.0 if x["verdict"] == "CORRECT" else 0.0
     else:
         for f in glob.glob(os.path.join(d, "judge", "v*.json")):
-            v.update({u: 1.0 if str(x).upper().startswith("CORRECT") else 0.0 for u, x in json.load(open(f)).items()})
+            v.update({u: 1.0 if str(x).upper().startswith("CORRECT") else 0.0 for u, x in read_json(f).items()})
     if set(key) - set(v):
         sys.exit(f"{len(set(key) - set(v))} verdicts missing")
     per_q, cat = defaultdict(dict), defaultdict(list)
@@ -177,8 +179,8 @@ def score(r, source="claude", ref="smartware"):
            "by_category": {c: {s: float(np.mean(cat[(c, s)])) for s in systems} for c in cats},
            "n_by_category": {c: len(cat[(c, systems[0])]) for c in cats}}
     if source == "external" and os.path.exists(os.path.join(d, "external", "run_info.json")):
-        out["run"] = json.load(open(os.path.join(d, "external", "run_info.json")))
-    json.dump(out, open(os.path.join(d, f"score_{source}_{ref}.json"), "w"), indent=1)
+        out["run"] = read_json(os.path.join(d, "external", "run_info.json"))
+    write_json(os.path.join(d, f"score_{source}_{ref}.json"), out, indent=1)
     for s in sorted(acc, key=lambda s: -acc[s]):
         c = comp.get(s)
         print(f"{s:34s} {acc[s] * 100:5.1f}" + (f"  {ref}-minus {c['diff'] * 100:+.1f} [{c['ci95'][0] * 100:+.1f}, "

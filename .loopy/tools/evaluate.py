@@ -83,7 +83,7 @@ def main(argv=None):
         "evaluator_results": results,
         "usage": usage,
         "status": "done",
-        "at": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+        "at": datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds"),
     }
     print(json.dumps(exp, indent=2))
     return 0

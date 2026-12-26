@@ -11,9 +11,9 @@ import { createHash } from "node:crypto";
 import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join, relative, resolve, sep } from "node:path";
 import { stripTrailingSlashes } from "@technodotventures/smartware-core";
-import { SmartwareHttp, type Json } from "./http.js";
+import { SmartwareClient } from "@technodotventures/smartware-client";
 import { formatFrontmatter, parseNote, type FrontValue, type Frontmatter } from "./frontmatter.js";
-import { defineConnector, type Connector, type SourceItem } from "./sdk.js";
+import { defineConnector, type Connector, type Json, type SourceItem } from "./sdk.js";
 
 export interface VaultOptions {
   /** Vault root directory. */
@@ -219,8 +219,8 @@ function uniform<T>(xs: T[]): T | undefined {
  * comment per record. Derived records (summaries, facts, observations) go under .smartware/derived/, a dot folder the vault
  * connector never ingests, so re-ingesting a rendered vault does not turn derived memories into evidence. */
 export async function renderVault(url: string, token: string, outDir: string, opt: RenderOptions = {}): Promise<RenderResult> {
-  const http = new SmartwareHttp({ url, token, tenant: opt.tenant });
-  const bundle = await http.export();
+  const http = new SmartwareClient({ url, token, tenant: opt.tenant });
+  const bundle = await http.advanced.export();
   const statuses = new Set(opt.statuses ?? ["active"]);
   const recs: Json[] = String(bundle["memories.jsonl"] ?? "").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l))
     .filter((r) => statuses.has(r.status));

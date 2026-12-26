@@ -3,11 +3,23 @@ from __future__ import annotations
 
 import html
 import os
+from pathlib import Path
 
-from .report import BASE, HEAD, METRICS, RES, label, load, load_tuned, mean_excl, paired, verdict
+from .report import (
+    BASE,
+    HEAD,
+    METRICS,
+    RES,
+    label,
+    load,
+    load_tuned,
+    mean_excl,
+    paired,
+    verdict,
+)
 
 OUT = os.path.join(RES, "site")
-SPEC_URL = "https://claude.ai/code/artifact/85592f49-799b-4a21-b16b-f5f433fcbd8b"
+SPEC_URL = "https://github.com/technodotventures/smartware/blob/main/spec/Smartware-0.1.md"
 
 
 def pct(x):
@@ -33,10 +45,12 @@ def bars(summ, names, metric, title):
         out.append(f'<line x1="{x}" y1="18" x2="{x}" y2="{h - 6}" class="grid"/>'
                    f'<text x="{x}" y="12" class="tick" text-anchor="middle">{t}</text>')
     for i, (lab, v, n) in enumerate(rows):
+        if n == "smartware-rrf":
+            lab = "Smartware, hand-tuned RRF"
         y = 22 + 22 * i
         cls = "bar smartware" if n == "smartware" else "bar ref" if n in ("bm25", "dense") else "bar"
         out.append(f'<text x="212" y="{y + 12}" class="lab{" strong" if n == "smartware" else ""}" text-anchor="end">'
-                   f'{esc(lab[:34])}</text><rect x="220" y="{y + 2}" width="{max(1, 3.6 * v * 100):.1f}" height="14" '
+                   f'{esc(lab)}</text><rect x="220" y="{y + 2}" width="{max(1, 3.6 * v * 100):.1f}" height="14" '
                    f'class="{cls}"/><text x="{224 + 3.6 * v * 100:.1f}" y="{y + 13}" class="val">{v * 100:.1f}</text>')
     out.append("</svg></figure>")
     return "".join(out)
@@ -352,11 +366,16 @@ def main():
     page = TEMPLATE.format(tw=tw, tt=tt, tl=tl, n=tw + tt + tl, strip=strip, sections="".join(sections),
                            spec=SPEC_URL)
     os.makedirs(OUT, exist_ok=True)
-    open(os.path.join(OUT, "index.html"), "w").write(page)
+    Path(OUT, "index.html").write_text(page, encoding="utf-8")
     print("wrote", os.path.join(OUT, "index.html"), f"{tw}/{tt}/{tl}")
 
 
-TEMPLATE = """<title>Smartware Bench Results</title>
+TEMPLATE = """<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Smartware Bench Results</title>
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Archivo:wght@500;700;800&family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap">
 <style>
@@ -368,17 +387,12 @@ TEMPLATE = """<title>Smartware Bench Results</title>
   --display: "Archivo", "Helvetica Neue", Arial, sans-serif; --body: "IBM Plex Sans", "Segoe UI", Arial, sans-serif;
   --mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
 }}
-@media (prefers-color-scheme: dark) {{ :root:not([data-theme="light"]) {{
+@media (prefers-color-scheme: dark) {{ :root {{
   --bg: #0f151b; --panel: #161e26; --ink: #e3e9ee; --muted: #9aa7b3; --rule: #2a3540;
   --accent: #6fb3e0; --accent-soft: #1d3446; --ref: #5d6b78;
   --win: #6fd3a0; --win-bg: #173527; --tie: #b4bac1; --tie-bg: #262d34; --loss: #f09484; --loss-bg: #3a1f1a;
   color-scheme: dark; }} }}
-:root[data-theme="dark"] {{
-  --bg: #0f151b; --panel: #161e26; --ink: #e3e9ee; --muted: #9aa7b3; --rule: #2a3540;
-  --accent: #6fb3e0; --accent-soft: #1d3446; --ref: #5d6b78;
-  --win: #6fd3a0; --win-bg: #173527; --tie: #b4bac1; --tie-bg: #262d34; --loss: #f09484; --loss-bg: #3a1f1a;
-  color-scheme: dark; }}
-body {{ background: var(--bg); color: var(--ink); font: 15px/1.6 var(--body); }}
+body {{ margin: 0; overflow-wrap: anywhere; background: var(--bg); color: var(--ink); font: 15px/1.6 var(--body); }}
 .wrap {{ max-width: 980px; margin: 0 auto; padding-inline: 20px; padding-block: 28px 64px; display: grid; gap: 40px; }}
 header {{ display: grid; gap: 14px; }}
 .eyebrow {{ font: 500 12px/1 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }}
@@ -394,6 +408,7 @@ h3 {{ font: 600 16px/1.3 var(--body); margin: 18px 0 6px; }}
 .card .v {{ display: flex; gap: 8px; font: 600 22px/1 var(--mono); font-variant-numeric: tabular-nums; }}
 .card .w {{ color: var(--win); }} .card .t {{ color: var(--tie); }} .card .l {{ color: var(--loss); }}
 .legend {{ font: 12px/1.4 var(--mono); color: var(--muted); }}
+.wrap, section, header {{ grid-template-columns: minmax(0, 1fr); }}
 section {{ display: grid; gap: 14px; min-width: 0; }}
 .tally {{ display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 0; color: var(--muted); font-size: 14px; }}
 .pill {{ display: inline-block; padding: 2px 9px; border-radius: 999px; font: 600 12px/1.6 var(--body); white-space: nowrap; }}
@@ -415,7 +430,7 @@ tbody tr:last-child th, tbody tr:last-child td {{ border-bottom: 0; }}
 .muted {{ color: var(--muted); font-size: 12px; }}
 td.ok {{ color: var(--win); }} td.bad {{ color: var(--loss); }}
 .note {{ margin: 0; font-size: 14px; max-width: 75ch; }}
-.charts {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 16px; }}
+.charts {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(min(300px, 100%), 1fr)); gap: 16px; }}
 .chart {{ margin: 0; background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 10px 12px; min-width: 0; }}
 .chart figcaption {{ font: 600 13px/1.3 var(--body); margin-bottom: 6px; }}
 .chart svg {{ width: 100%; height: auto; display: block; }}
@@ -426,11 +441,11 @@ td.ok {{ color: var(--win); }} td.bad {{ color: var(--loss); }}
 .chart .val {{ fill: var(--muted); font: 10px var(--mono); }}
 .chart .bar {{ fill: var(--ref); opacity: .55; }} .chart .bar.smartware {{ fill: var(--accent); opacity: 1; }}
 .chart .bar.ref {{ fill: var(--ref); opacity: .3; }}
-details {{ background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 12px; }}
+details {{ min-width: 0; background: var(--panel); border: 1px solid var(--rule); border-radius: 6px; padding: 8px 12px; }}
 details summary {{ cursor: pointer; font-weight: 600; font-size: 14px; }}
 details[open] summary {{ margin-bottom: 10px; }}
 details .tw {{ border: 0; }}
-.protocol {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }}
+.protocol {{ display: grid; grid-template-columns: repeat(auto-fit, minmax(min(260px, 100%), 1fr)); gap: 12px; }}
 .protocol div {{ border-top: 2px solid var(--accent); padding-top: 8px; }}
 .protocol b {{ display: block; font: 700 15px/1.3 var(--display); margin-bottom: 4px; }}
 .protocol p {{ margin: 0; font-size: 14px; color: var(--muted); }}
@@ -439,7 +454,9 @@ a {{ color: var(--accent); }} a:focus-visible, summary:focus-visible {{ outline:
 footer {{ font-size: 13px; color: var(--muted); border-top: 1px solid var(--rule); padding-top: 14px; }}
 @media (max-width: 520px) {{ .wrap {{ padding-inline: 16px; }} h2 {{ font-size: 22px; }} }}
 </style>
-<div class="wrap">
+</head>
+<body>
+<main class="wrap">
 <header>
   <div class="eyebrow">Smartware protocol · Smartware Bench v0.1.2</div>
   <h1>How well do agent memory systems recall?</h1>
@@ -485,7 +502,9 @@ footer {{ font-size: 13px; color: var(--muted); border-top: 1px solid var(--rule
 </section>
 <footer>Specification: <a href="{spec}">Smartware 0.1 draft</a>. Methodology, two independent audits and raw per-question
 results ship with the repository.</footer>
-</div>
+</main>
+</body>
+</html>
 """
 
 if __name__ == "__main__":

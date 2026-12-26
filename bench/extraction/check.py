@@ -1,19 +1,46 @@
-"""Validate extraction outputs: every input session covered, every cited turn id real."""
-import glob, json, os, sys
-bad = []
-for f in sorted(glob.glob("results/extraction/in/" + (sys.argv[1] if len(sys.argv) > 1 else "*") + ".json")):
-    o = f.replace("/in/", "/out/").replace(".json", ".jsonl")
-    inp = json.load(open(f))
-    ids = {t["id"] for s in inp for t in s["turns"]}
-    if not os.path.exists(o):
-        bad.append((os.path.basename(f), "missing")); continue
-    rows, broken = [], 0
-    for l in open(o):
-        if l.strip():
-            try: rows.append(json.loads(l))
-            except Exception: broken += 1
-    miss = {s["session"] for s in inp} - {r.get("session") for r in rows}
-    badc = sum(1 for r in rows if not r.get("turn_ids") or not set(r["turn_ids"]) <= ids)
-    if miss or badc > len(rows) * 0.05 or broken:
-        bad.append((os.path.basename(f), len(rows), f"miss={len(miss)}", f"badcite={badc}", f"broken={broken}"))
-print("problems:", bad)
+"""Validate session coverage from cited turns and reject broken or out-of-batch citations."""
+import json
+import sys
+from pathlib import Path
+
+
+def check(source: Path, output: Path) -> None:
+    sessions = json.loads(source.read_text(encoding="utf-8"))
+    owners = {turn["id"]: session["session"] for session in sessions for turn in session["turns"]}
+    missing = {s["session"] for s in sessions}
+    with output.open(encoding="utf-8") as rows:
+        for i, line in enumerate(rows, 1):
+            if not line.strip():
+                continue
+            row = json.loads(line)
+            turns = row.get("turn_ids") if isinstance(row, dict) else None
+            if not isinstance(turns, list) or not turns or any(not isinstance(t, str) or t not in owners for t in turns):
+                raise ValueError(f"line {i} needs valid turn citations")
+            if not isinstance(row.get("text"), str) or not row["text"].strip():
+                raise ValueError(f"line {i} needs fact text")
+            # The benchmark resolves evidence by turn ID. A single fact can cover multiple sessions.
+            missing.difference_update(owners[t] for t in turns)
+    if missing:
+        raise ValueError(f"{len(missing)} uncited sessions")
+
+
+def main() -> None:
+    root = Path(__file__).resolve().parents[2] / "results" / "extraction"
+    pattern = sys.argv[1] if len(sys.argv) > 1 else "*"
+    inputs = sorted((root / "in").glob(f"{pattern}.json"))
+    if not inputs:
+        raise SystemExit("No extraction batches matched")
+    failed = 0
+    for path in inputs:
+        try:
+            check(path, root / "out" / f"{path.stem}.jsonl")
+        except (OSError, ValueError, KeyError, TypeError) as exc:
+            print(f"{path.name}: {exc}", file=sys.stderr)
+            failed += 1
+    if failed:
+        raise SystemExit(f"{failed} failed extraction batches")
+    print(f"Validated {len(inputs)} extraction batches")
+
+
+if __name__ == "__main__":
+    main()

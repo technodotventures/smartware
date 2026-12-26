@@ -18,7 +18,7 @@ import json
 import logging
 import os
 import random
-import socket
+import math
 import time
 import urllib.error
 import urllib.parse
@@ -26,15 +26,21 @@ import urllib.request
 from typing import Any
 from collections.abc import Callable, Mapping
 
+from . import __version__
 from .errors import TransportError, UnauthorizedError, error_from_response
 
 log = logging.getLogger("smartware_client")
 
 RETRY_STATUSES = frozenset({429, 502, 503, 504})
-_NETWORK_ERRORS = (urllib.error.URLError, ConnectionError, TimeoutError, socket.timeout, http.client.HTTPException,
-                   OSError)
+_NETWORK_ERRORS = (OSError, http.client.HTTPException)
+USER_AGENT = f"smartware-client-python/{__version__}"
 
-USER_AGENT = "smartware-client-python/0.1"
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """A gateway redirect must never forward credentials or change a write into a read."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def _is_loopback(host: str) -> bool:
@@ -63,32 +69,33 @@ class Transport:
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError("url must be an http(s) URL such as https://memory.example.com")
-        if parsed.query or parsed.fragment:
-            raise ValueError("url must not carry a query or fragment")
+        if parsed.username is not None or parsed.query or parsed.fragment:
+            raise ValueError("url must not carry credentials, a query or a fragment")
         if parsed.scheme == "http" and sources and not _is_loopback(parsed.hostname) and not allow_insecure_http:
             raise ValueError("refusing to send a bearer token over plain http to a non-loopback host; "
                              "use https, or pass allow_insecure_http=True if you really mean it")
-        if retries < 0:
+        if not isinstance(retries, int) or retries < 0:
             raise ValueError("retries must be >= 0")
+        if not math.isfinite(timeout) or timeout <= 0:
+            raise ValueError("timeout must be finite and positive")
         self.base = url.rstrip("/")
         self._token = token
         self._token_env = token_env
         self._get_token = get_token
         self.timeout = timeout
-        self.retries = int(retries)
+        self.retries = retries
         self.allow_insecure_http = allow_insecure_http
         self.backoff_base = backoff_base
         self.backoff_cap = backoff_cap
         self._sleep = sleep
         self._rng = rng
-        self._opener = urllib.request.build_opener()  # honours the usual proxy environment variables
+        self._opener = urllib.request.build_opener(_NoRedirect())  # honours the usual proxy environment variables
 
     # ------------------------------------------------------------------ credentials
     def clone_with_token(self, token: str) -> Transport:
-        t = Transport(self.base, token=token, timeout=self.timeout, retries=self.retries,
+        return Transport(self.base, token=token, timeout=self.timeout, retries=self.retries,
                       allow_insecure_http=self.allow_insecure_http, backoff_base=self.backoff_base,
                       backoff_cap=self.backoff_cap, sleep=self._sleep, rng=self._rng)
-        return t
 
     def _bearer(self) -> str | None:
         if self._token is not None:
@@ -103,8 +110,8 @@ class Transport:
                 raise UnauthorizedError("unauthorized", "get_token() returned no token")
         else:
             return None
-        if any(c in tok for c in "\r\n\0"):
-            raise ValueError("token contains a control character")
+        if not tok or not tok.isascii() or not tok.isprintable() or " " in tok:
+            raise ValueError("token must be nonempty printable ASCII without whitespace")
         return tok
 
     def __repr__(self) -> str:  # never shows the token
@@ -131,9 +138,8 @@ class Transport:
         return d
 
     def request(self, method: str, path: str, *, verb: str, body: Any = None, query: Mapping[str, Any] | None = None,
-                retry: bool = False, headers: dict[str, str] | None = None,
-                raw_response: bool = False) -> tuple[Any, dict[str, str]]:
-        """Send one request; returns ``(json_body, response_headers)`` or raises a typed ``SmartwareError``."""
+                retry: bool = False) -> dict[str, Any]:
+        """Return a JSON object or raise a typed SmartwareError."""
         data = None if body is None else json.dumps(body, ensure_ascii=False, allow_nan=False).encode("utf-8")
         url = self.url(path, query)
         attempt = 0
@@ -141,8 +147,6 @@ class Transport:
             hdrs = {"accept": "application/json", "user-agent": USER_AGENT}
             if data is not None:
                 hdrs["content-type"] = "application/json"
-            if headers:
-                hdrs.update(headers)
             tok = self._bearer()  # re-read every attempt: rotated tokens take effect at once
             if tok is not None:
                 hdrs["authorization"] = "Bearer " + tok
@@ -185,21 +189,15 @@ class Transport:
                 self._sleep(d)
                 attempt += 1
                 continue
-            parsed: Any = None
-            if payload:
-                ctype = resp_headers.get("content-type", "")
-                try:
-                    parsed = json.loads(payload.decode("utf-8"))
-                except (ValueError, UnicodeDecodeError):
-                    if 200 <= status < 300 and "json" in ctype:
-                        raise TransportError("transport", f"{verb}: response is not valid JSON", status, {}, rid) \
-                            from None
-                    parsed = None
+            try:
+                parsed = json.loads(payload.decode("utf-8"))
+            except (ValueError, RecursionError):
+                parsed = None
             if 200 <= status < 300:
+                if not isinstance(parsed, dict):
+                    raise TransportError("transport", f"{verb}: expected a JSON object", status, {}, rid)
                 log.debug("smartware %s: HTTP %d (request %s)", verb, status, rid)
-                if raw_response:
-                    return payload, resp_headers
-                return parsed if parsed is not None else {}, resp_headers
+                return parsed
             err = error_from_response(status, parsed, rid)
             log.debug("smartware %s: HTTP %d %s (request %s)", verb, status, err.code, rid)
             raise err

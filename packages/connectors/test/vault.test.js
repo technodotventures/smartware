@@ -1,8 +1,8 @@
 // Markdown vault connector end to end: ingest, edit, ACL change via .smartware-acl.json, move, delete, render back.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, statSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, statSync, symlinkSync } from "node:fs";
+import { testDirectory } from "../../../tools/test-directory.mjs";
 import { join } from "node:path";
 import { clientId, parseNote, formatFrontmatter, renderVault, splitSections, sync, vaultConnector } from "../dist/index.js";
 import { getRec, recallIds, startServer, api } from "./helpers.js";
@@ -42,10 +42,13 @@ test("vault refuses ambiguous readers, linked ACLs and stale or linked render de
   mkdirSync(vault);
   const note = join(vault, "a.md");
   const conn = vaultConnector({ dir: vault, defaultReaders: ["public"] });
-  for (const bad of ["readers: false", "readers: null", "readers: [a]\nreaders: [b]", "smartware_readers: mixed"]) {
+  for (const bad of ["readers: false", "readers: null", "readers: [a]\nreaders: [b]", "smartware_readers: mixed",
+    "readers:[alice]", '"readers": [alice]', "readers: [alice, public,", "readers: [alice, 'bob]", "readers: [alice]\n readers: [bob]"]) {
     writeFileSync(note, `---\n${bad}\n---\nprivate`);
     assert.throws(() => conn.pull(null), /readers/);
   }
+  writeFileSync(note, "---\nreaders: [alice]\nprivate");
+  assert.throws(() => conn.pull(null), /readers/);
   writeFileSync(note, "private");
   symlinkSync(join(vault, "missing"), join(vault, ".smartware-acl.json"));
   assert.throws(() => conn.pull(null), /regular ACL/);
@@ -77,7 +80,7 @@ test("a rendered thread keeps distinct reader sets on re-ingest even with public
 test("vault: ingest, edit, ACL change, move, delete, render back", async (t) => {
   const srv = await startServer();
   t.after(() => srv.close());
-  const vault = mkdtempSync(join(tmpdir(), "vault-"));
+  const vault = testDirectory(t);
   const state = join(srv.dir, "vault-state.json");
   mkdirSync(join(vault, "team"));
   mkdirSync(join(vault, ".obsidian"));
@@ -177,7 +180,7 @@ test("vault: ingest, edit, ACL change, move, delete, render back", async (t) => 
   assert.equal((await getRec(srv, "alice", id("plan.md#budget"))).status, "active");
 
   // render back: one file per thread, frontmatter carries the record fields, and the sections round-trip
-  const out = mkdtempSync(join(tmpdir(), "render-"));
+  const out = testDirectory(t);
   const rr = await renderVault(srv.url, srv.tokens.alice, out, { tenant: srv.tenant });
   assert.ok(rr.files.includes("team/standup.md"));
   assert.ok(rr.files.includes("plan.md"));

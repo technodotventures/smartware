@@ -1,7 +1,5 @@
 """Graphiti (getzep/graphiti v0.30.2) LLM-free retrieval baseline.
 
-Implements section 13 of /home/claude/mp/reports/graphiti.md.
-
 Default mode reproduces ``Graphiti.search(query, num_results=k)`` (graphiti.py:1653), the path used by
 the MCP tool ``search_memory_facts`` and REST ``/search``: recipe ``EDGE_HYBRID_SEARCH_RRF`` =
 edge (fact) BM25 + edge cosine, fused by RRF, top ``limit`` facts. Graphiti's ``search_`` default
@@ -71,7 +69,7 @@ import json
 import math
 import re
 from collections import defaultdict
-from datetime import timezone
+from datetime import UTC
 
 import numpy as np
 
@@ -317,7 +315,7 @@ class Graphiti(System):
 
     def _fact_item(self, u: int, score: float) -> Item:
         unit = self.units[u]
-        va = unit["ts"].replace(tzinfo=timezone.utc) if unit["ts"].tzinfo is None else unit["ts"]
+        va = unit["ts"].replace(tzinfo=UTC) if unit["ts"].tzinfo is None else unit["ts"]
         text = json.dumps({"fact": unit["text"], "valid_at": str(va), "invalid_at": "Present"}, ensure_ascii=False)
         return Item(list(unit["episodes"]), text, float(score), {"type": "fact"})
 

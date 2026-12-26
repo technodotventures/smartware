@@ -5,6 +5,7 @@ import ast
 import glob
 import os
 import re
+from pathlib import Path
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 LEVEL = {}
@@ -24,7 +25,7 @@ NA = {"M57": "no connectors ship with the reference engine"}
 
 def musts():
     """MUSTs carry stable ids in the spec text as `[Mnn]`. Sentences with MUST/REQUIRED but no id are reported."""
-    s = open(os.path.join(ROOT, "spec", "Smartware-0.1.md")).read()
+    s = Path(ROOT, "spec", "Smartware-0.1.md").read_text(encoding="utf-8")
     sec, out, missing = "0", [], []
     for line in s.split("\n"):
         m = re.match(r"^#{2,3} (\d+(\.\d+)?|Appendix \w)", line)
@@ -50,7 +51,7 @@ def musts():
 def tests():
     cov = {}
     for f in glob.glob(os.path.join(ROOT, "tests", "**", "test_*.py"), recursive=True):
-        tree = ast.parse(open(f).read())
+        tree = ast.parse(Path(f).read_text(encoding="utf-8"))
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name.startswith("test_"):
                 for tok in node.name.split("_")[1:]:
@@ -83,7 +84,7 @@ def main():
             untested.append(mid)
         rows.append(f"| {mid} | {sec} | {lvl} | {text.replace('|', '/')[:220]} | {cell} |")
     rows += ["", f"Untested: {', '.join(untested) if untested else 'none'}."]
-    open(os.path.join(ROOT, "spec", "MUSTS.md"), "w").write("\n".join(rows) + "\n")
+    Path(ROOT, "spec", "MUSTS.md").write_text("\n".join(rows) + "\n", encoding="utf-8")
     n = len({mid for mid, _, _ in musts()})
     print(f"{n} MUST ids, untested: {untested}")
 

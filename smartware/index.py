@@ -17,7 +17,7 @@ from .text import terms
 
 
 class BM25:
-    def __init__(self, docs: list[str], k1: float = 1.2, b: float = 0.75):
+    def __init__(self, docs: list[str], k1: float = 1.2, b: float = 0.75, *, precompute: bool = False):
         self.k1, self.b = k1, b
         self.vocab: dict[str, int] = {}
         rows, cols, vals = [], [], []
@@ -38,6 +38,10 @@ class BM25:
         self.idf = np.log(1 + (self.n - df + 0.5) / (df + 0.5)).astype(np.float32)
         self.avg = float(lens.mean()) if self.n else 1.0
         self._norm = k1 * (1 - b + b * lens / max(self.avg, 1e-6))
+        # The benchmark's static corpora reuse unmasked weights across all queries.
+        self._weights = None
+        if precompute:
+            self._weights = self.tf.data * (k1 + 1) / (self.tf.data + self._norm[self.tf.indices])
 
     def score(self, q: str, weights: dict[str, float] | None = None, mask: np.ndarray | None = None,
               exact: bool = False) -> np.ndarray:
@@ -64,6 +68,9 @@ class BM25:
                 rows, tfv = rows[keep], tfv[keep]
                 df = len(rows)
                 idf = np.log(1 + (nm - df + 0.5) / (df + 0.5))
+            elif self._weights is not None:
+                out[rows] += self.idf[j] * self._weights[lo:hi] * qn
+                continue
             else:
                 idf = self.idf[j]
             out[rows] += idf * tfv * (self.k1 + 1) / (tfv + norm[rows]) * qn

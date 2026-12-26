@@ -17,16 +17,16 @@ import itertools
 import json
 import os
 import time
+from functools import cache
 from multiprocessing import Pool
 
 from .devtune import evaluate
 from .encoders import Encoders
+from .files import read_json, write_json
 from .run import REGISTRY
 from .tune import objective
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-OUT = os.path.join(ROOT, "results", "baseline_tuning.json")
-_ENC = None
 
 
 def cls_of(name):
@@ -38,22 +38,21 @@ SUBSET = {"locomo": 1, "lme": 20}  # stage-1 screen: 1 LoCoMo dev conversation +
 TOP = 4  # configurations promoted to the full dev evaluation
 
 
-FACTS = False  # --facts: tune each baseline's knobs on the shared LLM-extracted fact stores (bench/facts.py)
+@cache
+def worker_encoder():
+    return Encoders.load()
 
 
 def job(args):
-    global _ENC
-    name, cfg, subset = args
-    if _ENC is None:
-        _ENC = Encoders.load()
+    name, cfg, subset, facts = args
     C = cls_of(name)
     t0 = time.time()
     try:
-        if FACTS:
+        if facts:
             from .facts import FactStore
-            r = evaluate(lambda: FactStore(C(**cfg)), enc=_ENC, subset=subset)
+            r = evaluate(lambda: FactStore(C(**cfg)), enc=worker_encoder(), subset=subset)
         else:
-            r = evaluate(lambda: C(**cfg), enc=_ENC, subset=subset)
+            r = evaluate(lambda: C(**cfg), enc=worker_encoder(), subset=subset)
         return name, cfg, objective(r), r, time.time() - t0, subset is not None
     except Exception as e:  # a crashing combination is recorded, not fatal
         return name, cfg, None, {"error": repr(e)}, time.time() - t0, subset is not None
@@ -65,14 +64,11 @@ def main():
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--facts", action="store_true")
     a = ap.parse_args()
-    global FACTS, OUT
-    if a.facts:
-        FACTS, OUT = True, os.path.join(ROOT, "results", "baseline_tuning_facts.json")
+    out = os.path.join(ROOT, "results", "baseline_tuning_facts.json" if a.facts else "baseline_tuning.json")
     base = ["graphiti", "hindsight", "mem0", "letta", "supermemory-company-brain", "gbrain", "supermemory", "onyx",
             "cognee", "basic-memory", "sylph", "mcp-memory", "memos", "langmem", "memoryos"]
     names = base if a.names == "all" else a.names.split(",")
-    res = json.load(open(OUT)) if os.path.exists(OUT) else {}
-    pool = Pool(a.workers)
+    res = read_json(out) if os.path.exists(out) else {}
 
     def record(name, cfg, j, r, dt, screened):
         e = res.setdefault(name, {"all": []})
@@ -80,29 +76,27 @@ def main():
                                                                        "secs": round(dt, 1)})
         ok = [x for x in e["all"] if x["J"] is not None]
         if ok:
-            best = max(ok, key=lambda x: x["J"])
+            best = min(ok, key=lambda x: (-x["J"], json.dumps(x["cfg"], sort_keys=True)))
             e["best"], e["best_J"] = best["cfg"], best["J"]
         print(f"{name:26s} {'screen' if screened else 'full  '} J={j if j is None else round(j, 4)} "
               f"{json.dumps(cfg)} {dt:.0f}s", flush=True)
-        with open(OUT + ".tmp", "w") as fh:  # atomic replace: readers never see a partial file
-            json.dump(res, fh, indent=1, default=str)
-        os.replace(OUT + ".tmp", OUT)
+        write_json(out, res, indent=1, default=str)
 
-    for n in names:
-        if res.get(n, {}).get("best") is not None and len(res[n]["all"]) >= TOP:
-            continue  # already tuned (complete grid on full dev, or screened and promoted)
-        tun = getattr(cls_of(n), "TUNABLE", {})
-        keys = sorted(tun)
-        cfgs = [dict(zip(keys, combo)) for combo in itertools.product(*[tun[k] for k in keys])]
-        scr = []  # stage 1: screen every configuration on a fixed dev subset
-        for name, cfg, j, r, dt, s_ in pool.imap_unordered(job, [(n, c, SUBSET) for c in cfgs]):
-            record(name, cfg, j, r, dt, True)
-            scr.append((j if j is not None else -1, cfg))
-        top = [c for _, c in sorted(scr, key=lambda x: -x[0])[:TOP]]
-        # stage 2: full dev for the promoted configurations
-        for name, cfg, j, r, dt, s_ in pool.imap_unordered(job, [(n, c, None) for c in top]):
-            record(name, cfg, j, r, dt, False)
-    pool.close()
+    with Pool(a.workers) as pool:
+        for n in names:
+            if res.get(n, {}).get("best") is not None and len(res[n]["all"]) >= TOP:
+                continue  # already tuned (complete grid on full dev, or screened and promoted)
+            tun = getattr(cls_of(n), "TUNABLE", {})
+            keys = sorted(tun)
+            cfgs = [dict(zip(keys, combo)) for combo in itertools.product(*[tun[k] for k in keys])]
+            scr = []  # stage 1: screen every configuration on a fixed dev subset
+            for name, cfg, j, r, dt, s_ in pool.imap_unordered(job, [(n, c, SUBSET, a.facts) for c in cfgs]):
+                record(name, cfg, j, r, dt, True)
+                scr.append((j if j is not None else -1, cfg))
+            top = [c for _, c in sorted(scr, key=lambda x: (-x[0], json.dumps(x[1], sort_keys=True)))[:TOP]]
+            # stage 2: full dev for the promoted configurations
+            for name, cfg, j, r, dt, s_ in pool.imap_unordered(job, [(n, c, None, a.facts) for c in top]):
+                record(name, cfg, j, r, dt, False)
 
 
 if __name__ == "__main__":

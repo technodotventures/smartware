@@ -18,6 +18,8 @@ export interface ParsedNote {
 }
 
 const KEY = /^([A-Za-z_][A-Za-z0-9_.-]*)\s*:(?:\s+(.*))?$/;
+// Unsupported metadata can be ignored. A missed reader declaration can expose a note to a wider folder default.
+const READER_LINE = /^[ \t]*['"]?(?:smartware_)?readers['"]?[ \t]*:/im;
 
 function unquote(s: string): string {
   const t = s.trim();
@@ -29,7 +31,7 @@ function unquote(s: string): string {
 }
 
 /** Split "a, b, \"c, d\"" on commas outside quotes. */
-function splitList(inner: string): string[] {
+function splitList(inner: string, readers: boolean): string[] {
   const out: string[] = [];
   let cur = "", q: string | null = null;
   for (let i = 0; i < inner.length; i++) {
@@ -42,6 +44,7 @@ function splitList(inner: string): string[] {
     else if (ch === ",") { out.push(cur); cur = ""; }
     else cur += ch;
   }
+  if (readers && q) throw new Error("unterminated quote in frontmatter readers");
   if (cur.trim() || out.length) out.push(cur);
   return out.map(unquote).filter((x) => x !== "");
 }
@@ -67,11 +70,12 @@ function stripComment(raw: string): string {
   return text;
 }
 
-export function parseValue(raw: string | undefined): FrontValue {
+export function parseValue(raw: string | undefined, readers = false): FrontValue {
   if (raw === undefined) return null;
   const v = stripComment(raw);
   if (v === "" || v === "~" || v === "null") return null;
-  if (v.startsWith("[") && v.endsWith("]")) return splitList(v.slice(1, -1));
+  if (v.startsWith("[") && v.endsWith("]")) return splitList(v.slice(1, -1), readers);
+  if (readers && (v.startsWith("[") || v.endsWith("]"))) throw new Error("malformed frontmatter readers list");
   if (v === "true") return true;
   if (v === "false") return false;
   if (/^-?\d+(\.\d+)?$/.test(v) && v.length < 16) return Number(v);
@@ -84,7 +88,10 @@ export function parseNote(text: string): ParsedNote {
   if (!m) return { frontmatter: {}, body: src, hadFrontmatter: false };
   const rest = src.slice(m[0].length);
   const end = /(^|\r?\n)---[ \t]*(\r?\n|$)/.exec(rest);
-  if (!end) return { frontmatter: {}, body: src, hadFrontmatter: false };
+  if (!end) {
+    if (READER_LINE.test(rest)) throw new Error("unterminated frontmatter with readers");
+    return { frontmatter: {}, body: src, hadFrontmatter: false };
+  }
   const block = rest.slice(0, end.index);
   const body = rest.slice(end.index + end[0].length);
   const fm: Frontmatter = Object.create(null);
@@ -93,11 +100,15 @@ export function parseNote(text: string): ParsedNote {
     const line = lines[i]!;
     if (!line.trim() || line.trimStart().startsWith("#")) continue;
     const k = KEY.exec(line);
+    if (READER_LINE.test(line) && k?.[1] !== "readers" && k?.[1] !== "smartware_readers") {
+      throw new Error("unsupported readers declaration in frontmatter");
+    }
     if (!k) continue; // indented or unsupported syntax: ignored, never interpreted
     const key = k[1]!;
     if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
-    if (key === "readers" && Object.hasOwn(fm, key)) throw new Error("duplicate readers in frontmatter");
-    let val = parseValue(k[2]);
+    const readers = key === "readers" || key === "smartware_readers";
+    if (readers && Object.hasOwn(fm, key)) throw new Error("duplicate readers in frontmatter");
+    let val = parseValue(k[2], readers);
     // a block list ("key:" then "  - a" lines) is common enough to support as a list of strings
     if (val === null) {
       const items: string[] = [];

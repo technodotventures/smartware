@@ -27,7 +27,8 @@ def call(provider, model, system, user, key, max_tokens):
                {"max_completion_tokens": max_tokens, "reasoning": {"enabled": False}})
     body = json.dumps({"model": model, **options, "messages": [
         {"role": "system", "content": system}, {"role": "user", "content": user}]}).encode()
-    req = urllib.request.Request(PROVIDERS[provider][0], body, {"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
+    req = urllib.request.Request(PROVIDERS[provider][0], body, {"Content-Type": "application/json"})
+    req.add_unredirected_header("Authorization", f"Bearer {key}")
     with urllib.request.urlopen(req, timeout=120) as response:
         text = json.load(response)["choices"][0]["message"]["content"].strip()
         if not text:

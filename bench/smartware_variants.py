@@ -2,16 +2,17 @@
 by bench/train_smartware.py."""
 from __future__ import annotations
 
-import json
 import os
 
 from smartware.engine import SmartwareSystem
+
+from .files import read_json
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 
 def _load(name):
-    return json.load(open(os.path.join(ROOT, "results", name)))["params"]
+    return read_json(os.path.join(ROOT, "results", name))["params"]
 
 
 class SmartwareRrf(SmartwareSystem):

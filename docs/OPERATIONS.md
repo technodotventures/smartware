@@ -46,7 +46,8 @@ well. Restoring one tenant elsewhere: `smartware export` / `smartware import` (b
 ## Authentication
 - **API keys** (`smartware keys add`): the file stores only SHA-256 hashes, is written with mode 0600, and is re-read when
   it changes (no restart to add or revoke). Replace plaintext key files with new credentials before starting. Give each agent, connector and service its own key. Connector keys take
-  `--write-scope <prefix>` so they can only create records under their own scope; the server enforces it.
+  `--write-scope <prefix>` to restrict writes to that scope and its descendants. This also limits feedback,
+  approvals and both ends of a link. Tenant-wide imports require an unrestricted admin credential.
   Use `smartware keys revoke --keys <file> --id <principal> --tenant <tenant>` to revoke keys in one tenant.
   If multiple tenants match, the command requires `--tenant`. Key and connector file writes reserve a sibling
   `.pending` file until publication. After a crash, verify the writer has stopped before removing its leftover

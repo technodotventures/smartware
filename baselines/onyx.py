@@ -1,6 +1,6 @@
 """Onyx (onyx-dot-app/onyx @744ca37, OpenSearch backend): LLM-free retrieval baseline.
 
-Implements section 13 of /home/claude/mp/reports/onyx.md. Without the LLM stages, Onyx's agentic search tool
+Without the LLM stages, Onyx's agentic search tool
 (SearchTool.run) reduces to: per-query OpenSearch hybrid retrieval -> weighted RRF -> adjacent-chunk section merging.
 As instructed, there is no LLM section selection: merged sections are returned in fused-score order.
 

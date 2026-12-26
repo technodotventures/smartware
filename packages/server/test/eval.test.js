@@ -1,13 +1,14 @@
 // smartware eval: metrics, baselines, intervals, and the reader/judge path against a fake OpenAI-compatible API.
-import { test } from "node:test";
+import { after, test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { mkdtempSync, writeFileSync } from "node:fs";
+import { rmSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { pack, scoreQuery, bootstrap, readSet, runEval, modelFrom } from "../dist/eval.js";
 
 const dir = mkdtempSync(join(tmpdir(), "smartware-eval-"));
+after(() => rmSync(dir, { recursive: true, force: true }));
 const set = join(dir, "tiny.swbench.jsonl");
 const mems = [
   { id: "u1", content: "I adopted a dog called Biscuit last spring", actor: "user", role: "user", thread: "s1", seq: 0, observed_at: "2025-04-02T10:00:00" },

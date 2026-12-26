@@ -381,7 +381,7 @@ export async function runChecks(url: string, tenant: string, tokens: Partial<Rec
     url, tenant, otherTenant, tokens, run: randomBytes(4).toString("hex"),
     async call(who, method, path, body, headers = {}) {
       const tok = tokens[who];
-      const r = await fetch(url.replace(/\/$/, "") + path, { method, headers: { ...(tok ? { authorization: `Bearer ${tok}` } : {}),
+      const r = await fetch(url.replace(/\/$/, "") + path, { method, redirect: "error", signal: AbortSignal.timeout(30_000), headers: { ...(tok ? { authorization: `Bearer ${tok}` } : {}),
         ...(body !== undefined ? { "content-type": "application/json" } : {}), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
       const text = await r.text();
       let json: any; try { json = JSON.parse(text); } catch { json = text; }
@@ -480,36 +480,40 @@ export async function doctor(pos: string[], f: Record<string, any>): Promise<num
  * equal recall over a clean engine holding only the records that principal can read (M67), and every returned
  * record must be readable by that principal. Needs an admin token (for the full records) and the server's encoder. */
 async function integration(url: string, f: Record<string, any>): Promise<number> {
-  const { Service, Principal, loadEncoder, chooseRanker, memoryFromJson } = await import("@technodotventures/smartware-core");
+  const { Service, Principal, loadEncoder, chooseRanker, replayVisible } = await import("@technodotventures/smartware-core");
   const spec = JSON.parse(readFileSync(String(f.principals), "utf8")) as { tenant: string; principals: Array<{ name: string; token_env: string; id: string; groups: string[] }>; queries: string[] };
+  if (!spec.tenant || !Array.isArray(spec.principals) || !spec.principals.length || !Array.isArray(spec.queries) ||
+      !spec.queries.length || spec.queries.some((q) => typeof q !== "string" || !q.trim())) {
+    throw new Error("integration checks require a tenant, principals and non-empty queries");
+  }
+  const tenant = encodeURIComponent(spec.tenant);
   const adminTok = typeof f.admin === "string" ? process.env[f.admin] : undefined;
   if (!adminTok) { process.stderr.write("--admin <ENV> with an admin token is required\n"); return 2; }
   const asOf = typeof f["as-of"] === "string" ? f["as-of"] : new Date().toISOString();
   const get = async (tok: string, path: string, body?: unknown) => {
-    const r = await fetch(url.replace(/\/$/, "") + path, { method: body ? "POST" : "GET", headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
+    const r = await fetch(url.replace(/\/$/, "") + path, { redirect: "error", signal: AbortSignal.timeout(30_000), method: body ? "POST" : "GET", headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined });
     if (!r.ok) throw new Error(`doctor: ${path} returned HTTP ${r.status}`);
     return r.json() as Promise<any>;
   };
-  const caps = await get(adminTok, `/v1/${spec.tenant}/capabilities`);
+  const caps = await get(adminTok, `/v1/${tenant}/capabilities`);
   const enc = loadEncoder(typeof f.encoder === "string" ? f.encoder : "hashing");
   if (caps.encoder && caps.encoder !== enc.name) { process.stderr.write(`server encoder is ${caps.encoder}; pass --encoder for it (got ${enc.name})\n`); return 2; }
   const { params } = chooseRanker(caps.ranker?.name ?? "auto", enc.name);
-  const exp = await get(adminTok, `/v1/${spec.tenant}/export`);
-  // rebuild in write order (ties between equal scores break by position, so order matters)
-  const all = String(exp["memories.jsonl"]).split("\n").filter(Boolean).map((l) => JSON.parse(l))
-    .sort((a, b) => (a.meta?._wseq ?? 0) - (b.meta?._wseq ?? 0) || String(a.observed_at).localeCompare(String(b.observed_at)));
+  const exp = await get(adminTok, `/v1/${tenant}/export`);
   let fails = 0;
   for (const p of spec.principals) {
     const tok = process.env[p.token_env];
     if (!tok) { process.stderr.write(`${p.token_env} not set\n`); return 2; }
     const pr = new Principal(p.id, p.groups, spec.tenant);
     const clean = new Service(enc, { params });
-    const visible = all.filter((d) => clean.engine.readable(memoryFromJson(d), pr, ["secret"]));
+    const visible = replayVisible(clean.engine, pr, exp["memories.jsonl"]);
     // the export must hold everything this principal can see, or the comparison is meaningless
     let seen = 0, cursor: number | null = 0;
     while (cursor !== null) {
-      const page: any = await get(tok, `/v1/${spec.tenant}/memories?limit=1000&cursor=${cursor}`);
-      if (!Array.isArray(page.memories)) break; // binding without x-list: skip the coverage check
+      const page: any = await get(tok, `/v1/${tenant}/memories?limit=1000&cursor=${cursor}`);
+      if (!Array.isArray(page.memories) || (page.cursor !== null && (!Number.isSafeInteger(page.cursor) || page.cursor <= cursor))) {
+        throw new Error("invalid or stalled memories page");
+      }
       seen += page.memories.length;
       cursor = page.cursor;
     }
@@ -518,11 +522,10 @@ async function integration(url: string, f: Record<string, any>): Promise<number>
       process.stderr.write(`the admin export holds fewer records than ${p.name} can read (${visibleNow} < ${seen}): use a token in the "*" group\n`);
       return 2;
     }
-    clean.engine.remember(visible.map((d) => { const m = memoryFromJson(d); m.id = d.id.includes("~") || d.id.startsWith("mem_") ? d.id : `${d.id}~${spec.tenant}`; return m; }), pr, true);
     for (const q of spec.queries) {
-      const server = await get(tok, `/v1/${spec.tenant}/recall`, { query: q, as_of: asOf, budget: { tokens: 2000 } });
+      const server = await get(tok, `/v1/${tenant}/recall`, { query: q, as_of: asOf, budget: { tokens: 2000 } });
       const local = await clean.recall({ query: q, as_of: asOf, budget: { tokens: 2000 } }, pr);
-      const a = (server.items as any[]).map((i) => i.text), b = local.items.map((i: Json) => i.text);
+      const a = packKey(server), b = packKey(local);
       const ok = JSON.stringify(a) === JSON.stringify(b);
       if (!ok) fails++;
       process.stdout.write(`  ${ok ? "PASS" : "FAIL"}  ${p.name.padEnd(12)} ${q.slice(0, 60)}${ok ? "" : `  (server ${a.length} items vs clean ${b.length})`}\n`);

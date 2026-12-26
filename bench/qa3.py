@@ -17,6 +17,8 @@ from collections import defaultdict
 
 import numpy as np
 
+from .files import read_json, write_json
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 QA = os.path.join(ROOT, "results", "qa3")
 N, SEED, BUDGET, BATCH = 150, 3, 1000, 15
@@ -39,7 +41,7 @@ def sample():
         rng.shuffle(v)
         out += v[: max(1, round(N * len(v) / tot))]
     out = sorted(out[:N])
-    json.dump(out, open(os.path.join(QA, "questions.json"), "w"), indent=0)
+    write_json(os.path.join(QA, "questions.json"), out, indent=0)
     print(len(out), {c: sum(1 for q in out if q in v) for c, v in by.items()})
 
 
@@ -48,7 +50,7 @@ def export(system):
     from .metrics import chars4, pack
     from .run import make
     from .system import Item
-    qids = set(json.load(open(os.path.join(QA, "questions.json"))))
+    qids = set(read_json(os.path.join(QA, "questions.json")))
     enc = Encoders.load()
     out = {}
     for qid, t in _tasks().items():
@@ -71,17 +73,17 @@ def export(system):
         out[qid] = {"context": "\n".join(i.text for i in kept), "tokens": used}
         enc.dense._cache.clear()
     os.makedirs(os.path.join(QA, "ctx"), exist_ok=True)
-    json.dump(out, open(os.path.join(QA, "ctx", f"{system}.json"), "w"))
+    write_json(os.path.join(QA, "ctx", f"{system}.json"), out)
     print("exported", system, len(out))
 
 
 def batches():
     tasks = _tasks()
-    qids = json.load(open(os.path.join(QA, "questions.json")))
+    qids = read_json(os.path.join(QA, "questions.json"))
     items, key = [], {}
     for f in sorted(glob.glob(os.path.join(QA, "ctx", "*.json"))):
         system = os.path.basename(f)[:-5]
-        ctx = json.load(open(f))
+        ctx = read_json(f)
         assert set(ctx) == set(qids), system
         for qid in qids:
             items.append((system, qid, ctx[qid]))
@@ -108,20 +110,20 @@ def batches():
         pending = rest
     os.makedirs(os.path.join(QA, "batches"), exist_ok=True)
     for i, b in enumerate(bs):
-        json.dump(b, open(os.path.join(QA, "batches", f"b{i:03d}.json"), "w"), indent=0)
-    json.dump(key, open(os.path.join(QA, "_key.json"), "w"), indent=0)
+        write_json(os.path.join(QA, "batches", f"b{i:03d}.json"), b, indent=0)
+    write_json(os.path.join(QA, "_key.json"), key, indent=0)
     print(len(out), "items,", len(bs), "batches")
 
 
 def _answers():
     a = {}
     for f in glob.glob(os.path.join(QA, "answers", "a*.json")):
-        a.update(json.load(open(f)))
+        a.update(read_json(f))
     return a
 
 
 def judge(size: int = 150):
-    key = json.load(open(os.path.join(QA, "_key.json")))
+    key = read_json(os.path.join(QA, "_key.json"))
     ans = _answers()
     missing = sorted(set(key) - set(ans))
     if missing:
@@ -132,24 +134,25 @@ def judge(size: int = 150):
     for d, its in (("judge", items), ("judge2", random.Random(8).sample(items, len(items) // 5))):
         os.makedirs(os.path.join(QA, d), exist_ok=True)
         for i in range(0, len(its), size):
-            json.dump(its[i:i + size], open(os.path.join(QA, d, f"j{i // size:02d}.json"), "w"), indent=0)
+            write_json(os.path.join(QA, d, f"j{i // size:02d}.json"), its[i:i + size], indent=0)
         print(d, (len(its) + size - 1) // size, "batches")
 
 
 def _verdicts(d):
     v = {}
     for f in glob.glob(os.path.join(QA, d, "v*.json")):
-        v.update(json.load(open(f)))
+        v.update(read_json(f))
     return {u: 1.0 if str(x).upper().startswith("CORRECT") else 0.0 for u, x in v.items()}
 
 
 def score(source: str = "claude"):
-    key = json.load(open(os.path.join(QA, "_key.json")))
+    key = read_json(os.path.join(QA, "_key.json"))
     if source == "external":  # non-Claude reader and judge (results/qa3/external, run on the user's machine)
         v = {}
-        for line in open(os.path.join(QA, "external", "verdicts.jsonl")):
-            d = json.loads(line)
-            v[d["uid"]] = 1.0 if d["verdict"] == "CORRECT" else 0.0
+        with open(os.path.join(QA, "external", "verdicts.jsonl"), encoding="utf-8") as verdicts:
+            for line in verdicts:
+                d = json.loads(line)
+                v[d["uid"]] = 1.0 if d["verdict"] == "CORRECT" else 0.0
         v2 = {}
     else:
         v, v2 = _verdicts("judge"), _verdicts("judge2")
@@ -194,9 +197,8 @@ def score(source: str = "claude"):
            "judge_agreement": {"n": len(both), "agreement": po, "kappa": kappa},
            "tokens": {s: float(np.mean([k["tokens"] for k in key.values() if k["system"] == s])) for s in systems}}
     if source == "external":
-        out["run"] = json.load(open(os.path.join(QA, "external", "run_info.json")))
-    json.dump(out, open(os.path.join(ROOT, "results", "qa3_blind.json" if source == "claude" else "qa3_blind_external.json"),
-                        "w"), indent=1)
+        out["run"] = read_json(os.path.join(QA, "external", "run_info.json"))
+    write_json(os.path.join(ROOT, "results", "qa3_blind.json" if source == "claude" else "qa3_blind_external.json"), out, indent=1)
     for s in sorted(acc, key=lambda s: -acc[s]):
         c = comp.get(s)
         print(f"{s:34s} {acc[s] * 100:5.1f}" + (f"  Smartware-minus {c['diff'] * 100:+.1f} [{c['ci95'][0] * 100:+.1f}, "

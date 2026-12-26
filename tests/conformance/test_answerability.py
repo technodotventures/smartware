@@ -102,6 +102,35 @@ class Aliases(unittest.TestCase):
 
 
 class ProposedReplacement(unittest.TestCase):
+    def test_content_replay_never_supersedes_a_record_with_an_unstored_id(self):
+        service = svc()
+        memory = {"kind": "fact", "content": "Payroll is on Friday"}
+        old = service.remember({"memories": [memory]}, A)["ids"][0]
+        replay = service.remember({"mode": "supersede", "memories": [{**memory, "supersedes": [old]}]}, A)
+        self.assertEqual(replay["ids"], [old])
+        current = service.get([old], A)["memories"][0]
+        self.assertEqual((current["status"], current["version"]), ("active", 1))
+
+    def test_replaying_a_replacement_preserves_both_ends_of_the_link(self):
+        service = svc()
+        old = service.remember({"memories": [{"kind": "fact", "content": "First"}]}, A)["ids"][0]
+        change = {"mode": "supersede", "memories": [{"kind": "fact", "content": "Second", "supersedes": [old, old]}]}
+        new = service.remember(change, A)["ids"][0]
+        self.assertEqual(service.remember(change, A)["ids"], [new])
+        pair = {m["id"]: m for m in service.get([old, new], A)["memories"]}
+        self.assertEqual(pair[old]["superseded_by"], new)
+        self.assertEqual(pair[old]["version"], 2)
+        self.assertEqual(pair[new]["supersedes"], [old])
+
+    def test_ambiguous_replacements_are_rejected_before_the_batch_writes(self):
+        service = svc()
+        service.remember({"memories": [{"id": "start", "kind": "fact", "content": "First"}]}, A)
+        changes = [{"id": key, "kind": "fact", "content": key, "supersedes": ["start"]} for key in ("a", "b")]
+        self.assertEqual(err(service.remember, {"mode": "supersede", "memories": changes}, A), "invalid_parameter")
+        self.assertEqual(service.get(["a", "b"], A)["memories"], [])
+        self.assertEqual(service.get(["start"], A)["memories"][0]["status"], "active")
+
+
     def test_M83_a_proposal_replaces_what_it_names_only_once_approved(self):
         s = svc()
         old = s.remember({"memories": [{"kind": "procedure", "content": "Invoices go out on the 1st."}]}, A)["ids"][0]

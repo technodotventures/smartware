@@ -5,54 +5,31 @@
 // Every response carries request_id and degraded[]. Client-supplied ids are unique per tenant (M02): they are
 // stored as `<id>~<tenant>` and every response shows the client's own id.
 import { createHash, randomBytes } from "node:crypto";
+import { bundleMemory, ENGINE_ID, parseBundle } from "./bundle.js";
 import { aliasesOf, Engine, newJournal } from "./engine.js";
 import type { Encoder } from "./encoders.js";
 import { EXTRACTION_KINDS, extractFrom, type ExtractionKind } from "./extract.js";
 import type { ChatModel } from "./llm.js";
 import { claimKey, contentHash, dedupKey, type ContextPack, KINDS, makeMemory, memoryFromJson, memoryToJson, ORIGINS, Principal,
-  pyCmp, recallRequest, type Claim, type Memory, type RecallRequest, type Source } from "./model.js";
+  pyCmp, recallRequest, type Memory, type RecallRequest, type Source } from "./model.js";
 import type { Params } from "./params.js";
 import { FEATURES } from "./params.js";
 import { pyDumps } from "./pyjson.js";
+import { currentReviewLink, preserveReview } from "./review.js";
 import { scanSecrets } from "./secrets.js";
 import { emptyDelta, SqliteStore, type Store, type StoreDelta } from "./store.js";
 import { countTokens, sentences, stem, STOPWORDS, stripTrailingSlashes, terms, words } from "./text.js";
-import { epochSeconds, isoformat, MIN_TIME, nowMicros, parseTime, type Micros } from "./time.js";
+import { epochSeconds, isoformat, MIN_TIME, nowMicros, type Micros } from "./time.js";
+import { SmartwareError, type Json, checkKeys, checkWriteOptions, integer, numberInRange, strings, timestamp, enumValue,
+  pyList, pyRepr, META_MAX_DEPTH, jsonDepth, checkAliases, parseClaim, parseSources, validateEdge } from "./validation.js";
 
-export const SPEC_VERSION = "0.1";
-export const ENGINE_VERSION = "2.0.0";
-export const ROLES = ["user", "assistant", "system", "tool", "human", "connector"];
-export const LOADS = ["always", "on_scope", "on_query"];
-export const WAITS = ["accepted", "stored", "indexed"];
-export const DEFAULT_RECALL_BUDGET = 2000;
-export const MAX_ITEMS = 200, MAX_BUDGET = 32000;
-const ENGINE_ID = /^mem_[0-9a-f]{24}$/;
-
-export class SmartwareError extends Error {
-  constructor(readonly code: string, message: string, readonly details: Record<string, any> = {}) {
-    super(message);
-  }
-
-  toJSON() {
-    return { error: { code: this.code, message: this.message, details: this.details } };
-  }
-}
-
-type Json = Record<string, any>;
-
-/** Client meta may nest this deep (it is stored, exported and serialised recursively). */
-export const META_MAX_DEPTH = 32;
-
-/** Depth of a JSON value, stopping as soon as it passes the limit (so a hostile value costs little). */
-function jsonDepth(v: unknown, d: number): number {
-  if (d > META_MAX_DEPTH || v === null || typeof v !== "object") return d;
-  let m = d + 1;
-  for (const x of Array.isArray(v) ? v : Object.values(v as Json)) {
-    m = Math.max(m, jsonDepth(x, d + 1));
-    if (m > META_MAX_DEPTH) break;
-  }
-  return m;
-}
+const SPEC_VERSION = "0.1";
+const ENGINE_VERSION = "2.0.0";
+const ROLES = ["user", "assistant", "system", "tool", "human", "connector"];
+const LOADS = ["always", "on_scope", "on_query"];
+const WAITS = ["accepted", "stored", "indexed"];
+const DEFAULT_RECALL_BUDGET = 2000;
+const MAX_ITEMS = 200, MAX_BUDGET = 32000;
 
 /** The id an imported engine id takes when it collides with another tenant's: derived from the tenant and the old
  * id, so importing the same bundle twice maps it the same way (and de-duplicates instead of copying). */
@@ -69,90 +46,8 @@ function resourceUri(tenant: string, kind: string, id: string): string {
   return `smartware://${encodeURIComponent(tenant)}/${kind}/${encodeURIComponent(id)}`;
 }
 
-function hasNul(v: unknown, depth = 0): boolean {
-  if (typeof v === "string") return v.includes("\0");
-  if (depth > 64 || v === null || typeof v !== "object") return false;
-  if (Array.isArray(v)) return v.some((x) => hasNul(x, depth + 1));
-  return Object.entries(v as Json).some(([k, x]) => hasNul(k, depth + 1) || hasNul(x, depth + 1));
-}
-
-const NESTED = new Set(["memory", "claim", "source"]);
-
 function sortedKeys(o: Json): Json {
-  const out: Json = {};
-  for (const k of Object.keys(o).sort(pyCmp)) out[k] = o[k];
-  return out;
-}
-
-function checkKeys(body: unknown, allowed: Set<string>, where: string): asserts body is Json {
-  if (body === null || typeof body !== "object" || Array.isArray(body)) {
-    throw new SmartwareError("invalid_parameter", `${where}: expected an object`);
-  }
-  if (!NESTED.has(where) && hasNul(body)) {
-    // NUL is never meaningful in memory text or ids, and stores and keys cannot carry it safely
-    throw new SmartwareError("invalid_parameter", `${where}: strings may not contain the NUL character`);
-  }
-  const extra = Object.keys(body).filter((k) => !allowed.has(k)).sort(pyCmp);
-  if (extra.length) {
-    throw new SmartwareError("unsupported_parameter", `${where}: unsupported parameter(s) ${pyList(extra)}`, { parameters: extra });
-  }
-}
-
-const pyList = (xs: string[]) => "[" + xs.map((x) => `'${x}'`).join(", ") + "]";
-
-function enumv<T extends string>(v: unknown, allowed: readonly T[], name: string): T {
-  if (!(allowed as readonly unknown[]).includes(v)) {
-    throw new SmartwareError("unsupported_parameter", `${name} ${pyRepr(v)} not in ${pyList([...allowed])}`);
-  }
-  return v as T;
-}
-
-const pyRepr = (v: unknown) => (typeof v === "string" ? `'${v}'` : v === undefined || v === null ? "None" : String(v));
-
-/** ISO 8601 / RFC 3339 timestamps only; numbers are rejected rather than guessed at (M18). */
-function ts(v: unknown): Micros | null {
-  if (v === undefined || v === null) return null;
-  if (typeof v !== "string") {
-    throw new SmartwareError("invalid_parameter", `bad timestamp ${pyRepr(v)}: use ISO 8601, e.g. 2026-05-12T09:30:00Z`);
-  }
-  try {
-    return parseTime(v);
-  } catch {
-    throw new SmartwareError("invalid_parameter", `bad timestamp ${pyRepr(v)}`);
-  }
-}
-
-function strs(v: unknown, name: string, nullable = false): string[] | null {
-  if ((v === null || v === undefined) && nullable) return null;
-  if (!Array.isArray(v) || !v.every((x) => typeof x === "string")) {
-    throw new SmartwareError("invalid_parameter", `${name} must be a list of strings`);
-  }
-  return [...v];
-}
-
-function checkWriteOptions(body: Json, flags: string[], text: string) {
-  for (const name of flags) {
-    if (body[name] !== undefined && typeof body[name] !== "boolean") throw new SmartwareError("invalid_parameter", `${name} must be a boolean`);
-  }
-  if (body[text] !== undefined && typeof body[text] !== "string") throw new SmartwareError("invalid_parameter", `${text} must be a string`);
-}
-
-function int(v: unknown, name: string, lo?: number, hi?: number): number {
-  if (typeof v !== "number" || !Number.isSafeInteger(v)) {
-    throw new SmartwareError("invalid_parameter", `${name} must be an integer`);
-  }
-  if ((lo !== undefined && v < lo) || (hi !== undefined && v > hi)) {
-    throw new SmartwareError("invalid_parameter", `${name} must be within [${lo ?? "None"}, ${hi ?? "None"}]`);
-  }
-  return v;
-}
-
-function num(v: unknown, name: string, lo?: number, hi?: number): number {
-  if (typeof v !== "number" || !Number.isFinite(v)) throw new SmartwareError("invalid_parameter", `${name} must be a number`);
-  if ((lo !== undefined && v < lo) || (hi !== undefined && v > hi)) {
-    throw new SmartwareError("invalid_parameter", `${name} must be within [${lo ?? "None"}, ${hi ?? "None"}]`);
-  }
-  return v;
+  return Object.fromEntries(Object.keys(o).sort(pyCmp).map((k) => [k, o[k]]));
 }
 
 export const REMEMBER_KEYS = new Set(["memories", "mode", "idempotency_key", "if_version", "wait", "allow_reingest"]);
@@ -162,10 +57,13 @@ export const MEM_KEYS = new Set(["id", "kind", "content", "claim", "scope", "rea
 export const RECALL_KEYS = new Set(["query", "queries", "as_of", "known_at", "scope", "kinds", "budget", "granularity",
   "include", "time", "mode", "min_coverage", "cursor"]);
 export const FORGET_KEYS = new Set(["ids", "mode", "cascade", "dry_run", "reason", "allow_reingest"]);
-const LINK_TYPES = ["about", "mentions", "part_of", "follows", "causes", "supports", "contradicts", "supersedes",
-  "derived_from", "relates"];
+function requireWriteScope(pr: Principal, scope: string) {
+  if (!pr.mayWriteScope(scope)) {
+    throw new SmartwareError("forbidden", `this credential may only write under ${JSON.stringify(pr.writeScopes)}`);
+  }
+}
 
-export function isAdmin(pr: Principal): boolean {
+function isAdmin(pr: Principal): boolean {
   return pr.groups.has("*") || pr.groups.has("admin");
 }
 
@@ -186,6 +84,8 @@ export interface ServiceOptions {
   releaseLeasesOnClose?: boolean;
   /** Label content that looks like a credential as secret (default true). */
   secretScan?: boolean;
+  /** Reject replacements of existing events. Explicit forget and expiry still take precedence. */
+  appendOnlyEvents?: boolean;
   encoderName?: string;
   rankerName?: string;
   notes?: string[];
@@ -212,6 +112,7 @@ export class Service {
   readonly tokenizer: string;
   readonly store: Store | null;
   readonly secretScan: boolean;
+  readonly appendOnlyEvents: boolean;
   encoderName: string;
   rankerName: string;
   notes: string[];
@@ -227,6 +128,7 @@ export class Service {
   changeFeed = new Map<string, ChangeEntry[]>();
   changeCount = new Map<string, number>();
   private loaded = new Set<string>();
+  private nextReviewExpiry = new Map<string, Micros>();
   private indexRepairs = new Map<string, { claims: Set<string>; hashes: Set<string> }>();
   private lock = new Mutex();
   // per-verb persistence journal (service side; the engine keeps its own)
@@ -252,10 +154,11 @@ export class Service {
   readonly model: ChatModel | null;
 
   constructor(readonly enc: Encoder, opts: ServiceOptions = {}) {
-    this.engine = new Engine(enc, opts.params);
+    this.engine = new Engine(enc, opts.params, opts.appendOnlyEvents);
     this.tokenizer = opts.tokenizer ?? "smartware-approx-1";
     this.store = opts.store ?? null;
     this.secretScan = opts.secretScan ?? true;
+    this.appendOnlyEvents = opts.appendOnlyEvents ?? false;
     this.encoderName = opts.encoderName ?? enc.name;
     this.rankerName = opts.rankerName ?? `smartware-${this.engine.p.ranker}-1`;
     this.notes = opts.notes ?? [];
@@ -409,6 +312,7 @@ export class Service {
       if (!o) E.order.set(t, (o = []));
       o.push(r.iid);
       E.ord.set(r.iid, r.ord);
+      this.trackReviewExpiry(m);
       if (m.expires_at !== null) E.hasExpiry = true;
     }
     // Records are authoritative. Repair stale secondary keys on this tenant's next fenced write.
@@ -472,9 +376,32 @@ export class Service {
     this.jChanges = []; this.jFeedback = [];
   }
 
+  private trackReviewExpiry(m: Memory) {
+    const expires = m.meta._review?.expires;
+    if (expires < (this.nextReviewExpiry.get(m.tenant) ?? Infinity)) this.nextReviewExpiry.set(m.tenant, expires);
+  }
+
+  /** Reads enforce expiry by the clock. Reclaim the stored text on the first write after expiry,
+   * even if the review timer was stopped or the service was offline. */
+  private expireReviews(tenant: string) {
+    const deadline = this.nextReviewExpiry.get(tenant);
+    if (deadline === undefined) return;
+    const now = nowMicros();
+    if (deadline > now) return;
+    this.nextReviewExpiry.delete(tenant);
+    for (const id of this.engine.order.get(tenant) ?? []) {
+      const m = this.engine.mem.get(id)!;
+      if (m.meta._review?.expires <= now) {
+        delete m.meta._review;
+        this.engine.dirty(id);
+      } else this.trackReviewExpiry(m);
+    }
+  }
+
   /** Write everything the last verb changed, in one transaction. */
   private async flush(tenant: string) {
     const E = this.engine, J = E.journal;
+    this.expireReviews(tenant);
     if (!this.store) {
       this.clearJournal();
       return;
@@ -548,7 +475,7 @@ export class Service {
   }
 
   /** Run a verb under the lock, loading the caller's tenant and persisting what changed (or nothing, on error). */
-  private async verb<T>(pr: Principal, write: boolean, fn: () => T | Promise<T>, extra: string[] = []): Promise<T> {
+  private async verb<T>(pr: Principal, write: boolean, fn: () => T | Promise<T>, extra: string[] | null = []): Promise<T> {
     // a credential with an empty write-scope list may write nowhere: every changing verb is refused, not only
     // remember (which checks the scope of each record)
     if (write && pr.writeScopes !== null && pr.writeScopes.length === 0) {
@@ -558,8 +485,8 @@ export class Service {
       try {
         await this.ready();
         await this.ensureTenant(pr.tenant);
-        await this.warm(this.engine.pendingTexts(pr.tenant)); // records must be embedded to be indexed
-        if (extra.length) {
+        if (extra !== null) await this.warm(this.engine.pendingTexts(pr.tenant)); // null for operations that never need the index
+        if (extra?.length) {
           try {
             await this.warm(extra);
           } catch (e) {
@@ -626,6 +553,7 @@ export class Service {
     E.tcount.delete(t);
     this.changeCount.delete(t);
     this.indexRepairs.delete(t);
+    this.nextReviewExpiry.delete(t);
     this.loaded.delete(t);
     E.invalidate(t);
   }
@@ -694,6 +622,7 @@ export class Service {
     d.derived_from = m.derived_from.filter((i) => internal || keep(i)).map((i) => this.out(t, i));
     if (internal) {
       const meta = { ...d.meta };
+      delete meta._review; // undo state belongs to this store and is never part of a portable bundle
       if ("_supersedable_by" in meta) meta._supersedable_by = (meta._supersedable_by as string[]).map((i) => this.out(t, i));
       d.meta = meta;
     } else {
@@ -749,9 +678,9 @@ export class Service {
       checkKeys(et, new Set(["start", "end", "granularity"]), "event_time");
       meta.event_end = et.end ?? null;
       meta.event_granularity = et.granularity ?? null;
-      return ts(et.start);
+      return timestamp(et.start);
     }
-    return ts(et);
+    return timestamp(et);
   }
 
   private buildMemory(raw: unknown, pr: Principal, mode: string): Memory {
@@ -762,9 +691,9 @@ export class Service {
     if (!(KINDS as readonly string[]).includes(kind) && !String(kind).startsWith("x-")) {
       throw new SmartwareError("unsupported_parameter", `kind ${pyRepr(kind)}`);
     }
-    const origin = enumv(raw.origin ?? (kind === "event" || kind === "document" ? "observed" : "human"), ORIGINS, "origin");
-    if (raw.role !== undefined && raw.role !== null) enumv(raw.role, ROLES, "role");
-    const load = enumv(raw.load ?? "on_query", LOADS, "load");
+    const origin = enumValue(raw.origin ?? (kind === "event" || kind === "document" ? "observed" : "human"), ORIGINS, "origin");
+    if (raw.role !== undefined && raw.role !== null) enumValue(raw.role, ROLES, "role");
+    const load = enumValue(raw.load ?? "on_query", LOADS, "load");
     for (const fld of ["scope", "thread", "actor"]) {
       if (fld in raw && typeof raw[fld] !== "string") throw new SmartwareError("invalid_parameter", `${fld} must be a string`);
     }
@@ -778,10 +707,10 @@ export class Service {
       throw new SmartwareError("invalid_parameter", `meta keys starting with '_', and the engine-derived keys ${pyList([...DERIVED_META].sort())}, are reserved for the engine`);
     }
     if (kind === "entity" && raw.meta?.aliases !== undefined) checkAliases(raw.meta.aliases);
-    const readers = strs(raw.readers, "readers", true);
-    const writers = strs(raw.writers, "writers", true);
-    let labels = strs(raw.labels ?? [], "labels")!;
-    const derived = strs(raw.derived_from ?? [], "derived_from")!.map((s) => this.in_(t, s));
+    const readers = strings(raw.readers, "readers", true);
+    const writers = strings(raw.writers, "writers", true);
+    let labels = strings(raw.labels ?? [], "labels");
+    const derived = strings(raw.derived_from ?? [], "derived_from").map((s) => this.in_(t, s));
     if ((origin === "extracted" || origin === "inferred") && !derived.length) {
       throw new SmartwareError("invalid_parameter", "extracted/inferred memories require derived_from");
     }
@@ -789,23 +718,8 @@ export class Service {
       const src = this.engine.mem.get(s);
       if (!src || !this.canRead(src, pr, ["secret"])) throw new SmartwareError("forbidden", `cannot derive from ${this.out(t, s)}`);
     }
-    let claim: Claim | null = null;
-    if (raw.claim !== undefined && raw.claim !== null) {
-      const c = raw.claim;
-      checkKeys(c, new Set(["subject", "predicate", "object", "cardinality"]), "claim");
-      if (!["subject", "predicate", "object"].every((k) => typeof c[k] === "string" && c[k])) {
-        throw new SmartwareError("invalid_parameter", "claim needs string subject, predicate and object");
-      }
-      enumv(c.cardinality ?? "one", ["one", "many"], "claim.cardinality");
-      claim = { subject: c.subject, predicate: c.predicate, object: c.object, cardinality: c.cardinality ?? "one" };
-    }
-    let sources: Source[] = [];
-    for (const s of (raw.sources ?? []) as unknown[]) {
-      checkKeys(s, new Set(["uri", "span", "hash", "observed_at"]), "source");
-      if (typeof s.uri !== "string") throw new SmartwareError("invalid_parameter", "source.uri is required");
-      sources.push({ uri: String(s.uri), span: s.span !== undefined ? String(s.span) : "", hash: s.hash !== undefined ? String(s.hash) : "",
-        observed_at: s.observed_at !== undefined ? String(s.observed_at) : "" });
-    }
+    const claim = parseClaim(raw.claim);
+    let sources = parseSources(raw.sources);
     const meta: Json = { ...raw.meta };
     const eventTime = this.parseTimeField(raw, meta);
     if (origin !== "observed" && !sources.length) {
@@ -818,17 +732,15 @@ export class Service {
         meta._secret_scan = hits;
       }
     }
-    if (!pr.mayWriteScope(raw.scope ?? "")) {
-      throw new SmartwareError("forbidden", `this credential may only write under ${JSON.stringify(pr.writeScopes)}`);
-    }
+    requireWriteScope(pr, raw.scope ?? "");
     const m = makeMemory({
       content: raw.content, kind, tenant: t, scope: raw.scope ?? "",
       readers: readers !== null ? new Set(readers) : null, writers: writers !== null ? new Set(writers) : null,
       actor: raw.actor ?? pr.id, role: raw.role ?? "", origin, thread: raw.thread ?? "",
-      seq: int(raw.seq ?? 0, "seq"), observed_at: nowMicros(), event_time: eventTime,
-      valid_from: ts(raw.valid_from), valid_to: ts(raw.valid_to), expires_at: ts(raw.expires_at),
+      seq: integer(raw.seq ?? 0, "seq"), observed_at: nowMicros(), event_time: eventTime,
+      valid_from: timestamp(raw.valid_from), valid_to: timestamp(raw.valid_to), expires_at: timestamp(raw.expires_at),
       claim, sources, derived_from: derived, labels, load,
-      confidence: num(raw.confidence ?? 1.0, "confidence", 0, 1), support: int(raw.support ?? 1, "support", 0), meta,
+      confidence: numberInRange(raw.confidence ?? 1.0, "confidence", 0, 1), support: integer(raw.support ?? 1, "support", 0), meta,
     });
     if (raw.id !== undefined && raw.id !== null) {
       const cid = raw.id;
@@ -852,9 +764,9 @@ export class Service {
   async remember(body: unknown, pr: Principal): Promise<Json> {
     checkKeys(body, REMEMBER_KEYS, "remember");
     checkWriteOptions(body, ["allow_reingest"], "idempotency_key");
-    const mode = enumv(body.mode === undefined ? "append" : body.mode, ["append", "upsert", "supersede", "propose"], "mode");
-    if (body.if_version != null) int(body.if_version, "if_version", 1);
-    enumv(body.wait === undefined ? "indexed" : body.wait, WAITS, "wait");
+    const mode = enumValue(body.mode === undefined ? "append" : body.mode, ["append", "upsert", "supersede", "propose"], "mode");
+    if (body.if_version != null) integer(body.if_version, "if_version", 1);
+    enumValue(body.wait === undefined ? "indexed" : body.wait, WAITS, "wait");
     if (!Array.isArray(body.memories)) throw new SmartwareError("invalid_parameter", "memories must be a list");
     return this.verb(pr, true, async () => {
       const replay = this.replayed(body, pr); // a retry returns the original ids before anything is re-validated (M17)
@@ -887,6 +799,7 @@ export class Service {
       if (seen.has(m.id)) throw new SmartwareError("invalid_parameter", `${this.out(t, m.id)} appears twice in one batch`);
       seen.add(m.id);
     }
+    const replacements = new Set<string>();
     const plan = raws.map((raw, idx) => {
       const m = mems[idx]!;
       if (!body.allow_reingest) {
@@ -903,6 +816,9 @@ export class Service {
       if (existing) {
         if (mode !== "upsert") throw new SmartwareError("version_conflict", `${this.out(t, m.id)} exists; use mode=upsert with if_version`);
         if (!this.canWrite(existing, pr)) throw new SmartwareError("forbidden", `no write access to ${this.out(t, m.id)}`);
+        if (this.appendOnlyEvents && (existing.kind === "event" || m.kind === "event")) {
+          throw new SmartwareError("forbidden", "events are append-only; record the correction as another event");
+        }
         if (body.if_version === undefined || body.if_version === null) {
           throw new SmartwareError("invalid_parameter", "upsert of an existing record requires if_version");
         }
@@ -917,11 +833,13 @@ export class Service {
       if (mode === "supersede" || (mode === "propose" && raw.supersedes?.length)) {
         // a proposal may name what it would replace; nothing changes until it is approved (§4.1)
         if (m.kind === "event" || m.kind === "document") throw new SmartwareError("invalid_parameter", "evidence (event/document) is never superseded");
-        for (const old of strs(raw.supersedes ?? [], "supersedes")!) {
+        for (const old of new Set(strings(raw.supersedes ?? [], "supersedes"))) {
           const oi = this.in_(t, old);
           const om = E.mem.get(oi);
           if (!om || !this.canRead(om, pr, ["secret"]) || !this.canWrite(om, pr)) throw new SmartwareError("forbidden", `cannot supersede ${old}`);
           if (om.kind === "event" || om.kind === "document") throw new SmartwareError("invalid_parameter", "evidence (event/document) is never superseded");
+          if (mode === "supersede" && replacements.has(oi)) throw new SmartwareError("invalid_parameter", "multiple replacements for one record");
+          replacements.add(oi);
           sup.push(oi);
         }
       }
@@ -941,22 +859,18 @@ export class Service {
         E.removeOrder(m.id, existing.tenant);
         E.tcount.set(existing.tenant, (E.tcount.get(existing.tenant) ?? 0) - 1);
       }
-      if (mode === "propose") { m.supersedes.push(...sup); sup.length = 0; } // pending: applied on approval
-      for (const oi of sup) {
-        const om = E.mem.get(oi)!;
-        om.status = "superseded"; om.superseded_by = m.id;
-        om.valid_to = m.valid_from ?? m.event_time ?? nowMicros();
-        om.meta._explicit_superseded = true;
-        om.version++;
-        E.dirty(oi);
-        m.supersedes.push(oi);
-        this.log("supersede", oi, pr);
-      }
-      const ids = E.remember(m, pr, false, raw.id === undefined || raw.id === null);
+      if (mode === "propose") m.supersedes = sup;
+      // A content replay returns an existing id. Only a newly stored record can replace anything.
+      const replace = mode === "supersede" && sup.length > 0;
+      const deduplicate = raw.id == null && key === undefined;
+      const ids = E.remember(m, pr, replace, deduplicate);
+      if (replace && ids[0] === m.id) this.applyReplacements(m, sup, pr);
       if (existing && (ids.length !== 1 || ids[0] !== m.id)) throw new Error("upsert must store the record under its own id");
       if (existing) {
         for (const k of stale) E.resolveChain(k);
         E.reclose(t, [m.id]);
+        preserveReview(existing, m);
+        this.trackReviewExpiry(m);
       }
       out.push(...ids);
       this.log("remember", ids[0]!, pr);
@@ -984,32 +898,32 @@ export class Service {
     if (typeof scope === "string") scope = { within: scope };
     checkKeys(scope, new Set(["within", "prefer"]), "scope");
     if (typeof (scope.within ?? "") !== "string") throw new SmartwareError("invalid_parameter", "scope.within must be a string");
-    const prefer = strs(scope.prefer ?? [], "scope.prefer")!;
-    const mode = enumv(body.mode ?? "balanced", ["fast", "balanced", "deep"], "mode");
-    const gran = enumv(body.granularity ?? "auto", ["unit", "span", "thread", "auto"], "granularity");
+    const prefer = strings(scope.prefer ?? [], "scope.prefer");
+    const mode = enumValue(body.mode ?? "balanced", ["fast", "balanced", "deep"], "mode");
+    const gran = enumValue(body.granularity ?? "auto", ["unit", "span", "thread", "auto"], "granularity");
     let kinds: string[] | null = null;
     let quotas: Record<string, number> = {};
     if (body.kinds !== null && typeof body.kinds === "object" && !Array.isArray(body.kinds)) {
-      quotas = Object.fromEntries(Object.entries(body.kinds).map(([k, v]) => [k, int(v, `kinds.${k}`, 0)]));
+      quotas = Object.fromEntries(Object.entries(body.kinds).map(([k, v]) => [k, integer(v, `kinds.${k}`, 0)]));
       kinds = Object.keys(body.kinds);
     } else if (body.kinds !== undefined && body.kinds !== null) {
-      kinds = strs(body.kinds, "kinds");
+      kinds = strings(body.kinds, "kinds");
     }
     for (const k of kinds ?? []) {
       if (!(KINDS as readonly string[]).includes(k) && !k.startsWith("x-")) throw new SmartwareError("unsupported_parameter", `kind ${pyRepr(k)}`);
     }
-    const tokens = int(budget.tokens ?? DEFAULT_RECALL_BUDGET, "budget.tokens", undefined, MAX_BUDGET);
+    const tokens = integer(budget.tokens ?? DEFAULT_RECALL_BUDGET, "budget.tokens", undefined, MAX_BUDGET);
     if (tokens < 50) throw new SmartwareError("budget_too_small", "budget.tokens must be >= 50");
-    const itemsMax = int(budget.items ?? 50, "budget.items", 1, MAX_ITEMS);
-    const standing = int(budget.standing ?? Math.floor(tokens / 4), "budget.standing", 0, tokens);
+    const itemsMax = integer(budget.items ?? 50, "budget.items", 1, MAX_ITEMS);
+    const standing = integer(budget.standing ?? Math.floor(tokens / 4), "budget.standing", 0, tokens);
     const nbh = inc.neighbours ?? 0;
     if (!(nbh === 0 || nbh === null || nbh === "auto") && (typeof nbh !== "number" || !Number.isInteger(nbh) || nbh < 0 || nbh > 10)) {
       throw new SmartwareError("invalid_parameter", "include.neighbours must be an integer 0..10 or 'auto'");
     }
     let minCov: number | null = null;
-    if (body.min_coverage !== undefined && body.min_coverage !== null) minCov = num(body.min_coverage, "min_coverage", 0, 1);
-    const labels = strs(inc.labels ?? [], "include.labels")!;
-    const asOf = ts(body.as_of), knownAt = ts(body.known_at);
+    if (body.min_coverage !== undefined && body.min_coverage !== null) minCov = numberInRange(body.min_coverage, "min_coverage", 0, 1);
+    const labels = strings(inc.labels ?? [], "include.labels");
+    const asOf = timestamp(body.as_of), knownAt = timestamp(body.known_at);
     return this.verb(pr, false, async () => {
       const req = recallRequest({
         query: body.query, principal: pr, tenant: pr.tenant, as_of: asOf ?? nowMicros(), known_at: knownAt,
@@ -1115,8 +1029,8 @@ export class Service {
       throw new SmartwareError("invalid_parameter", "profile requires budget.tokens (no unbounded ambient context)");
     }
     checkKeys(b, new Set(["tokens"]), "budget");
-    const tokens = int(b.tokens, "budget.tokens", 1, MAX_BUDGET);
-    const asOf = ts(body.as_of) ?? nowMicros();
+    const tokens = integer(b.tokens, "budget.tokens", 1, MAX_BUDGET);
+    const asOf = timestamp(body.as_of) ?? nowMicros();
     const subj = body.subject;
     if (subj !== undefined && subj !== null && typeof subj !== "string") throw new SmartwareError("invalid_parameter", "subject must be a string");
     return this.verb(pr, false, () => {
@@ -1140,7 +1054,7 @@ export class Service {
 
   // ------------------------------------------------------------ get / neighbours / thread / history
   async get(ids: unknown, pr: Principal, labels: string[] = []): Promise<Json> {
-    const list = strs(ids, "ids")!;
+    const list = strings(ids, "ids");
     return this.verb(pr, false, () => {
       const out: Json[] = [], missing: string[] = [];
       for (const cid of list) {
@@ -1153,7 +1067,7 @@ export class Service {
   }
 
   async neighbours(memId: unknown, before: unknown, after: unknown, pr: Principal): Promise<Json> {
-    const b = int(before, "before", 0, 50), a = int(after, "after", 0, 50);
+    const b = integer(before, "before", 0, 50), a = integer(after, "after", 0, 50);
     return this.verb(pr, false, () => {
       const iid = this.in_(pr.tenant, memId);
       const view = this.view(pr);
@@ -1198,13 +1112,14 @@ export class Service {
   // ------------------------------------------------------------ link
   async link(body: unknown, pr: Principal): Promise<Json> {
     checkKeys(body, new Set(["type", "from", "to", "valid_from", "valid_to", "sources"]), "link");
-    if (!String(body.type ?? "").startsWith("x-")) enumv(body.type, LINK_TYPES, "type");
+    validateEdge(body);
     return this.verb(pr, true, () => {
       const e: Json = { ...body };
       for (const end of ["from", "to"]) {
         const iid = this.in_(pr.tenant, body[end]);
         const m = this.engine.mem.get(iid);
         if (!m || !this.canRead(m, pr)) throw new SmartwareError("not_found", String(body[end]));
+        requireWriteScope(pr, m.scope);
         e[end] = iid;
       }
       const eid = "edge_" + randomBytes(8).toString("hex");
@@ -1220,6 +1135,8 @@ export class Service {
       const e = this.edgesMap.get(String(edgeId));
       if (!e || !this.edgeVisible(e, pr)) throw new SmartwareError("not_found", String(edgeId));
       const a = this.engine.mem.get(e.from)!, b = this.engine.mem.get(e.to)!;
+      requireWriteScope(pr, a.scope);
+      requireWriteScope(pr, b.scope);
       if (!(isAdmin(pr) || e._by === pr.id || this.canWrite(a, pr) || this.canWrite(b, pr))) {
         throw new SmartwareError("forbidden", "no write access to this edge");
       }
@@ -1235,16 +1152,16 @@ export class Service {
    * admissibility as recall, so it never shows what recall would hide. */
   async list(q: Json, pr: Principal): Promise<Json> {
     checkKeys(q, new Set(["kinds", "thread", "scope", "limit", "cursor", "as_of", "include_history"]), "list");
-    const kinds = q.kinds ? strs(q.kinds, "kinds") : null;
-    const limit = int(q.limit ?? 100, "limit", 1, 1000);
-    const cursor = int(q.cursor ?? 0, "cursor", 0);
-    const asOf = ts(q.as_of);
+    const kinds = q.kinds ? strings(q.kinds, "kinds") : null;
+    const limit = integer(q.limit ?? 100, "limit", 1, 1000);
+    const cursor = integer(q.cursor ?? 0, "cursor", 0);
+    const asOf = timestamp(q.as_of);
     if (q.thread !== undefined && typeof q.thread !== "string") throw new SmartwareError("invalid_parameter", "thread must be a string");
     if (q.scope !== undefined && typeof q.scope !== "string") throw new SmartwareError("invalid_parameter", "scope must be a string");
     if (q.include_history !== undefined && typeof q.include_history !== "boolean") {
       throw new SmartwareError("invalid_parameter", "include_history must be a boolean");
     }
-    if (kinds) for (const k of kinds) if (!k.startsWith("x-")) enumv(k, KINDS, "kinds");
+    if (kinds) for (const k of kinds) if (!k.startsWith("x-")) enumValue(k, KINDS, "kinds");
     return this.verb(pr, false, () => {
       const req = recallRequest({ query: "", principal: pr, tenant: pr.tenant, as_of: asOf ?? nowMicros(),
         scope: typeof q.scope === "string" ? q.scope : "", kinds, include_history: Boolean(q.include_history) });
@@ -1257,8 +1174,53 @@ export class Service {
     });
   }
 
+  /** A single read transaction, unlike walking list() pages while the tenant is changing.
+   * Only admissible, non-secret event fields enter the search index, including its statistics. */
+  async eventLogSnapshot(pr: Principal, scope = "", thread?: string) {
+    return this.verb(pr, false, () => {
+      const req = recallRequest({ query: "", principal: pr, tenant: pr.tenant, scope, kinds: ["event"], as_of: nowMicros() });
+      const rows = [];
+      let bytes = 0;
+      for (const m of this.engine.admissibleRecords(req)) {
+        if (thread !== undefined && m.thread !== thread) continue;
+        const id = this.out(pr.tenant, m.id);
+        for (const field of [id, m.scope, m.thread, m.actor, m.role, m.content]) bytes += Buffer.byteLength(field);
+        if (rows.length >= 20_000 || bytes > 16 * 1024 * 1024) {
+          throw new SmartwareError("invalid_parameter", "event log too large; narrow the scope or thread");
+        }
+        rows.push({ id, thread: m.thread, seq: m.seq, actor: m.actor, role: m.role, scope: m.scope,
+          event_time: m.event_time == null ? null : isoformat(m.event_time),
+          observed_at: m.observed_at == null ? null : isoformat(m.observed_at), content: m.content });
+      }
+      return rows;
+    }, null);
+  }
+
+  /** Local review operates on records under the same lock and transaction as other verbs, without an encoder call. */
+  reviewTransaction<T>(pr: Principal, write: boolean,
+    run: (record: (op: string, note: Memory, related?: Memory) => void, unlink: (id: string) => void,
+          lookup: (id: string) => Memory | undefined) => T): Promise<T> {
+    return this.verb(pr, write, () => run((op, note, related) => {
+      let edge: string | undefined;
+      if (related) {
+        edge = "edge_" + randomBytes(8).toString("hex");
+        this.edgesMap.set(edge, { id: edge, tenant: pr.tenant, type: "relates", from: note.id, to: related.id,
+          _by: pr.id, _review: [note.version, related.version] });
+        this.jEdges.add(edge);
+      }
+      this.engine.audit.push({ op, id: note.id, by: pr.id, at: isoformat(nowMicros()) });
+      this.trackReviewExpiry(note);
+      this.engine.auditTenant.push(pr.tenant);
+      this.log(op, note.id, pr, edge ? { edge } : {});
+    }, (id) => {
+      this.edgesMap.delete(id);
+      this.jEdgeDel.add(id);
+    }, (id) => this.engine.mem.get(this.in_(pr.tenant, id))), null);
+  }
+
   private edgeVisible(e: Json, pr: Principal, labels: string[] = []): boolean {
     const a = this.engine.mem.get(e.from), b = this.engine.mem.get(e.to);
+    if (e._review && !currentReviewLink(this, e, nowMicros())) return false;
     return Boolean(e.tenant === pr.tenant && a && b && this.canRead(a, pr, labels) && this.canRead(b, pr, labels));
   }
 
@@ -1278,9 +1240,9 @@ export class Service {
   async forget(body: unknown, pr: Principal, opts: { ifVersion?: number } = {}): Promise<Json> {
     checkKeys(body, FORGET_KEYS, "forget");
     checkWriteOptions(body, ["cascade", "dry_run", "allow_reingest"], "reason");
-    const mode = enumv(body.mode === undefined ? "retract" : body.mode, ["retract", "redact", "purge"], "mode");
+    const mode = enumValue(body.mode === undefined ? "retract" : body.mode, ["retract", "redact", "purge"], "mode");
     const cascade = body.cascade ?? true;
-    const list = strs(body.ids, "ids")!;
+    const list = strings(body.ids, "ids");
     return this.verb(pr, !body.dry_run, () => {
       const t = pr.tenant;
       const E = this.engine;
@@ -1288,7 +1250,11 @@ export class Service {
       for (const cid of list) {
         const i = this.in_(t, cid);
         const m = E.mem.get(i);
-        if (!m || !this.canRead(m, pr, ["secret"])) throw new SmartwareError("not_found", cid);
+        // A secret label can hide a connector's own record. Its creator can still remove it
+        // while both the source ACL and write permission hold, without returning hidden ids.
+        if (!m || !(this.canRead(m, pr, ["secret"]) || (m.meta._creator === pr.id && E.matchesReaders(m, pr)))) {
+          throw new SmartwareError("not_found", cid);
+        }
         if (!this.canWrite(m, pr)) throw new SmartwareError("forbidden", `no write access to ${cid}`);
         if (opts.ifVersion !== undefined && m.version !== opts.ifVersion) {
           throw new SmartwareError("version_conflict", "version mismatch", { current: m.version }); // checked under the lock
@@ -1297,7 +1263,7 @@ export class Service {
       }
       const affected = E.cascadeSet(ids, cascade);
       // the caller sees only what it may read; cascaded records it cannot read are still forgotten (M28)
-      const visible = affected.filter((i) => this.readableId(i, pr) || ids.includes(i)).map((i) => this.out(t, i)).sort(pyCmp);
+      const visible = affected.filter((i) => this.readableId(i, pr)).map((i) => this.out(t, i)).sort(pyCmp);
       if (body.dry_run) return env({ dry_run: true, affected: visible });
       if (!body.allow_reingest) {
         for (const i of affected) {
@@ -1331,11 +1297,12 @@ export class Service {
   // ------------------------------------------------------------ feedback / approval
   async feedback(body: unknown, pr: Principal): Promise<Json> {
     checkKeys(body, new Set(["target", "signal", "draft", "final", "note"]), "feedback");
-    enumv(body.signal, ["used", "helpful", "wrong", "outdated", "draft_final"], "signal");
+    enumValue(body.signal, ["used", "helpful", "wrong", "outdated", "draft_final"], "signal");
     return this.verb(pr, true, () => {
       const t = pr.tenant;
       const m = this.engine.mem.get(this.in_(t, body.target));
       if (!m || !this.canRead(m, pr)) throw new SmartwareError("not_found", String(body.target));
+      requireWriteScope(pr, m.scope);
       const fb = { ...body, target: m.id, actor: pr.id, at: isoformat(nowMicros()), _tenant: t };
       if (this.store) this.jFeedback.push(fb); // the store keeps it; holding it in memory too would grow without bound
       else this.feedbackLog.push(fb);
@@ -1352,30 +1319,38 @@ export class Service {
     });
   }
 
+  private applyReplacements(m: Memory, targets: string[], pr: Principal) {
+    m.supersedes = targets;
+    for (const id of targets) {
+      const old = this.engine.mem.get(id)!;
+      old.status = "superseded";
+      old.superseded_by = m.id;
+      old.valid_to = m.valid_from ?? m.event_time ?? nowMicros();
+      old.meta._explicit_superseded = true;
+      old.version++;
+      this.engine.dirty(id);
+      this.log("supersede", id, pr);
+    }
+    if (m.claim && m.kind !== "event" && m.kind !== "document") this.engine.supersede(m, pr);
+  }
+
   async approve(memId: unknown, pr: Principal): Promise<Json> {
     return this.verb(pr, true, () => {
       const E = this.engine;
       const iid = this.in_(pr.tenant, memId);
       const m = E.mem.get(iid);
       if (!m || m.status !== "draft" || !this.canRead(m, pr, ["secret"])) throw new SmartwareError("not_found", String(memId));
+      requireWriteScope(pr, m.scope);
       if (!(this.canWrite(m, pr) || pr.groups.has("approver"))) throw new SmartwareError("forbidden", "approval requires write access or the approver role");
       m.status = "active";
       m.version++;
       E.dirty(iid);
-      const pending = m.supersedes;
-      m.supersedes = [];
-      for (const oi of pending) { // what the proposal named (§4.1), if it is still current and the approver may write it
-        const om = E.mem.get(oi);
-        if (!om || om.status !== "active" || !this.canRead(om, pr, ["secret"]) || !(this.canWrite(om, pr) || pr.groups.has("approver"))) continue;
-        om.status = "superseded"; om.superseded_by = m.id;
-        om.valid_to = m.valid_from ?? m.event_time ?? nowMicros();
-        om.meta._explicit_superseded = true;
-        om.version++;
-        E.dirty(oi);
-        m.supersedes.push(oi);
-        this.log("supersede", oi, pr);
-      }
-      if (m.claim && m.kind !== "event" && m.kind !== "document") E.supersede(m, pr); // an approved claim supersedes (M48)
+      const current = m.supersedes.filter((id) => {
+        const old = E.mem.get(id);
+        return old && old.status === "active" && this.canRead(old, pr, ["secret"]) &&
+          (this.canWrite(old, pr) || (pr.groups.has("approver") && pr.mayWriteScope(old.scope)));
+      });
+      this.applyReplacements(m, current, pr);
       E.touch(m.tenant);
       this.log("approve", iid, pr);
       return env({ id: memId, status: "active", version: m.version });
@@ -1385,8 +1360,8 @@ export class Service {
   // ------------------------------------------------------------ reflect (deterministic consolidation)
   async reflect(body: unknown, pr: Principal): Promise<Json> {
     checkKeys(body, new Set(["scope", "threads", "kinds", "ids"]), "reflect");
-    const want = body.threads ? new Set(strs(body.threads, "threads")!) : null;
-    const kinds = strs(body.kinds ?? ["summary"], "kinds")!;
+    const want = body.threads ? new Set(strings(body.threads, "threads")) : null;
+    const kinds = strings(body.kinds ?? ["summary"], "kinds");
     const model = this.model;
     const extract = kinds.filter((k) => (EXTRACTION_KINDS as readonly string[]).includes(k)) as ExtractionKind[];
     if (kinds.length === 0 || kinds.some((k) => k !== "summary" && !(model && extract.includes(k as ExtractionKind)))) {
@@ -1441,7 +1416,7 @@ export class Service {
   /** Model-backed reflect: extract from the messages in ids, in order, in the background. The job reports what it
    * created and replaced and the model usage, so a host can account for its cost. */
   private async extractJob(body: Json, pr: Principal, kinds: ExtractionKind[], model: ChatModel): Promise<Json> {
-    const ids = strs(body.ids, "ids") ?? [];
+    const ids = strings(body.ids, "ids");
     if (!ids.length || ids.length > 200) throw new SmartwareError("invalid_parameter", "extraction needs ids: 1 to 200 message ids");
     if (body.threads !== undefined || body.scope !== undefined) {
       throw new SmartwareError("invalid_parameter", "extraction takes ids, not threads or scope");
@@ -1505,7 +1480,7 @@ export class Service {
 
   // ------------------------------------------------------------ changes / audit
   async changes(cursor: unknown, pr: Principal, limit: unknown = 500): Promise<Json> {
-    const c = int(cursor, "cursor", 0), l = int(limit, "limit", 1, 100_000);
+    const c = integer(cursor, "cursor", 0), l = integer(limit, "limit", 1, 100_000);
     return this.verb(pr, false, async () => {
       const t = pr.tenant;
       const total = this.changeCount.get(t) ?? 0;
@@ -1559,52 +1534,11 @@ export class Service {
    * tenant; closure, labels, de-duplication and claim chains are re-applied; engine ids that collide with another
    * tenant's are remapped (id_map). */
   async import(bundle: unknown, pr: Principal): Promise<Json> {
-    if (!isAdmin(pr)) throw new SmartwareError("forbidden", "import requires the tenant admin role");
+    if (!isAdmin(pr) || pr.writeScopes !== null) {
+      throw new SmartwareError("forbidden", "tenant-wide import requires an unrestricted tenant admin credential");
+    }
     const t = pr.tenant;
-    if (bundle === null || typeof bundle !== "object" || typeof (bundle as Json)["memories.jsonl"] !== "string") {
-      throw new SmartwareError("invalid_parameter", "bundle needs memories.jsonl");
-    }
-    const b = bundle as Json;
-    const man = b.manifest === undefined ? {} : b.manifest;
-    if (!man || typeof man !== "object" || Array.isArray(man)) throw new SmartwareError("invalid_parameter", "manifest must be an object");
-    if ((man.tenant ?? t) !== t) throw new SmartwareError("forbidden", "bundle tenant mismatch");
-    let rows: Json[];
-    try {
-      rows = String(b["memories.jsonl"]).split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
-    } catch (e) {
-      throw new SmartwareError("invalid_parameter", `bad bundle line: ${(e as Error).message}`);
-    }
-    const ids = new Set<string>();
-    for (const d of rows) {
-      if (!d || typeof d.id !== "string" || !d.id || d.id.includes("~") || ids.has(d.id) || hasNul(d) ||
-          typeof d.content !== "string" || (d.meta !== undefined && (!d.meta || typeof d.meta !== "object" || Array.isArray(d.meta))) ||
-          (d.superseded_by != null && typeof d.superseded_by !== "string")) {
-        throw new SmartwareError("invalid_parameter", "invalid or duplicate memories.jsonl record");
-      }
-      if ((d.tenant ?? t) !== t) throw new SmartwareError("forbidden", "bundle tenant mismatch");
-      ids.add(d.id);
-      for (const key of ["supersedes", "derived_from", "labels"]) if (key in d) strs(d[key], key);
-      for (const key of ["readers", "writers"]) if (key in d) strs(d[key], key, true);
-      if (d.meta?._supersedable_by !== undefined) strs(d.meta._supersedable_by, "_supersedable_by");
-      if (d.meta?._wseq !== undefined) int(d.meta._wseq, "_wseq", 0, Number.MAX_SAFE_INTEGER - 1);
-    }
-    let edgeRows: Json[];
-    try {
-      edgeRows = String(b["edges.jsonl"] ?? "").split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l));
-    } catch (e) {
-      throw new SmartwareError("invalid_parameter", `bad edges.jsonl: ${(e as Error).message}`);
-    }
-    for (const e of edgeRows) {
-      if (e === null || typeof e !== "object" || Array.isArray(e) || typeof e.from !== "string" || typeof e.to !== "string" ||
-        (e.id !== undefined && typeof e.id !== "string")) {
-        throw new SmartwareError("invalid_parameter", "every edges.jsonl line is an edge with string from and to");
-      }
-      if ((e.tenant ?? t) !== t) throw new SmartwareError("forbidden", "edge tenant mismatch");
-    }
-    const tombRows = man.tombstones ?? [];
-    if (!Array.isArray(tombRows) || tombRows.some((x: any) => !x || typeof x.id !== "string")) {
-      throw new SmartwareError("invalid_parameter", "manifest.tombstones is a list of objects with a string id");
-    }
+    const { rows, edgeRows, tombRows } = parseBundle(bundle, t);
     return this.verb(pr, true, async () => {
       const E = this.engine;
       // a bundle can name engine ids of tenants not loaded yet; check collisions against the store too
@@ -1617,7 +1551,7 @@ export class Service {
           }
         }
         for (const e of edgeRows) for (const x of [e.from, e.to]) if (ENGINE_ID.test(x) && !E.mem.has(x)) refs.add(x);
-        for (const x of tombRows as Json[]) if (ENGINE_ID.test(x.id) && !E.mem.has(x.id)) refs.add(x.id);
+        for (const x of tombRows) if (ENGINE_ID.test(x.id) && !E.mem.has(x.id)) refs.add(x.id);
         for (const x of refs) if (await this.store.otherTenant("memories", x, t)) foreign.add(x);
       }
       const idMap = new Map<string, string>();
@@ -1636,23 +1570,7 @@ export class Service {
       };
       let n = 0;
       const keys = new Set<string>();
-      const mems: Memory[] = [];
-      for (const d0 of rows) {
-        const d = { ...d0 };
-        delete d.written_by;
-        d.id = conv(d.id);
-        d.supersedes = (d.supersedes ?? []).map(conv);
-        d.superseded_by = d.superseded_by ? conv(d.superseded_by) : null;
-        d.derived_from = (d.derived_from ?? []).map(conv);
-        const meta = { ...d.meta };
-        if ("_supersedable_by" in meta) meta._supersedable_by = meta._supersedable_by.map(conv);
-        d.meta = meta;
-        try {
-          mems.push(memoryFromJson(d));
-        } catch (e) {
-          throw new SmartwareError("invalid_parameter", `bad record: ${(e as Error).message}`);
-        }
-      }
+      const mems = rows.map((row) => bundleMemory(row, conv));
       // check edges before changing anything: each endpoint is in the bundle or already in this tenant
       const incoming = new Set(mems.map((m) => m.id));
       for (const m of mems) if (m.tenant !== t) throw new SmartwareError("forbidden", "bundle tenant mismatch");
@@ -1664,8 +1582,9 @@ export class Service {
       }
       for (const m of mems) {
         if (E.mem.has(m.id)) continue;
+        delete m.meta._review; // only this service may create local undo state
         E.wseq = Math.max(E.wseq, (m.meta._wseq as number | undefined) ?? 0);
-        const got = E.remember(m, new Principal((m.meta._creator as string) ?? "system", [], t), true, ENGINE_ID.test(m.id));
+        const got = E.remember(m, new Principal((m.meta._creator as string) ?? "system", [], t), true, false);
         if (got.length && got[0] === m.id) {
           n++;
           if (m.claim) keys.add(t + "\0" + claimKey(m.claim));
@@ -1675,6 +1594,7 @@ export class Service {
       for (const k of keys) E.resolveChain(k);
       for (const e0 of edgeRows) {
         const e: Json = { ...e0, from: conv(e0.from), to: conv(e0.to) };
+        delete e._review;
         const a = E.mem.get(e.from), bb = E.mem.get(e.to);
         if (!(a && bb && a.tenant === t && bb.tenant === t)) throw new SmartwareError("invalid_parameter", "edge endpoints must exist in this tenant");
         let eid = e.id || "edge_" + randomBytes(8).toString("hex");
@@ -1684,7 +1604,7 @@ export class Service {
         this.edgesMap.set(eid, { ...e, id: eid, tenant: t });
         this.jEdges.add(eid);
       }
-      for (const x of tombRows as Json[]) {
+      for (const x of tombRows) {
         let iid = conv(x.id);
         if ((this.tombstones.has(iid) && this.tombstones.get(iid)!.tenant !== t) || (await this.storeOtherTenant("tombstones", iid, t))) {
           if (!idMap.has(x.id)) idMap.set(x.id, remapId(t, x.id));
@@ -1805,7 +1725,7 @@ function sameReaders(a: ReadonlySet<string> | null, b: ReadonlySet<string> | nul
 }
 
 // ---------------------------------------------------------------- deterministic helpers
-export function extractiveSummary(ms: Memory[], k = 5): string {
+function extractiveSummary(ms: Memory[], k = 5): string {
   const sents: Array<[number, string]> = [];
   for (const m of ms) {
     for (const s of sentences(m.content)) {
@@ -1829,11 +1749,9 @@ export function extractiveSummary(ms: Memory[], k = 5): string {
   return keep.map((i) => sents[i]![1]).join(" ");
 }
 
-export const MAX_ALIASES = 32;
-
 /** Content words of the query that no returned item contains (§5.7), in query order. A word that names an entity
  * (§3.4) counts as covered when an item contains every word of any name that entity is known by. */
-export function uncoveredWords(query: string, texts: string[], named: string[][]): string[] {
+function uncoveredWords(query: string, texts: string[], named: string[][]): string[] {
   const have = new Set<string>();
   for (const t of texts) for (const x of terms(t)) have.add(x);
   const coveredName = (n: string) => { const ts = terms(n); return ts.length > 0 && ts.every((x) => have.has(x)); };
@@ -1850,14 +1768,7 @@ export function uncoveredWords(query: string, texts: string[], named: string[][]
   return out;
 }
 
-/** An entity's meta.aliases (spec §3.4): a list of up to 32 non-empty strings of at most 200 characters. */
-function checkAliases(a: unknown): void {
-  if (!Array.isArray(a) || a.length > MAX_ALIASES || !a.every((x) => typeof x === "string" && x.trim() && x.length <= 200)) {
-    throw new SmartwareError("invalid_parameter", `meta.aliases on an entity is a list of up to ${MAX_ALIASES} non-empty strings of at most 200 characters`);
-  }
-}
-
-export function ruleFromDiff(draft: string, final: string): string | null {
+function ruleFromDiff(draft: string, final: string): string | null {
   const wordsOf = (s: string) => new Set(s.toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []);
   const d = wordsOf(draft), f = wordsOf(final);
   const removed = [...d].filter((w) => !f.has(w)).sort(pyCmp).slice(0, 8);

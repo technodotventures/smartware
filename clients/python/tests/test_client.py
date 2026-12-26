@@ -247,17 +247,14 @@ class ForUserTests(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls) -> None:
-        cls.tmp = tempfile.mkdtemp(prefix="smartware-oidc-")
-        jwks = os.path.join(cls.tmp, "jwks.json")
+        directory = cls.enterClassContext(tempfile.TemporaryDirectory(prefix="smartware-oidc-"))
+        jwks = os.path.join(directory, "jwks.json")
         out = subprocess.run([BUN, "-e", _SIGN_JS, jwks, "https://issuer.test", "smartware-test"], capture_output=True,
                              text=True, check=True, timeout=60)
         cls.assertions = json.loads(out.stdout)
-        cls.server = SmartwareServer({"svc": {"tenant": "acme", "groups": ["platform"]}},
+        cls.server = SmartwareServer(directory, {"svc": {"tenant": "acme", "groups": ["platform"]}},
                                ["--oidc-issuer", "https://issuer.test", "--oidc-audience", "smartware-test", "--jwks", jwks])
-
-    @classmethod
-    def tearDownClass(cls) -> None:
-        cls.server.stop()
+        cls.addClassCleanup(cls.server.stop)
 
     def test_for_user_acts_as_that_user_only(self) -> None:
         svc = SmartwareClient(self.server.url, token=self.server.tokens["svc"])
@@ -272,10 +269,6 @@ class ForUserTests(unittest.TestCase):
         self.assertEqual(svc.principal, "svc")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
 class AsOfPrecision(unittest.TestCase):
     def test_coarse_as_of_is_end_of_period(self):
         from smartware_client import as_of_time
@@ -287,3 +280,7 @@ class AsOfPrecision(unittest.TestCase):
         self.assertEqual(as_of_time(dt.date(2024, 5, 12)), "2024-05-12T23:59:59.999999Z")
         with self.assertRaises(ValueError):
             as_of_time("2024-13")
+
+
+if __name__ == "__main__":
+    unittest.main()

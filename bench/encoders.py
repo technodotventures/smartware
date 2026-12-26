@@ -8,57 +8,13 @@ embedding with first principal component removed; Arora et al. 2017). Every syst
 from __future__ import annotations
 
 import os
-from collections import Counter
 
 import numpy as np
-import scipy.sparse as sp
-from smartware.embedders import SIFEmbedder
 
-from smartware.text import terms
+from smartware.embedders import SIFEmbedder
+from smartware.index import BM25
 
 CACHE_DIR = os.path.join(os.path.dirname(__file__), "..", "results", "cache")
-
-
-class BM25:
-    """Sparse BM25 index over a list of documents. score(query) -> np.ndarray of len(docs)."""
-
-    def __init__(self, docs: list[str], k1: float = 1.2, b: float = 0.75):
-        self.k1, self.b = k1, b
-        self.vocab: dict[str, int] = {}
-        rows, cols, vals = [], [], []
-        lens = np.zeros(len(docs), dtype=np.float32)
-        for i, d in enumerate(docs):
-            c = Counter(terms(d))
-            lens[i] = sum(c.values())
-            for t, n in c.items():
-                j = self.vocab.setdefault(t, len(self.vocab))
-                rows.append(i)
-                cols.append(j)
-                vals.append(n)
-        n_docs = max(1, len(docs))
-        tf = sp.csr_matrix((np.array(vals, dtype=np.float32), (rows, cols)), shape=(len(docs), max(1, len(self.vocab))))
-        df = np.bincount(np.array(cols, dtype=np.int64), minlength=max(1, len(self.vocab))).astype(np.float32)
-        self.idf = np.log(1 + (n_docs - df + 0.5) / (df + 0.5)).astype(np.float32)
-        avg = float(lens.mean()) if len(docs) else 1.0
-        norm = k1 * (1 - b + b * lens / max(avg, 1e-6))
-        tf = tf.tocoo()
-        w = tf.data * (k1 + 1) / (tf.data + norm[tf.row])
-        self.mat = sp.csc_matrix((w.astype(np.float32), (tf.row, tf.col)), shape=tf.shape)
-        self.n = len(docs)
-
-    def score(self, q: str, weights: dict[str, float] | None = None) -> np.ndarray:
-        out = np.zeros(self.n, dtype=np.float32)
-        if weights is None:
-            qt = Counter(terms(q))
-        else:
-            qt = weights
-        for t, qn in qt.items():
-            j = self.vocab.get(t)
-            if j is None:
-                continue
-            col = self.mat.getcol(j)
-            out[col.indices] += self.idf[j] * col.data * qn
-        return out
 
 
 class Encoders:
@@ -68,11 +24,11 @@ class Encoders:
         self.dense = dense
 
     @classmethod
-    def load(cls) -> "Encoders":
+    def load(cls) -> Encoders:
         return cls(SIFEmbedder.load(os.path.join(CACHE_DIR, "sif-ppmi-256.swenc")))
 
     def bm25(self, docs: list[str], **kw) -> BM25:
-        return BM25(docs, **kw)
+        return BM25(docs, precompute=True, **kw)
 
     def embed(self, text: str) -> np.ndarray:
         return self.dense.embed(text)

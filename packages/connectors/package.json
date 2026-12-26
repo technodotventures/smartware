@@ -11,6 +11,6 @@
   "types": "dist/index.d.ts",
   "exports": { ".": "./dist/index.js" },
   "files": ["dist", "README.md"],
-  "dependencies": { "@technodotventures/smartware-core": "2.0.0" },
+  "dependencies": { "@technodotventures/smartware-client": "2.0.0", "@technodotventures/smartware-core": "2.0.0" },
   "engines": { "node": ">=22.13" }
 }

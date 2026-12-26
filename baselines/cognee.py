@@ -1,6 +1,6 @@
 """Cognee (topoteretes/cognee v1.6.2) LLM-free retrieval baseline.
 
-Implements section 13 of /home/claude/mp/reports/cognee.md: the default ``HYBRID_COMPLETION`` retriever
+Implements the default ``HYBRID_COMPLETION`` retriever
 (``cognee/modules/retrieval/hybrid_retriever.py``) with the lane budgets of Cognee's published BEAM-100K
 configuration ``hybrid_completion_20_20_qa_v1`` (chunks_top_k=20, entities_top_k=20, other HybridRetriever
 defaults). No reader LLM: the three context sections are returned as ranked items.

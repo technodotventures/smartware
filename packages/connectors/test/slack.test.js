@@ -46,6 +46,7 @@ function fakeSlack() {
     s.calls.push({ method, cursor: u.searchParams.get("cursor"), oldest: u.searchParams.get("oldest") });
     const send = (status, body, headers = {}) => { res.writeHead(status, { "content-type": "application/json", ...headers }); res.end(JSON.stringify(body)); };
     if (req.headers.authorization !== `Bearer ${BOT_TOKEN}`) { s.badAuth++; return send(200, { ok: false, error: "invalid_auth" }); }
+    if (method === "conversations.history" && s.partial) return send(200, { ok: true, ...s.partial });
     if (method === "conversations.history" && s.rateLimited === 0) { s.rateLimited++; return send(429, { ok: false, error: "ratelimited" }, { "retry-after": "1" }); }
     const q = u.searchParams;
     if (method === "conversations.list") { const p = page(s.channels, q); return send(200, { ok: true, channels: p.slice, response_metadata: p.meta }); }
@@ -169,4 +170,29 @@ test("slack resolver grants only channel tokens, only from the slack connector's
   assert.deepEqual(r("bob", "acme"), ["channel:C2"]);
   writeFileSync(p, JSON.stringify({ format: 1, connector: "vault", tenant: "acme", groups: { "channel:C1": ["bob"] } }));
   assert.deepEqual(r("bob", "acme"), [], "a file from another connector is ignored");
+});
+
+test("Slack keeps broadcast replies once and never retracts records from a partial pull", async (t) => {
+  const fake = await fakeSlack();
+  const srv = await startServer({ membership: "slack" });
+  t.after(() => fake.server.close());
+  t.after(() => srv.close());
+  process.env.SMARTWARE_TEST_SLACK_PARTIAL = BOT_TOKEN;
+  t.after(() => { delete process.env.SMARTWARE_TEST_SLACK_PARTIAL; });
+  const { s } = fake;
+  s.rateLimited = 1;
+  s.history.C1.push(s.replies[`C1/${s.ts(3)}`][1]);
+  const conn = slackConnector({ tokenEnv: "SMARTWARE_TEST_SLACK_PARTIAL", apiBase: fake.base, channels: ["C1"] });
+  const statePath = join(srv.dir, "state.json");
+  const opts = { url: srv.url, token: srv.tokens.connector, statePath, membershipPath: srv.membershipPath };
+  await sync(conn, opts);
+  const saved = readFileSync(statePath, "utf8");
+  for (const partial of [{}, { messages: [], has_more: true }, { messages: [], response_metadata: { next_cursor: "again" } }]) {
+    s.partial = partial;
+    await assert.rejects(sync(conn, opts), /missing_page|incomplete_page|invalid_pagination/);
+    assert.equal(readFileSync(statePath, "utf8"), saved);
+  }
+  const reply = await getRec(srv, "admin", clientId("slack", `C1/${s.ts(8)}`));
+  assert.equal(reply.thread, `slack:C1/${s.ts(3)}`);
+  assert.equal(reply.status, "active");
 });

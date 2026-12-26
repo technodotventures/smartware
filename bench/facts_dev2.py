@@ -12,23 +12,13 @@ import os
 import sys
 from multiprocessing import Pool
 
-from . import facts_dev
-from .run import REGISTRY
-
-ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-BASE = [n for n in REGISTRY if not n.startswith("smartware") and n not in ("bm25", "dense")]
-
-
-def job(args):
-    bench, name = args
-    facts_dev.BENCH = bench
-    n, j, r = facts_dev.job(name)
-    return bench, n, j, r
+from .facts_dev import BASE, ROOT, job
+from .files import read_json, write_json
 
 
 def main():
-    prev = {"locomo": json.load(open(os.path.join(ROOT, "results", "facts_dev.json")))["runs"],
-            "lme": json.load(open(os.path.join(ROOT, "results", "facts_dev_lme.json")))["runs"]}
+    prev = {"locomo": read_json(os.path.join(ROOT, "results", "facts_dev.json"))["runs"],
+            "lme": read_json(os.path.join(ROOT, "results", "facts_dev_lme.json"))["runs"]}
     new = ["smartware-ft+facts"] + [f"{b}@ftuned+facts" for b in BASE]
     runs = {b: {k: v["J"] for k, v in prev[b].items()} for b in prev}
     with Pool(int(sys.argv[1]) if len(sys.argv) > 1 else 2) as p:
@@ -43,7 +33,7 @@ def main():
         choice[bench] = {s: max(o, key=lambda x: runs[bench].get(x, -1)) for s, o in opts.items()}
     choice["hotpot"] = {s: max(o, key=lambda x: (runs["locomo"].get(x, -1) + runs["lme"].get(x, -1)) / 2)
                         for s, o in opts.items()}
-    json.dump({"dev_J": runs, "choice": choice}, open(os.path.join(ROOT, "results", "facts_dev2.json"), "w"), indent=1)
+    write_json(os.path.join(ROOT, "results", "facts_dev2.json"), {"dev_J": runs, "choice": choice}, indent=1)
     print(json.dumps(choice, indent=1))
 
 

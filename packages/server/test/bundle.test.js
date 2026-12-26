@@ -2,15 +2,14 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, writeFileSync, existsSync, symlinkSync, mkdirSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync, writeFileSync, existsSync, symlinkSync, mkdirSync } from "node:fs";
+import { testDirectory } from "../../../tools/test-directory.mjs";
 import { join } from "node:path";
 import { HashingEncoder, Principal, Service, SqliteStore } from "@technodotventures/smartware-core";
 import { exportBundle, importBundle, readBundleFiles, readZip, renderMarkdown, writeBundleFiles, writeZip } from "../dist/bundle.js";
 import { importLetta, importMcpMemory, importMem0 } from "../dist/importers.js";
 
 const enc = new HashingEncoder();
-const dir = () => mkdtempSync(join(tmpdir(), "smartware-bundle-"));
 const open = (path) => new Service(enc, { store: path ? new SqliteStore(path) : null, secretScan: false });
 const BIN = join(import.meta.dirname, "../bin/smartware.js");
 const FIXTURE = join(import.meta.dirname, "../../../clients/python/tests/fixtures/travel_planner.af");
@@ -29,7 +28,7 @@ async function seed(s, t = "acme") {
   await s.forget({ ids: ["gone"], mode: "purge" }, a);
 }
 
-test("zip round trip; unsafe names, corruption and symbolic links are refused", () => {
+test("zip round trip; unsafe names, corruption and symbolic links are refused", (context) => {
   const files = new Map([["manifest.json", Buffer.from("{}")], ["render/threads/a.md", Buffer.from("x".repeat(5000))], ["empty.jsonl", Buffer.alloc(0)]]);
   const z = writeZip(files);
   assert.deepEqual([...readZip(z)].map(([k, v]) => [k, v.toString()]).sort(), [...files].map(([k, v]) => [k, v.toString()]).sort());
@@ -39,15 +38,15 @@ test("zip round trip; unsafe names, corruption and symbolic links are refused", 
   const at = bad.indexOf(Buffer.from("{}"));
   bad[at] = 0x5b; // flip a stored byte: the CRC check catches it
   assert.throws(() => readZip(bad), /checksum|corrupt|invalid/i);
-  const d = dir();
+  const d = testDirectory(context);
   mkdirSync(join(d, "b"));
   writeFileSync(join(d, "b", "manifest.json"), "{}");
   symlinkSync("/etc/passwd", join(d, "b", "memories.jsonl"));
   assert.throws(() => readBundleFiles(join(d, "b")), /symbolic link/);
 });
 
-test("export to .smartware and to a directory, import into another store, export again: identical records", async () => {
-  const d = dir();
+test("export to .smartware and to a directory, import into another store, export again: identical records", async (context) => {
+  const d = testDirectory(context);
   const s1 = open(join(d, "a.db"));
   await seed(s1);
   for (const out of [join(d, "acme.smartware"), join(d, "acme-dir")]) {
@@ -69,13 +68,13 @@ test("export to .smartware and to a directory, import into another store, export
     assert.equal(again.get("memories.jsonl").toString(), files.get("memories.jsonl").toString());
     assert.equal(again.get("edges.jsonl").toString(), files.get("edges.jsonl").toString());
     assert.deepEqual(JSON.parse(again.get("manifest.json")).tombstones, man.tombstones);
-    s2.close();
+    await s2.close();
   }
-  s1.close();
+  await s1.close();
 });
 
-test("export never overwrites a previous snapshot, even with another format", () => {
-  const d = dir();
+test("export never overwrites a previous snapshot, even with another format", (context) => {
+  const d = testDirectory(context);
   for (const name of ["snapshot", "snapshot.smartware"]) {
     const path = join(d, name);
     writeBundleFiles(path, new Map([["record", Buffer.from("original")]]));
@@ -97,7 +96,7 @@ test("inconsistent manifest metadata fails before import", async () => {
   await seed(source);
   const files = await exportBundle(source, "acme");
   const man = JSON.parse(files.get("manifest.json"));
-  for (const change of [{ tenant: null }, { format: "wrong" }, { count: 0 }, { counts: {} }, { tombstones: [] }]) {
+  for (const change of [{ tenant: null }, { format: "wrong" }, { count: 0 }, { sha256: "stale" }, { counts: {} }, { tombstones: [] }]) {
     files.set("manifest.json", Buffer.from(JSON.stringify({ ...man, ...change })));
     await assert.rejects(importBundle(destination, "acme", files));
     assert.equal(destination.engine.mem.size, 0);
@@ -106,8 +105,8 @@ test("inconsistent manifest metadata fails before import", async () => {
   await destination.close();
 });
 
-test("a tampered bundle is refused before anything is written", async () => {
-  const d = dir();
+test("a tampered bundle is refused before anything is written", async (context) => {
+  const d = testDirectory(context);
   const s1 = open(null);
   await seed(s1);
   const files = await exportBundle(s1, "acme");
@@ -115,20 +114,19 @@ test("a tampered bundle is refused before anything is written", async () => {
   const s2 = open(join(d, "x.db"));
   await assert.rejects(importBundle(s2, "acme", files), /does not match its manifest hash/);
   assert.equal((await s2.export(new Principal("root", ["*"], "acme"))).manifest.count, 0);
-  s2.close();
+  await s2.close();
 });
 
-test("the CLI exports and imports bundles", () => {
-  const d = dir();
+test("the CLI exports and imports bundles", async (context) => {
+  const d = testDirectory(context);
   const s1 = open(join(d, "src.db"));
-  return seed(s1).then(() => {
-    s1.close();
-    const out = execFileSync(process.execPath, [BIN, "export", "--store", join(d, "src.db"), "--tenant", "acme", "--out", join(d, "x.smartware"), "--render"], { encoding: "utf8" });
-    assert.match(out, /exported 5 memories, 1 edges, 1 tombstones/);
-    const imp = JSON.parse(execFileSync(process.execPath, [BIN, "import", join(d, "x.smartware"), "--store", join(d, "dst.db"), "--tenant", "acme"], { encoding: "utf8" }));
-    assert.equal(imp.imported, 5);
-    assert.ok(existsSync(join(d, "dst.db")));
-  });
+  await seed(s1);
+  await s1.close();
+  const out = execFileSync(process.execPath, [BIN, "export", "--store", join(d, "src.db"), "--tenant", "acme", "--out", join(d, "x.smartware"), "--render"], { encoding: "utf8" });
+  assert.match(out, /exported 5 memories, 1 edges, 1 tombstones/);
+  const imp = JSON.parse(execFileSync(process.execPath, [BIN, "import", join(d, "x.smartware"), "--store", join(d, "dst.db"), "--tenant", "acme"], { encoding: "utf8" }));
+  assert.equal(imp.imported, 5);
+  assert.ok(existsSync(join(d, "dst.db")));
 });
 
 test("import-from mcp-memory: entities, observations and relations; re-import adds only what is new", async () => {
@@ -210,8 +208,8 @@ test("import-from letta: the same mapping as the Python importer", async () => {
   await assert.rejects(importLetta(s, alice, JSON.stringify({ hello: "world" })), /not a Letta agent file/);
 });
 
-test("the CLI imports from other formats", () => {
-  const d = dir();
+test("the CLI imports from other formats", (context) => {
+  const d = testDirectory(context);
   writeFileSync(join(d, "memory.json"), JSON.stringify({ type: "entity", name: "Priya", entityType: "person", observations: ["Lives in Fitzroy"] }) + "\n");
   const out = JSON.parse(execFileSync(process.execPath, [BIN, "import-from", "mcp-memory", join(d, "memory.json"), "--store", join(d, "s.db"), "--tenant", "acme", "--as", "alice"], { encoding: "utf8" }));
   assert.equal(out.created_entities, 1);

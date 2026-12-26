@@ -11,10 +11,11 @@ import os
 import sys
 import time
 
-from smartware.engine import SmartwareSystem, Params
+from smartware.engine import Params, SmartwareSystem
 
 from .devtune import evaluate
 from .encoders import Encoders
+from .files import read_json, write_json
 
 GRID = {
     "w_bm25": [0.6, 1.0, 1.4],
@@ -55,7 +56,7 @@ def main():
     enc = Encoders.load()
     best = {}
     if os.path.exists(out):
-        best = json.load(open(out))["params"]
+        best = read_json(out)["params"]
 
     def run(cfg):
         return evaluate(lambda: SmartwareSystem(**cfg), enc=enc)
@@ -78,11 +79,11 @@ def main():
                 if j > bj + 1e-4:
                     bj, best, r = j, cfg, rr
                     improved = True
-                    json.dump({"params": best, "J": bj, "dev": r}, open(out, "w"), indent=1)
+                    write_json(out, {"params": best, "J": bj, "dev": r}, indent=1)
                     print(f"  -> new best {key}={v}", flush=True)
         if not improved:
             break
-    json.dump({"params": best, "J": bj, "dev": r}, open(out, "w"), indent=1)
+    write_json(out, {"params": best, "J": bj, "dev": r}, indent=1)
     print("final", bj, json.dumps(best), flush=True)
 
 

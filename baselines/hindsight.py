@@ -1,6 +1,6 @@
 """Hindsight (vectorize-io/hindsight v0.10.2, commit ea5ab30) LLM-free retrieval baseline.
 
-Implements section 13 of /home/claude/mp/reports/hindsight.md: ``MemoryEngine.recall_async`` with the
+Implements ``MemoryEngine.recall_async`` with the
 default budget (MID -> thinking_budget B = 300), ``max_tokens = 4096`` and all fact types, over units
 built the way retain would build them without an LLM.
 

@@ -45,7 +45,7 @@ class SIFEmbedder:
         self._cache: dict[str, np.ndarray] = {}
 
     @classmethod
-    def load(cls, path: str, *, exact: bool = False) -> "SIFEmbedder":
+    def load(cls, path: str, *, exact: bool = False) -> SIFEmbedder:
         head, vocab, vecs, pw, pc = encfile.read(path)
         return cls(vocab, vecs, pw, pc, head["a"], name=f"{head['name']}@{head['sha256'][:12]}", exact=exact)
 

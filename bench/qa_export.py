@@ -8,13 +8,13 @@ python -m bench.qa_export --systems smartware,supermemory-company-brain,cognee,g
 from __future__ import annotations
 
 import argparse
-import json
 import os
 import random
 from collections import defaultdict
 
 from .data import load_lme, load_locomo
 from .encoders import Encoders
+from .files import write_json
 from .metrics import chars4, pack
 from .run import make
 
@@ -68,8 +68,8 @@ def main():
     random.Random(42).shuffle(items)
     batches = [items[i: i + a.batch] for i in range(0, len(items), a.batch)]
     for i, b in enumerate(batches):
-        json.dump(b, open(os.path.join(OUT, f"batch_{i:03d}.json"), "w"), indent=0)
-    json.dump(key, open(os.path.join(OUT, "_key.json"), "w"), indent=0)
+        write_json(os.path.join(OUT, f"batch_{i:03d}.json"), b, indent=0)
+    write_json(os.path.join(OUT, "_key.json"), key, indent=0)
     print(len(items), "items in", len(batches), "batches")
 
 

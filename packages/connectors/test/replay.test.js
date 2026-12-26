@@ -2,8 +2,8 @@
 // kit catches a connector that maps ACLs wrongly.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { mkdirSync, writeFileSync } from "node:fs";
+import { testDirectory } from "../../../tools/test-directory.mjs";
 import { join } from "node:path";
 import { FixtureSource, fixtureConnector, replayFixture, vaultConnector } from "../dist/index.js";
 import { startServer } from "./helpers.js";
@@ -63,7 +63,7 @@ test("replay kit detects a connector that maps ACLs to the whole tenant", async 
 test("replay kit drives a real connector with custom steps (vault)", async (t) => {
   const srv = await startServer();
   t.after(() => srv.close());
-  const dir = mkdtempSync(join(tmpdir(), "vault-replay-"));
+  const dir = testDirectory(t);
   mkdirSync(join(dir, "team"));
   const conn = vaultConnector({ dir, defaultReaders: ["principal:alice"] });
   const res = await replayFixture({

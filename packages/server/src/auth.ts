@@ -149,7 +149,7 @@ export class JwtVerifier {
 
   private async jwksUrl(): Promise<string> {
     if (this.cfg.jwks) return this.cfg.jwks;
-    const res = await fetch(this.cfg.issuer.replace(/\/$/, "") + "/.well-known/openid-configuration", { signal: AbortSignal.timeout(10_000) });
+    const res = await fetch(this.cfg.issuer.replace(/\/$/, "") + "/.well-known/openid-configuration", { redirect: "error", signal: AbortSignal.timeout(10_000) });
     if (!res.ok) throw new Error(`OIDC discovery failed: ${res.status}`);
     const metadata = await res.json() as { issuer: string; jwks_uri: string };
     if (metadata.issuer !== this.cfg.issuer || new URL(metadata.jwks_uri).protocol !== "https:") throw new Error("invalid OIDC discovery metadata");

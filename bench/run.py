@@ -7,17 +7,19 @@ from __future__ import annotations
 import argparse
 import datetime as _dt
 import importlib
-import subprocess
 import json
 import os
 import statistics
+import subprocess
 import time
 import traceback
 from collections import defaultdict
+from functools import cache
 from multiprocessing import Pool
 
-from .data import load_lme, load_lme_m, load_lme_s, load_locomo, load_hotpot
+from .data import load_hotpot, load_lme, load_lme_m, load_lme_s, load_locomo
 from .encoders import Encoders
+from .files import read_json, write_json
 from .metrics import score_query
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -63,7 +65,10 @@ def get_tasks(bench: str, split: str = "all"):
     return _TASKS[bench]
 
 
-_TUNED = None
+@cache
+def tuned_params(facts: bool):
+    name = "baseline_tuning_facts.json" if facts else "baseline_tuning.json"
+    return read_json(os.path.join(ROOT, "results", name))
 
 
 def make(name: str, **kw):
@@ -76,69 +81,64 @@ def make(name: str, **kw):
     if name.startswith("smartware+evidence"):
         from .facts import smartware_with_evidence
         return smartware_with_evidence(**kw)
-    if name.endswith("@ftuned"):  # knobs tuned on the fact stores (results/baseline_tuning_facts.json)
-        base = name[: -len("@ftuned")]
-        with open(os.path.join(ROOT, "results", "baseline_tuning_facts.json")) as fh:
-            return make(base, **{**json.load(fh)[base]["best"], **kw})
-    if name.endswith("@tuned"):
-        base = name[: -len("@tuned")]
-        global _TUNED
-        if _TUNED is None:  # read once per process (the tuning file must not change under a running job)
-            with open(os.path.join(ROOT, "results", "baseline_tuning.json")) as fh:
-                _TUNED = json.load(fh)
-        tuned = _TUNED[base]["best"]
+    base, _, variant = name.rpartition("@")
+    if variant in ("ftuned", "tuned") and base:
+        tuned = tuned_params(variant == "ftuned")[base]["best"]
         return make(base, **{**tuned, **kw})
     mod, cls = REGISTRY[name].split(":")
     return getattr(importlib.import_module(mod), cls)(**kw)
 
 
 def run_one(args):
-    name, bench, split, opts = args
+    name, bench, split, options = args
+    opts = options.copy()
     raw_dir = opts.pop("_raw", RAW)
     enc = Encoders.load()
     tasks = get_tasks(bench, split)
     rows, build_ms, q_ms = [], [], []
-    tag = opts.get("_tag", "")
+    tag = opts.pop("_tag", "")
     os.makedirs(os.path.join(raw_dir, bench), exist_ok=True)
     pp = os.path.join(raw_dir, bench, f"{name}{tag}.{split}.partial")  # progress, for long runs; resumed if present
-    if opts.pop("_resume", False) and os.path.exists(pp):
-        rows = [json.loads(l) for l in open(pp) if l.strip().endswith("}")]
+    resume = opts.pop("_resume", False) and os.path.exists(pp)
+    if resume:
+        with open(pp, "r+b") as source:
+            while line := source.readline():
+                if not line.endswith(b"\n"):
+                    source.truncate(source.tell() - len(line))
+                    break
+                rows.append(json.loads(line))
     done = {r["qid"] for r in rows}
-    part = open(pp, "w")
-    for r in rows:
-        part.write(json.dumps(r) + "\n")
     try:
-        for task in tasks:
-            qs = [q for q in task.queries if (split == "all" or q.split == split) and q.qid not in done]
-            if not qs:
-                continue
-            sysm = make(name, **opts)
-            t0 = time.perf_counter()
-            sysm.build(task.corpus, enc)
-            build_ms.append((time.perf_counter() - t0) * 1000)
-            t2s = {t.id: t.session_id for t in task.corpus.turns}
-            ttext = {t.id: t.text for t in task.corpus.turns}
-            for q in qs:
-                t1 = time.perf_counter()
-                items = sysm.retrieve(q, k=50)
-                q_ms.append((time.perf_counter() - t1) * 1000)
-                m = score_query(items, q.gold_turns, q.gold_sessions, t2s, q.answer, ttext)
-                m.update(qid=q.qid, category=q.category, split=q.split, n_items=len(items))
-                rows.append(m)
-                part.write(json.dumps(m) + "\n")
-                part.flush()
-            if bench in ("lmem", "lmes", "lmemd", "lmesd"):  # large haystacks: drop the embedding cache between them (outputs unchanged)
-                enc.dense._cache.clear()
+        with open(pp, "a" if resume else "w", encoding="utf-8") as part:
+            for task in tasks:
+                qs = [q for q in task.queries if (split == "all" or q.split == split) and q.qid not in done]
+                if not qs:
+                    continue
+                sysm = make(name, **opts)
+                t0 = time.perf_counter()
+                sysm.build(task.corpus, enc)
+                build_ms.append((time.perf_counter() - t0) * 1000)
+                t2s = {t.id: t.session_id for t in task.corpus.turns}
+                ttext = {t.id: t.text for t in task.corpus.turns}
+                for q in qs:
+                    t1 = time.perf_counter()
+                    items = sysm.retrieve(q, k=50)
+                    q_ms.append((time.perf_counter() - t1) * 1000)
+                    m = score_query(items, q.gold_turns, q.gold_sessions, t2s, q.answer, ttext)
+                    m.update(qid=q.qid, category=q.category, split=q.split, n_items=len(items))
+                    rows.append(m)
+                    part.write(json.dumps(m) + "\n")
+                    part.flush()
+                if bench in ("lmem", "lmes", "lmemd", "lmesd"):  # large haystacks: drop the embedding cache between them (outputs unchanged)
+                    enc.dense._cache.clear()
+        if not rows:
+            raise ValueError(f"no {split} queries in {bench}")
+        summ = summarise(rows)
+        os.replace(pp, os.path.join(raw_dir, bench, f"{name}{tag}.{split}.jsonl"))
     except Exception:
         traceback.print_exc()
-        return name, bench, None
-    part.close()
-    os.remove(part.name)
-    with open(os.path.join(raw_dir, bench, f"{name}{tag}.{split}.jsonl"), "w") as f:
-        for r in rows:
-            f.write(json.dumps(r) + "\n")
+        return name + tag, bench, None
     lat = sorted(q_ms)
-    summ = summarise(rows)
     summ["latency_p50_ms"] = lat[len(lat) // 2] if lat else 0
     summ["latency_p95_ms"] = lat[int(len(lat) * 0.95)] if lat else 0
     summ["build_ms_per_corpus"] = statistics.mean(build_ms) if build_ms else 0
@@ -146,7 +146,7 @@ def run_one(args):
 
 
 def summarise(rows: list[dict]) -> dict:
-    keys = [k for k in rows[0] if k not in ("qid", "category", "split", "n_items")] if rows else []
+    keys = dict.fromkeys(k for row in rows for k in row if k not in ("qid", "category", "split", "n_items"))
     out = {"n": len(rows)}
     for k in keys:
         vals = [r[k] for r in rows if k in r]
@@ -188,10 +188,12 @@ def main(argv=None):
         with open(os.path.join(ROOT, "results", "TEST_RUNS.log"), "a") as f:
             f.write(f"{_dt.datetime.now().isoformat()} git={head}{'+dirty' if dirty else ''} bench={a.bench} "
                     f"systems={','.join(names)} out={os.path.relpath(a.out, ROOT)}\n")
-    summary = json.load(open(a.out)) if os.path.exists(a.out) else {}
+    summary = read_json(a.out) if os.path.exists(a.out) else {}
+    failures = []
     with Pool(a.workers) as p:
         for name, bench, s in p.imap_unordered(run_one, jobs):
             if s is None:
+                failures.append(f"{name}/{bench}")
                 print(f"FAILED {name} {bench}", flush=True)
                 continue
             summary.setdefault(bench, {}).setdefault(a.split, {})[name] = s
@@ -199,7 +201,10 @@ def main(argv=None):
                   f"R@2000={s.get('recall@2000', 0):.3f} sR@1000={s.get('s_recall@1000', 0):.3f} "
                   f"ans@1000={s.get('ans@1000', 0):.3f} sessAll@5={s['sess_all@5']:.3f} mrr={s['mrr']:.3f} "
                   f"p50={s['latency_p50_ms']:.1f}ms", flush=True)
-            json.dump(summary, open(a.out, "w"), indent=1, default=str)
+            write_json(a.out, summary, indent=1, default=str)
+
+    if failures:
+        raise SystemExit("Failed runs: " + ", ".join(failures))
 
 
 if __name__ == "__main__":

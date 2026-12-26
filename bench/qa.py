@@ -1,4 +1,4 @@
-"""Optional LLM-in-the-loop QA evaluation (not run in the sandbox: no model access there).
+"""Optional LLM-in-the-loop QA evaluation. Each model call uses the configured provider account.
 
 For each system and question, the packed context (same token budget for every
 system) is given to one answering model, and a judge model grades the answer
@@ -17,6 +17,7 @@ import urllib.request
 
 from .data import load_lme, load_locomo
 from .encoders import Encoders
+from .files import write_json
 from .metrics import pack
 from .run import make
 
@@ -46,8 +47,8 @@ def call(model: str, prompt: str) -> str:
         "https://api.anthropic.com/v1/messages",
         data=json.dumps({"model": model, "max_tokens": 200,
                          "messages": [{"role": "user", "content": prompt}]}).encode(),
-        headers={"x-api-key": os.environ["ANTHROPIC_API_KEY"], "anthropic-version": "2023-06-01",
-                 "content-type": "application/json"})
+        headers={"anthropic-version": "2023-06-01", "content-type": "application/json"})
+    req.add_unredirected_header("x-api-key", os.environ["ANTHROPIC_API_KEY"])
     with urllib.request.urlopen(req, timeout=120) as r:
         text = "".join(part["text"] for part in json.load(r)["content"] if part["type"] == "text").strip()
         if not text:
@@ -87,7 +88,7 @@ def main():
         res[name] = {"accuracy": ok / max(1, n), "n": n, "budget": a.budget, "answer_model": ANSWER_MODEL,
                      "judge_model": JUDGE_MODEL}
         print(name, res[name], flush=True)
-    json.dump(res, open(a.out, "w"), indent=1)
+    write_json(a.out, res, indent=1)
 
 
 if __name__ == "__main__":

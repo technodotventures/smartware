@@ -1,7 +1,5 @@
 """MCP reference "memory" server (modelcontextprotocol/servers src/memory, HEAD 5abed86, v0.6.3) LLM-free baseline.
 
-Implements section 13 of /home/claude/mp/reports/mcp-memory.md.
-
 The real server has no extraction, ranking, embeddings or time. The client LLM writes entities, relations and
 observations through CRUD tools. The server then answers ``search_nodes(query)``, which keeps every entity whose
 name, entityType or any observation contains the whole lowercased query as a substring (index.ts:314-339).

@@ -39,7 +39,7 @@ def strip(d):
 @unittest.skipUnless(shutil.which("bun") and os.path.exists(DIST), "needs bun and the compiled TypeScript engine")
 class StoreInterop(unittest.TestCase):
     def setUp(self):
-        self.path = os.path.join(tempfile.mkdtemp(), "shared.db")
+        self.path = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "shared.db")
         s = Service(HashingEmbedder(), rankers.params("smartware-rrf-1"))
         s.remember({"memories": [
             {"content": "Alice moved to Berlin in March", "kind": "fact", "readers": ["group:sales"], "event_time": "2025-03-01",

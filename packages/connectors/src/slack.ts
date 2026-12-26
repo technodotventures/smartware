@@ -29,7 +29,7 @@ export interface SlackOptions {
   rescanSeconds?: number;
   /** Also pull thread replies with conversations.replies (default true). */
   includeThreads?: boolean;
-  /** Maps a Slack user id (U...) to an Smartware principal id; null drops the user (fail closed). Default: the Slack id. */
+  /** Maps a Slack user id (U...) to a Smartware principal id; null drops the user (fail closed). Default: the Slack id. */
   principalResolver?: (slackUserId: string) => string | null;
   pageSize?: number; // default 200
   maxRetries?: number; // on HTTP 429, default 5
@@ -56,6 +56,7 @@ function checkApiBase(raw: string): string {
   if (u.protocol !== "https:" && !(u.protocol === "http:" && local)) {
     throw new Error("apiBase must be https (plain http only for localhost), so the bot token never crosses the network in clear");
   }
+  if (u.username || u.password || u.search || u.hash) throw new Error("apiBase must not include credentials, a query or a fragment");
   return stripTrailingSlashes(u.toString());
 }
 
@@ -73,6 +74,8 @@ export function slackConnector(opt: SlackOptions): Connector {
   const rescan = opt.rescanSeconds ?? 7 * 86400;
   const maxRetries = opt.maxRetries ?? 5;
   const maxWait = opt.maxRetryAfterSeconds ?? 120;
+  if (!Number.isInteger(pageSize) || !Number.isFinite(rescan) || rescan < 0 || !Number.isSafeInteger(maxRetries) ||
+      maxRetries < 0 || !Number.isFinite(maxWait) || maxWait < 0) throw new Error("invalid Slack paging, retry or rescan settings");
   const allow = opt.channels ? new Set(opt.channels) : null;
 
   async function call(method: string, params: Record<string, string | number | undefined>): Promise<any> {
@@ -81,10 +84,10 @@ export function slackConnector(opt: SlackOptions): Connector {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== "") qs.set(k, String(v));
     for (let attempt = 0; ; attempt++) {
-      const r = await fetch(`${api}/${method}?${qs}`, { headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
+      const r = await fetch(`${api}/${method}?${qs}`, { redirect: "error", headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(30_000) });
       if (r.status === 429 && attempt < maxRetries) {
-        const after = Number(r.headers.get("retry-after"));
-        await r.arrayBuffer().catch(() => undefined);
+        const after = Number(r.headers.get("retry-after") ?? 1);
+        await r.body?.cancel().catch(() => undefined);
         await sleep(Math.min(Number.isFinite(after) && after >= 0 ? after : 1, maxWait) * 1000);
         continue;
       }
@@ -98,18 +101,25 @@ export function slackConnector(opt: SlackOptions): Connector {
   /** Every page of a cursor-paginated method, concatenating `key`. */
   async function paged(method: string, key: string, params: Record<string, string | number | undefined>): Promise<any[]> {
     const out: any[] = [];
+    const cursors = new Set<string>();
     let cursor: string | undefined;
-    for (let guard = 0; guard < 100_000; guard++) {
+    // Missing data must not turn into deletions or membership changes.
+    for (;;) {
       const body = await call(method, { ...params, limit: pageSize, cursor });
-      out.push(...(Array.isArray(body[key]) ? body[key] : []));
-      cursor = body.response_metadata?.next_cursor || undefined;
-      if (!cursor) break;
+      const page = body[key];
+      if (!Array.isArray(page)) throw new SlackApiError(method, "missing_page", 200);
+      out.push(...page);
+      const next = body.response_metadata?.next_cursor ?? "";
+      if (typeof next !== "string" || (!next && body.has_more)) throw new SlackApiError(method, "incomplete_page", 200);
+      if (!next) return out;
+      if (cursors.has(next) || cursors.size >= 100_000) throw new SlackApiError(method, "invalid_pagination", 200);
+      cursors.add(next);
+      cursor = next;
     }
-    return out;
   }
 
   const toItem = (ch: string, m: any, thread: string, prevPull: number | null): SourceItem | null => {
-    if (!m || typeof m.ts !== "string" || !TS.test(m.ts)) return null;
+    if (!m || typeof m.ts !== "string" || !TS.test(m.ts)) throw new Error("Slack message has no valid timestamp");
     if (m.subtype && SKIP_SUBTYPES.has(m.subtype)) return null;
     const text = typeof m.text === "string" ? m.text : "";
     if (!text.trim()) return null;
@@ -133,8 +143,8 @@ export function slackConnector(opt: SlackOptions): Connector {
       const prev: SlackCursor = cursor && typeof cursor === "object" && (cursor as any).channels ? cursor as SlackCursor : { pulledAt: null, channels: {} };
       const startedAt = Date.now();
       const listed = await paged("conversations.list", "channels", { types: opt.types ?? "public_channel,private_channel", exclude_archived: "true" });
-      const chans = listed.filter((c) => c && typeof c.id === "string" && CHANNEL_ID.test(c.id) && c.is_member !== false && (!allow || allow.has(c.id)))
-        .map((c) => c.id as string).sort();
+      if (listed.some((c) => typeof c?.id !== "string" || !CHANNEL_ID.test(c.id))) throw new Error("invalid Slack channel");
+      const chans = new Set(listed.filter((c) => c.is_member !== false && (!allow || allow.has(c.id))).map((c) => c.id as string).sort());
       const items: SourceItem[] = [];
       const deletions: string[] = [];
       const aclChanges: AclChange[] = [];
@@ -143,32 +153,39 @@ export function slackConnector(opt: SlackOptions): Connector {
         const pc = prev.channels[ch] ?? { latest: null, seen: [] };
         const oldest = pc.latest ? Math.max(0, parseFloat(pc.latest) - rescan).toFixed(6) : undefined;
         const msgs = await paged("conversations.history", "messages", { channel: ch, oldest, inclusive: "true" });
-        const seen: string[] = [];
+        // A broadcast reply can appear in both history and replies. Prefer its thread identity.
+        const messages = new Map<string, { item: SourceItem; parent: string }>();
         let latest = pc.latest;
         for (const m of msgs) {
           const it = toItem(ch, m, `slack:${ch}`, prev.pulledAt);
-          if (typeof m?.ts === "string" && TS.test(m.ts) && (!latest || parseFloat(m.ts) > parseFloat(latest))) latest = m.ts;
-          if (it) { items.push(it); seen.push(m.ts); }
-          if (opt.includeThreads !== false && typeof m?.ts === "string" && TS.test(m.ts) && (m.reply_count ?? 0) > 0) {
+          if (!latest || parseFloat(m.ts) > parseFloat(latest)) latest = m.ts;
+          if (it && !messages.has(m.ts)) messages.set(m.ts, { item: it, parent: m.ts });
+          if (opt.includeThreads !== false && (m.reply_count ?? 0) > 0) {
             const replies = await paged("conversations.replies", "messages", { channel: ch, ts: m.ts });
             for (const r of replies) {
               if (r?.ts === m.ts) continue; // the parent is already in the channel thread
               const ri = toItem(ch, r, `slack:${ch}/${m.ts}`, prev.pulledAt);
-              if (ri) { items.push(ri); seen.push(r.ts); }
+              if (ri) messages.set(r.ts, { item: ri, parent: m.ts });
             }
           }
         }
         // a message seen inside the rescan window before and missing now was deleted
-        const now = new Set(seen);
         const floor = oldest ? parseFloat(oldest) : -Infinity;
-        for (const ts of pc.seen) if (!now.has(ts) && parseFloat(ts) >= floor) deletions.push(`${ch}/${ts}`);
+        for (const ts of pc.seen) if (!messages.has(ts) && parseFloat(ts) >= floor) deletions.push(`${ch}/${ts}`);
         const keepFloor = latest ? parseFloat(latest) - rescan : -Infinity;
-        next.channels[ch] = { latest, seen: seen.filter((ts) => parseFloat(ts) >= keepFloor).sort() };
+        const seen: string[] = [];
+        for (const [ts, { item, parent }] of messages) {
+          items.push(item);
+          // Replies can only be checked again while their parent is inside the next scan.
+          if (parseFloat(parent) >= keepFloor) seen.push(ts);
+        }
+        next.channels[ch] = { latest, seen: seen.sort() };
         const members = await paged("conversations.members", "members", { channel: ch });
-        aclChanges.push({ group: `channel:${ch}`, members: members.filter((u) => typeof u === "string") });
+        if (members.some((u) => typeof u !== "string" || !u)) throw new Error("invalid Slack channel member");
+        aclChanges.push({ group: `channel:${ch}`, members });
       }
       // channels the bot can no longer see: their members lose the channel token (fail closed)
-      for (const ch of Object.keys(prev.channels)) if (!chans.includes(ch)) aclChanges.push({ group: `channel:${ch}`, members: [] });
+      for (const ch of Object.keys(prev.channels)) if (!chans.has(ch)) aclChanges.push({ group: `channel:${ch}`, members: [] });
       return { items, deletions, aclChanges, cursor: next };
     },
   });
@@ -182,7 +199,7 @@ export interface SlackResolverOptions {
   /** Token namespaces this file may grant (default ["channel"]). Anything else in the file is ignored, so a
    * compromised connector cannot grant admin, "*", or another connector's groups. */
   namespaces?: string[];
-  /** Only principals of this tenant get the groups (default: the tenant recorded by the connector, else "default"). */
+  /** Only principals of this tenant get the groups (defaults to the tenant recorded by the connector). */
   tenant?: string;
   /** Only accept a file written by this connector name (default "slack"). */
   connector?: string;
@@ -192,7 +209,7 @@ export interface SlackResolverOptions {
  * connector's membership file. The file is re-read whenever it changes. */
 export function slackPrincipalResolver(opt: SlackResolverOptions): (principalId: string, tenant: string) => string[] {
   const ns = new Set(opt.namespaces ?? ["channel"]);
-  let stamp = "", byPrincipal = new Map<string, string[]>(), fileTenant = "default";
+  let stamp = "", byPrincipal = new Map<string, string[]>(), fileTenant = "";
   const load = () => {
     if (!existsSync(opt.membershipPath)) { byPrincipal = new Map(); stamp = ""; return; }
     const st = statSync(opt.membershipPath);

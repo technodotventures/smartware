@@ -9,10 +9,10 @@ python -m bench.lme_quirks  -> results/lme_quirks.json
 """
 from __future__ import annotations
 
-import json
 import os
 
 from .data import load_lme
+from .files import write_json
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -30,7 +30,7 @@ def main():
             future.append(q.qid)
     out = {"late_gold": late, "future_haystack": future,
            "excluded": sorted(set(late) | set(future))}
-    json.dump(out, open(os.path.join(ROOT, "results", "lme_quirks.json"), "w"), indent=1)
+    write_json(os.path.join(ROOT, "results", "lme_quirks.json"), out, indent=1)
     print(len(late), "late gold;", len(future), "future haystack;", len(out["excluded"]), "excluded in total")
 
 

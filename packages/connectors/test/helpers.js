@@ -1,5 +1,5 @@
 // Shared test helper: an in-process Smartware server on port 0 with its own scratch store and keys.
-import { mkdtempSync } from "node:fs";
+import { rmSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { HashingEncoder, Service, SqliteStore, chooseRanker } from "@technodotventures/smartware-core";
@@ -30,7 +30,7 @@ export async function startServer({ membership } = {}) {
   await gw.listen();
   return {
     url: gw.url, tenant: TENANT, tokens, dir, membershipPath, svc,
-    async close() { await gw.close(); svc.close(); },
+    async close() { await gw.close(); await svc.close(); rmSync(dir, { recursive: true, force: true }); },
   };
 }
 

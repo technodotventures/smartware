@@ -1,6 +1,6 @@
 """Sylph (getnao/sylph, commit d31a9c0, 2026-05-21) LLM-free retrieval baseline.
 
-Implements section 13 of /home/claude/mp/reports/sylph.md. Sylph has no retrieval engine: a coding agent reads an
+Sylph has no retrieval engine: a coding agent reads an
 always-loaded root (CLAUDE.md -> AGENTS.md + CONTEXT.md, plus the MEMORY.md standing rules), orients to one
 domain/channel folder, then reads that folder's ``_insights.md``, its ``_examples/`` and the last N log files,
 and occasionally greps. This module reproduces that read behaviour deterministically.

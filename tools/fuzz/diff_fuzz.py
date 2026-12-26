@@ -7,13 +7,14 @@ request ids, wall-clock timestamps and snapshot tokens.
 
 --reopen: every 25 steps, reopen a new SQLite snapshot or reconnect to the same Postgres schema.
 """
+import copy
+import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
-import copy
 import time
 from dataclasses import asdict, replace
 
@@ -148,14 +149,16 @@ def ts_call(h, verb, p, a):
     return {"ok": out["ok"]}
 
 
-def retenant(b, t):
-    def fix(l):
-        d = json.loads(l)
-        d["tenant"] = t
-        return json.dumps(d)
-    return {"manifest": dict(b["manifest"], tenant=t),
-            "memories.jsonl": "\n".join(fix(l) for l in b["memories.jsonl"].split("\n") if l.strip()),
-            "edges.jsonl": "\n".join(fix(l) for l in b["edges.jsonl"].split("\n") if l.strip())}
+def retenant(bundle, tenant):
+    def rewrite(name):
+        return "\n".join(json.dumps(dict(json.loads(line), tenant=tenant))
+                         for line in bundle[name].split("\n") if line.strip())
+
+    memories = rewrite("memories.jsonl")
+    tombstones = [dict(row, tenant=tenant) for row in bundle["manifest"]["tombstones"]]
+    manifest = dict(bundle["manifest"], tenant=tenant, tombstones=tombstones,
+                    sha256=hashlib.sha256(memories.encode()).hexdigest())
+    return {"manifest": manifest, "memories.jsonl": memories, "edges.jsonl": rewrite("edges.jsonl")}
 
 
 def canon_lists(verb, v):

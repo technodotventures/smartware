@@ -13,7 +13,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmdirSync } from "node:fs";
 import { writeJsonAtomic } from "@technodotventures/smartware-core";
 import { dirname, resolve } from "node:path";
-import { SmartwareHttp, SmartwareHttpError, type Json } from "./http.js";
+import { SmartwareClient, SmartwareError } from "@technodotventures/smartware-client";
+
+export type Json = Record<string, any>;
 
 // ------------------------------------------------------------ types
 
@@ -22,7 +24,7 @@ export interface SourceItem {
   /** Stable id in the source system (a path, path#section, channel/ts). Any string. */
   id: string;
   content: string;
-  /** Source ACL. Each entry is a source principal (mapped through principalResolver to principal:<id>), an Smartware token
+  /** Source ACL. Each entry is a source principal (mapped through principalResolver to principal:<id>), a Smartware token
    * with a namespace (group:, channel:, role:, team:, org:, principal:), or "public" / "*" for everyone in the tenant. */
   acl: string[];
   /** Where the evidence lives, e.g. file://notes/a.md#intro or slack://C07/p1712345000041. */
@@ -64,7 +66,7 @@ export interface PullResult {
 export interface Connector {
   readonly name: string;
   readonly scopePrefix: string;
-  /** Maps a source principal (e.g. a Slack user id or a vault user name) to an Smartware principal id, or null when the
+  /** Maps a source principal (e.g. a Slack user id or a vault user name) to a Smartware principal id, or null when the
    * user has no Smartware identity (the entry is then dropped: fail closed). Default: the identity. */
   readonly principalResolver: (sourcePrincipal: string) => string | null;
   pull(cursor: unknown | null): Promise<PullResult> | PullResult;
@@ -131,7 +133,10 @@ export function mapAcl(acl: readonly string[], resolve: (s: string) => string | 
     if (typeof raw !== "string" || !raw) continue;
     if (raw === "*" || raw === "public") { out.add("public"); continue; }
     const i = raw.indexOf(":");
-    if (i > 0 && TOKEN_NAMESPACES.includes(raw.slice(0, i))) { if (raw.length > i + 1) out.add(raw); continue; }
+    if (i >= 0) {
+      if (TOKEN_NAMESPACES.includes(raw.slice(0, i)) && raw.length > i + 1) out.add(raw);
+      continue;
+    }
     const id = resolve(raw);
     if (typeof id === "string" && id) out.add(`principal:${id}`);
   }
@@ -186,7 +191,7 @@ function loadState(path: string, c: Connector): SyncState {
 /** The only way the runner writes. It refuses any record outside the connector's scope prefix, any record without
  * explicit readers (null would mean everyone in the tenant), and any forget of a record this connector does not own. */
 export class ScopedWriter {
-  constructor(readonly http: SmartwareHttp, readonly scopePrefix: string, private owned: (id: string) => boolean) {}
+  constructor(readonly http: SmartwareClient, readonly scopePrefix: string, private owned: (id: string) => boolean) {}
 
   check(memories: Json[]) {
     for (const m of memories) {
@@ -201,12 +206,12 @@ export class ScopedWriter {
 
   async remember(body: Json): Promise<Json> {
     this.check(body.memories ?? []);
-    return this.http.remember(body);
+    return this.http.request("POST", "remember", { verb: "remember", body, retry: Boolean(body.idempotency_key) });
   }
 
   async forget(body: Json): Promise<Json> {
     for (const id of body.ids ?? []) if (!this.owned(id)) throw new ScopeError(`refusing to forget ${id}: not written by this connector`);
-    return this.http.forget(body);
+    return this.http.request("POST", "forget", { verb: "forget", body, retry: false });
   }
 }
 
@@ -314,12 +319,13 @@ export async function sync(connector: Connector, opt: SyncOptions): Promise<Sync
 
 async function runSync(c: Connector, opt: SyncOptions): Promise<SyncReport> {
   const log = opt.log ?? (() => {});
-  const http = new SmartwareHttp({ url: opt.url, token: opt.token, tenant: opt.tenant });
+  const http = new SmartwareClient({ url: opt.url, token: opt.token, tenant: opt.tenant });
   const state = loadState(opt.statePath, c);
   if (state.scopePrefix !== c.scopePrefix) {
     throw new ScopeError(`state file was written for scope prefix ${JSON.stringify(state.scopePrefix)}; refusing to reuse it for ${JSON.stringify(c.scopePrefix)}`);
   }
-  const me = await http.whoami();
+  const me = await http.me();
+  if (opt.tenant !== undefined && opt.tenant !== me.tenant) throw new ScopeError("connector token belongs to a different tenant");
   if (opt.refusePrivileged !== false && (me.groups ?? []).some((g: string) => g === "*" || g === "admin")) {
     throw new ScopeError(`connector principal ${me.id} holds a privileged group; give each connector its own unprivileged key`);
   }
@@ -345,11 +351,17 @@ async function runSync(c: Connector, opt: SyncOptions): Promise<SyncReport> {
     if (seenIds.has(p.item.id)) throw new Error(`pull returned source id twice: ${clientId(c.name, p.item.id)}`);
     seenIds.add(p.item.id);
   }
+  const groups = new Map<string, string[]>();
   for (const g of groupChanges) {
     const i = g.group.indexOf(":");
-    if (i <= 0 || !TOKEN_NAMESPACES.includes(g.group.slice(0, i)) || g.group.startsWith("principal:")) {
+    if (i <= 0 || i === g.group.length - 1 || !TOKEN_NAMESPACES.includes(g.group.slice(0, i)) || g.group.startsWith("principal:")) {
       throw new ScopeError(`group ${JSON.stringify(g.group)} must be a namespaced group token such as channel:C07`);
     }
+    if (groups.has(g.group) || !Array.isArray(g.members) || g.members.some((m) => typeof m !== "string" || !m)) {
+      throw new ScopeError("duplicate group or invalid members in pull");
+    }
+    const members = g.members.map((m) => c.principalResolver(m)).filter((x): x is string => typeof x === "string" && !!x);
+    groups.set(g.group, [...new Set(members)].sort());
   }
   const deletions = (pulled.deletions ?? []).filter((d) => !seenIds.has(d));
 
@@ -381,15 +393,15 @@ async function runSync(c: Connector, opt: SyncOptions): Promise<SyncReport> {
   const upsert = async (p: Prepared, st: ItemState, extra: Json = {}) => {
     const key = writeKey(st, p);
     // A label can hide an owned record from GET. Keep the last acknowledged version as the write guard.
-    let v = (await http.get(st.id))?.version ?? st.version;
+    let v = (await http.advanced.getOptional(st.id))?.version ?? st.version;
     for (let attempt = 0; ; attempt++) {
       try {
         const r = await w.remember({ memories: [p.body], mode: "upsert", if_version: v || undefined, idempotency_key: key, ...extra });
-        st.version = r.replayed ? (await http.get(st.id))?.version ?? (v + 1) : v + 1;
+        st.version = r.replayed ? (await http.advanced.getOptional(st.id))?.version ?? (v + 1) : v + 1;
         break;
       } catch (e) {
         // the source is the truth for records this connector owns: one retry against the server's current version
-        if (e instanceof SmartwareHttpError && e.code === "version_conflict" && typeof e.details.current === "number" && attempt === 0) {
+        if (e instanceof SmartwareError && e.code === "version_conflict" && typeof e.details.current === "number" && attempt === 0) {
           report.conflicts++;
           v = e.details.current;
           continue;
@@ -412,9 +424,9 @@ async function runSync(c: Connector, opt: SyncOptions): Promise<SyncReport> {
       if (r.ids?.[0] !== st.id) throw new Error("server did not preserve the connector record id");
       st.version = 1;
     } catch (e) {
-      if (!(e instanceof SmartwareHttpError)) throw e;
+      if (!(e instanceof SmartwareError)) throw e;
       if (e.code === "version_conflict") { // the record exists (e.g. the state file was lost): fall back to upsert
-        const cur = await http.get(st.id);
+        const cur = await http.advanced.getOptional(st.id);
         if (!cur) throw new Error(`record ${st.id} exists but this connector cannot read its version; restore the state file`);
         st.version = cur.version;
         await upsert(p, st, cur.status === "retracted" ? { allow_reingest: true } : {});
@@ -470,8 +482,8 @@ async function runSync(c: Connector, opt: SyncOptions): Promise<SyncReport> {
       await w.forget({ ids: [st.id], mode: opt.deleteMode ?? "retract", cascade: true, reason: `source deleted (${c.name})` });
       st.version++;
     } catch (e) {
-      if (!(e instanceof SmartwareHttpError && e.status === 404)) throw e;
-      if (await http.get(st.id)) throw e; // readable but not forgettable: report, never pretend it is gone
+      if (!(e instanceof SmartwareError && e.status === 404)) throw e;
+      if (await http.advanced.getOptional(st.id)) throw e; // readable but not forgettable: report, never pretend it is gone
     }
     st.deleted = true;
     report.deleted++;
@@ -480,17 +492,16 @@ async function runSync(c: Connector, opt: SyncOptions): Promise<SyncReport> {
     if (++sinceSave >= 50) save(false);
   }
 
-  for (const g of groupChanges) {
-    const members = [...new Set(g.members.map((m) => c.principalResolver(m)).filter((x): x is string => typeof x === "string" && !!x))].sort();
-    if (JSON.stringify(state.groups[g.group] ?? null) !== JSON.stringify(members)) {
-      state.groups[g.group] = members;
+  for (const [group, members] of groups) {
+    if (JSON.stringify(state.groups[group] ?? null) !== JSON.stringify(members)) {
+      state.groups[group] = members;
       report.groupsChanged++;
-      log("group", { group: g.group, members: members.length });
+      log("group", { group, members: members.length });
     }
   }
-  if (opt.membershipPath && (report.groupsChanged || !existsSync(opt.membershipPath))) {
+  if (opt.membershipPath) {
     mkdirSync(dirname(opt.membershipPath), { recursive: true });
-    writeJsonAtomic(opt.membershipPath, { format: 1, connector: c.name, tenant: opt.tenant ?? "default", updated_at: new Date().toISOString(), groups: state.groups });
+    writeJsonAtomic(opt.membershipPath, { format: 1, connector: c.name, tenant: me.tenant, updated_at: new Date().toISOString(), groups: state.groups });
   }
 
   save(true);

@@ -5,13 +5,13 @@
     client.remember("Alice prefers tea")             # readable by you alone
     pack = client.recall("what does Alice drink?")    # budgeted, cited context
 """
+__version__ = "2.0.0"
+
 from .client import Advanced, ChangeFeed, MEMORY_INPUT_KEYS, SmartwareClient, as_of_time, utc_now
 from .errors import (BudgetTooSmallError, DegradedError, ERRORS, ForbiddenError, InternalError, InvalidParameterError,
                      NotFoundError, SmartwareError, PayloadTooLargeError, RateLimitedError, TransportError,
                      UnauthorizedError, UnavailableError, UnsupportedParameterError, VersionConflictError)
 from .types import (ContextItem, ContextPack, ForgetResult, Memory, Profile, ProfileItem, RememberResult, Whoami)
-
-__version__ = "2.0.0"
 
 __all__ = [
     "SmartwareClient", "Advanced", "ChangeFeed", "MEMORY_INPUT_KEYS", "as_of_time", "utc_now",

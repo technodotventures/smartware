@@ -17,25 +17,25 @@ import glob
 import json
 import os
 from collections import defaultdict
+from functools import cache
 
 from .data import Corpus, Turn
 from .system import Item
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 OUT = os.path.join(ROOT, "results", "extraction", "out")
-_FACTS: dict[str, list[dict]] | None = None
 
 
+@cache
 def load_facts() -> dict[str, list[dict]]:
-    """key -> facts [{text, turn_ids, session}], deduplicated by text, in file order. LoCoMo facts are keyed by
+    """key -> facts [{text, turn_ids}], deduplicated by text, in file order. LoCoMo facts are keyed by
     conversation id; LME-R facts by session id (sessions recur across haystacks, so they are extracted once)."""
-    global _FACTS
-    if _FACTS is None:
-        _FACTS = defaultdict(list)
-        seen = defaultdict(set)
-        for f in sorted(glob.glob(os.path.join(OUT, "*.jsonl"))):
-            lme = os.path.basename(f).startswith("lme_")
-            for line in open(f):
+    facts = defaultdict(list)
+    seen = defaultdict(set)
+    for f in sorted(glob.glob(os.path.join(OUT, "*.jsonl"))):
+        lme = os.path.basename(f).startswith("lme_")
+        with open(f, encoding="utf-8") as source:
+            for line in source:
                 line = line.strip()
                 if not line:
                     continue
@@ -50,8 +50,8 @@ def load_facts() -> dict[str, list[dict]]:
                 if r["text"] in seen[key]:
                     continue
                 seen[key].add(r["text"])
-                _FACTS[key].append({"text": r["text"].strip(), "turn_ids": tids, "session": r.get("session")})
-    return _FACTS
+                facts[key].append({"text": r["text"].strip(), "turn_ids": tids})
+    return facts
 
 
 def facts_for(corpus: Corpus) -> list[tuple[str, list[str]]]:
@@ -112,6 +112,7 @@ def smartware_with_evidence(**kw):
     """Smartware storing raw turns as evidence and the facts as derived memories (spec §3, §6.3)."""
     from smartware.engine import SmartwareSystem
     from smartware.model import Memory
+
     from .smartware_variants import _load
 
     class SmartwareEvidence(SmartwareSystem):

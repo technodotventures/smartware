@@ -1,6 +1,6 @@
 """MemoryOS (BAI-LAB/MemoryOS, commit 587ed77) LLM-free retrieval baseline.
 
-Implements section 13 of /home/claude/mp/reports/memoryos.md. The DEFAULT is the PAPER/eval parameter set,
+The DEFAULT is the PAPER/eval parameter set,
 i.e. the code path in eval/ (main_loco_parse.py, mid_term_memory.py, retrieval_and_answer.py,
 long_term_memory.py) that produced the paper's LoCoMo numbers. That is the strongest config the project
 ships. The pypi-library defaults are available as mode="lib".

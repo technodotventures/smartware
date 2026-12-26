@@ -1,6 +1,6 @@
 """LangMem (langchain-ai/langmem 0.0.30, commit 48e3c11) LLM-free retrieval baseline.
 
-Implements section 13 of /home/claude/mp/reports/langmem.md. LangMem has no ranking code of its own. Every read
+LangMem has no ranking code of its own. Every read
 is LangGraph ``BaseStore.search(namespace_prefix, query=..., filter=None, limit=..., offset=0)``, called by the
 ``search_memory`` tool (langmem/knowledge/tools.py:436-474), ``MemoryStoreManager.search`` or the documented
 hot-path prompt pattern. With the documented index config (``fields=["$"]``, cosine), that search is:
