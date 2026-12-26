@@ -16,4 +16,4 @@ const agent = new Agent({
 });
 ```
 
-`MEMORY_POLICY` is `policy/memory-policy.md`. Check the processor option names against your Mastra release (see packages/adapters/mastra/README.md). For a platform serving many users, build one client per user with `memory.forUser(userAccessToken)` so each user's memories stay theirs.
+`MEMORY_POLICY` is `packages/server/policy/memory-policy.md`. Check the processor option names against your Mastra release (see packages/adapters/mastra/README.md). For a platform serving many users, build one client per user with `memory.forUser(userAccessToken)` so each user's memories stay theirs.

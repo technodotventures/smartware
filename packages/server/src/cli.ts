@@ -12,7 +12,7 @@ import { existsSync } from "node:fs";
 import { chatModelFrom, chooseRanker, loadEncoder, PgStore, Principal, Service, SqliteStore, type Store } from "@technodotventures/smartware-core";
 import { Authenticator, JwtVerifier, KeyStore } from "./auth.js";
 import { Gateway } from "./http.js";
-import { McpSession, stdioPrincipal } from "./mcp.js";
+import { McpServer, type McpOptions, type Subscription, stdioPrincipal } from "./mcp.js";
 import { Log } from "./log.js";
 
 export const VERSION = "2.0.0";
@@ -77,47 +77,40 @@ export function openStore(f: Flags): Store | null {
   return new SqliteStore(resolve(spec));
 }
 
+function mcpOptions(f: Flags): McpOptions {
+  const toolsets = list(f, "tools");
+  if (toolsets.some((set) => set !== "safe" && set !== "full")) throw new Error("--tools must be safe or full");
+  const readers = s(f, "default-readers", "self");
+  return { toolsets: toolsets.length ? toolsets : ["safe"], rules: rulesFlag(f),
+    defaultReaders: readers === "self" || readers === "tenant" ? readers : list(f, "default-readers") };
+}
+
 async function serveStdio(svc: Service, f: Flags, log: Log) {
   const pr = stdioPrincipal(process.env);
   const out = (m: unknown) => process.stdout.write(JSON.stringify(m) + "\n");
-  const pending = new Map<number, (r: any) => void>();
-  let nextId = 1_000_000;
-  const session = new McpSession(svc, pr, {
-    toolsets: list(f, "tools").length ? list(f, "tools") : ["safe"],
-    defaultReaders: (s(f, "default-readers", "self") as any) === "tenant" ? "tenant" : s(f, "default-readers", "self") === "self" ? "self" : list(f, "default-readers"),
-    rules: rulesFlag(f),
-    notify: out,
-    elicit: (message) => new Promise((ok) => {
-      const id = nextId++;
-      pending.set(id, (r) => ok(Boolean(r?.action === "accept" && r?.content?.confirm)));
-      out({ jsonrpc: "2.0", id, method: "elicitation/create", params: { message,
-        requestedSchema: { type: "object", properties: { confirm: { type: "boolean" } }, required: ["confirm"] } } });
-    }),
-  });
-  await session.primeCursor();
-  const queue: any[] = [];
-  let busy = false;
-  const pump = async () => {
-    if (busy) return;
-    busy = true;
-    while (queue.length) {
-      const msg = queue.shift();
-      const res = await session.handle(msg);
-      if (res) out(res);
-    }
-    busy = false;
-  };
-  const rl = createInterface({ input: process.stdin, crlfDelay: Infinity });
-  rl.on("line", (line) => {
-    if (!line.trim()) return;
-    let msg: any;
-    try { msg = JSON.parse(line); } catch { out({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }); return; }
-    if (msg && msg.method === undefined && pending.has(msg.id)) { pending.get(msg.id)!(msg.result); pending.delete(msg.id); return; }
-    queue.push(msg);
-    void pump();
-  });
-  rl.on("close", () => { void svc.close().finally(() => process.exit(0)); });
+  const server = new McpServer(svc, pr, mcpOptions(f));
+  const subscriptions = new Map<string | number, Subscription>();
   log.info("smartware mcp stdio ready", { tenant: pr.tenant, principal: pr.id, store: svc.store?.location ?? "(memory)" });
+  try {
+    for await (const line of createInterface({ input: process.stdin, crlfDelay: Infinity })) {
+      if (!line.trim()) continue;
+      let msg;
+      try { msg = JSON.parse(line); } catch { out({ jsonrpc: "2.0", id: null, error: { code: -32700, message: "parse error" } }); continue; }
+      if (msg?.jsonrpc === "2.0" && msg.method === "notifications/cancelled" && msg.id === undefined) {
+        subscriptions.delete(msg.params?.requestId);
+        continue;
+      }
+      const response = await server.handle(msg, (sub) => {
+        subscriptions.set(sub.id, sub);
+        out(sub.acknowledged);
+      });
+      if (response) out(response);
+      for (const sub of subscriptions.values()) for (const update of await sub.poll()) out(update);
+    }
+    for (const sub of subscriptions.values()) out(sub.complete);
+  } finally {
+    await svc.close();
+  }
 }
 
 async function serveHttp(svc: Service, f: Flags, log: Log) {
@@ -152,9 +145,7 @@ async function serveHttp(svc: Service, f: Flags, log: Log) {
   const gw = new Gateway(svc, auth, {
     host, port, publicUrl, authorizationServers: issuer ? [issuer] : [], rate: { rps: rate[0]!, burst: rate[1]! },
     allowedOrigins: list(f, "allowed-origin"), metricsToken: process.env[s(f, "metrics-token-env", "SMARTWARE_METRICS_TOKEN")!],
-    mcp: { toolsets: list(f, "tools").length ? list(f, "tools") : ["safe"],
-      defaultReaders: (s(f, "default-readers", "self") === "tenant" ? "tenant" : s(f, "default-readers", "self") === "self" ? "self" : list(f, "default-readers")) as any,
-      rules: rulesFlag(f) },
+    mcp: mcpOptions(f),
   }, log);
   await gw.listen();
   const shared = svc.store?.leases;

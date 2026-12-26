@@ -1,5 +1,6 @@
 // End-to-end tests for smartware serve: HTTP binding, auth (hashed keys, OIDC JWTs), MCP over Streamable HTTP and stdio,
 // limits. Run: bun test packages/server/test/
+import { request, forms, accepted, version } from "./mcp.js";
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync, sign } from "node:crypto";
@@ -147,19 +148,36 @@ test("OIDC JWT: valid token maps claims to a principal; wildcard groups are igno
   assert.ok(!look.body.items.some((i) => i.text.includes("salary")));
 });
 
-async function mcpSession(token) {
-  const init = await call("POST", "/mcp", token, { jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {} } },
-    { accept: "application/json, text/event-stream" });
-  assert.equal(init.status, 200);
-  const sid = init.headers.get("mcp-session-id");
-  assert.ok(sid);
-  const rpc = async (id, method, params) => (await call("POST", "/mcp", token, { jsonrpc: "2.0", id, method, params },
-    { "mcp-session-id": sid, "mcp-protocol-version": "2025-06-18", accept: "application/json, text/event-stream" })).body;
-  return { sid, rpc };
+function headers(method, params) {
+  const name = params.name ?? params.uri;
+  return { "mcp-method": method, "mcp-protocol-version": version, accept: "application/json, text/event-stream",
+    ...(name && { "mcp-name": name }) };
 }
 
-test("MCP over Streamable HTTP: sessions bound to the token's principal", async () => {
-  const { sid, rpc } = await mcpSession(tokA);
+const rpcFor = (token) => async (id, method, params = {}, capabilities) =>
+  (await call("POST", "/mcp", token, request(id, method, params, capabilities), headers(method, params))).body;
+
+test("MCP rejects mismatched request metadata and unsupported versions", async () => {
+  const msg = request(1, "tools/list");
+  const h = headers(msg.method, {});
+  const post = (data, override = {}) => call("POST", "/mcp", tokA, data, { ...h, ...override });
+  assert.equal((await post(msg, { "mcp-method": "tools/call" })).body.error.code, -32020);
+  msg.params._meta["io.modelcontextprotocol/protocolVersion"] = "unknown";
+  const bad = await post(msg, { "mcp-protocol-version": "unknown" });
+  assert.equal(bad.status, 400);
+  assert.deepEqual(bad.body.error.data.supported, [version]);
+  assert.equal((await post(request(2, "unknown"), { "mcp-method": "unknown" })).status, 404);
+  assert.equal((await call("GET", "/mcp", tokA)).status, 405);
+  const args = { name: "smartware_remember", arguments: { content: "do not write" } };
+  assert.equal((await post(request(3, "tools/call", args), headers("tools/call", { name: "smartware_recall" }))).body.error.code, -32020);
+});
+
+test("MCP over Streamable HTTP authenticates each request", async () => {
+  const rpc = rpcFor(tokA);
+  const discover = await rpc(1, "server/discover");
+  assert.deepEqual(discover.result.supportedVersions, [version]);
+  assert.equal(discover.result._meta["io.modelcontextprotocol/serverInfo"].name, "smartware");
+  assert.equal(discover.result.cacheScope, "private");
   const tools = await rpc(2, "tools/list", {});
   const names = tools.result.tools.map((t) => t.name);
   assert.ok(names.includes("smartware_recall"));
@@ -171,14 +189,40 @@ test("MCP over Streamable HTTP: sessions bound to the token's principal", async 
   // safe toolset writes default to the writer only: bob cannot see alice's MCP write
   const rb = await call("POST", "/v1/acme/recall", tokB, { query: "when is the offsite?" });
   assert.ok(!rb.body.items.some((i) => i.text.includes("Lisbon")));
-  // another principal cannot use alice's session id
-  const hijack = await call("POST", "/mcp", tokB, { jsonrpc: "2.0", id: 9, method: "tools/list" }, { "mcp-session-id": sid });
-  assert.equal(hijack.status, 404);
-  const nosess = await call("POST", "/mcp", tokA, { jsonrpc: "2.0", id: 9, method: "tools/list" });
-  assert.equal(nosess.status, 400);
+  const uri = `smartware://acme/mem/${w.result.structuredContent.ids[0]}`;
+  assert.match((await rpc(5, "resources/read", { uri })).result.contents[0].text, /Lisbon/);
+  assert.ok((await rpcFor(tokB)(6, "resources/read", { uri })).error);
+  const params = { name: "smartware_remember", arguments: { kind: "procedure", content: "Always include citations." } };
+  const ask = await rpc(7, "tools/call", params, forms);
+  const retry = { ...params, requestState: ask.result.requestState, inputResponses: accepted };
+  assert.equal((await rpcFor(tokB)(8, "tools/call", retry, forms)).result.isError, true);
+  assert.equal((await rpc(9, "tools/call", retry, forms)).result.isError, false);
 });
 
-test("MCP stdio: initialize, tools, and elicitation-confirmed forget", async () => {
+test("MCP subscription acknowledges first and follows HTTP writes", async () => {
+  const uri = "smartware://acme/thread/meetings%2Fteam";
+  const method = "subscriptions/listen";
+  const params = { notifications: { resourceSubscriptions: [uri] } };
+  const stream = await fetch(base + "/mcp", { method: "POST", body: JSON.stringify(request("watch", method, params)),
+    headers: { ...headers(method, params), "content-type": "application/json", authorization: `Bearer ${tokA}` },
+    signal: AbortSignal.timeout(4500) });
+  assert.match(stream.headers.get("content-type"), /text\/event-stream/);
+  const reader = stream.body.getReader();
+  const next = async () => JSON.parse(new TextDecoder().decode((await reader.read()).value).split("data: ")[1]);
+  try {
+    const ack = await next();
+    assert.equal(ack.method, "notifications/subscriptions/acknowledged");
+    assert.deepEqual(ack.params.notifications, params.notifications);
+    const write = await call("POST", "/v1/acme/remember", tokA, { memories: [{ content: "New agenda", thread: "meetings/team" }] });
+    assert.equal(write.status, 200);
+    const update = await next();
+    assert.equal(update.method, "notifications/resources/updated");
+    assert.equal(update.params._meta["io.modelcontextprotocol/subscriptionId"], "watch");
+    assert.equal(update.params.uri, uri);
+  } finally { await reader.cancel(); }
+});
+
+test("MCP stdio discovery, tools and confirmed forget", async () => {
   const p = spawn(process.execPath, [new URL("../bin/smartware.js", import.meta.url).pathname, "serve", "--memory"],
     { env: { ...process.env, SMARTWARE_PRINCIPAL: "zed", SMARTWARE_TENANT: "t1" }, stdio: ["pipe", "pipe", "pipe"] });
   const lines = [];
@@ -191,14 +235,17 @@ test("MCP stdio: initialize, tools, and elicitation-confirmed forget", async () 
   });
   const send = (m) => p.stdin.write(JSON.stringify(m) + "\n");
   const wait = async (pred) => { for (;;) { const hit = lines.find(pred); if (hit) return hit; await new Promise((r) => waiters.push(r)); } };
-  send({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: { elicitation: {} } } });
+  send(request(1, "server/discover"));
   await wait((l) => l.id === 1);
-  send({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "smartware_remember", arguments: { content: "door code is in the vault" } } });
-  const id = JSON.parse((await wait((l) => l.id === 2)).result.content[0].text).ids[0];
-  send({ jsonrpc: "2.0", id: 3, method: "tools/call", params: { name: "smartware_forget", arguments: { ids: [id] } } });
-  const ask = await wait((l) => l.method === "elicitation/create");
-  send({ jsonrpc: "2.0", id: ask.id, result: { action: "accept", content: { confirm: true } } });
-  const done = await wait((l) => l.id === 3);
+  send(request(2, "tools/call", { name: "smartware_remember", arguments: { content: "door code is in the vault" } }));
+  const id = (await wait((l) => l.id === 2)).result.structuredContent.ids[0];
+  const params = { name: "smartware_forget", arguments: { ids: [id] } };
+  send(request(3, "tools/call", params, forms));
+  const ask = (await wait((l) => l.id === 3)).result;
+  assert.equal(ask.inputRequests.confirm.method, "elicitation/create");
+  send(request(4, "tools/call", { ...params, requestState: ask.requestState, inputResponses: accepted }, forms));
+  p.stdin.end();
+  const done = await wait((l) => l.id === 4);
   assert.deepEqual(done.result.structuredContent.affected, [id]);
   p.kill();
 });
@@ -243,11 +290,10 @@ test("tenant-free whoami and server-enforced write scopes for connector keys", a
   assert.equal(tricky.status, 403);
 });
 
-test("the shipped memory policy matches the policy pack and is served as an MCP prompt", async () => {
+test("the shipped memory policy is served as an MCP prompt", async () => {
   const { readFileSync } = await import("node:fs");
-  const pack = readFileSync(new URL("../../../policy/memory-policy.md", import.meta.url), "utf8");
-  assert.equal(readFileSync(new URL("../policy/memory-policy.md", import.meta.url), "utf8"), pack);
-  const { rpc } = await mcpSession(tokA);
+  const pack = readFileSync(new URL("../policy/memory-policy.md", import.meta.url), "utf8");
+  const rpc = rpcFor(tokA);
   const list = await rpc(2, "prompts/list", {});
   assert.equal(list.result.prompts[0].name, "memory_policy");
   const got = await rpc(3, "prompts/get", { name: "memory_policy" });

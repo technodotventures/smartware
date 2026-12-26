@@ -1,5 +1,6 @@
 // Regression tests for the third audit (results/AUDIT3.md). Each test is one finding's reproduction, turned into an
 // assertion of the fixed behaviour.
+import { request } from "./mcp.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
@@ -10,7 +11,7 @@ import { join } from "node:path";
 import { ApiEncoder, HashingEncoder, Principal, Service, SqliteStore, chooseRanker } from "@technodotventures/smartware-core";
 import { Gateway, routeTemplate } from "../dist/http.js";
 import { Log } from "../dist/log.js";
-import { McpSession } from "../dist/mcp.js";
+import { McpServer } from "../dist/mcp.js";
 
 const enc = new HashingEncoder();
 const params = chooseRanker("auto", enc.name).params;
@@ -207,8 +208,8 @@ test("reflect honours scope and rejects kinds it cannot produce", async () => {
 
 test("MCP tool arguments are type-checked", async () => {
   const s = open(null), pr = P("alice");
-  const m = new McpSession(s, pr, { toolsets: ["safe"], defaultReaders: "self" });
-  const call = async (name, args) => (await m.handle({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name, arguments: args } })).result;
+  const m = new McpServer(s, pr, { toolsets: ["safe"], defaultReaders: "self" });
+  const call = async (name, args) => (await m.handle(request(1, "tools/call", { name, arguments: args }))).result;
   for (const args of [{ query: "paris", budget_tokens: 120.9 }, { query: "paris", include_history: "false" }, { query: "paris", budget_tokens: "300" }]) {
     const r = await call("smartware_recall", args);
     assert.equal(r.isError, true, JSON.stringify(args));

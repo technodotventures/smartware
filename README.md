@@ -29,7 +29,7 @@ What makes it different, in one line each:
 
 | Rung | Time | What you do | Level |
 |---|---|---|---|
-| 1. Plug in | 5 minutes | Add `smartware serve` to your MCP client; paste the [memory policy](policy/memory-policy.md) | L1 |
+| 1. Plug in | 5 minutes | Add `smartware serve` to your MCP client; paste the [memory policy](packages/server/policy/memory-policy.md) | L1 |
 | 2. Wire in | 1 hour | Use [@technodotventures/smartware-client](packages/client) or [smartware_client](clients/python), or an [adapter](packages/adapters); map your auth to principals | L2 |
 | 3. Govern | 1 day | Turn on [connectors](packages/connectors) so source permissions flow into readers; multi-tenant; audit; `smartware doctor --principals` | L3 |
 | 4. Adapt | 1 week | Reflect jobs, feedback, profile budgets, scheduled bundle exports | L4 |
