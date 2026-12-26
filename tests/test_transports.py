@@ -20,9 +20,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 class HTTPBinding(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        temp = tempfile.TemporaryDirectory()
-        cls.addClassCleanup(temp.cleanup)
-        cls.tmp = temp.name
+        cls.tmp = cls.enterClassContext(tempfile.TemporaryDirectory())
         keys = {"tok_a": {"id": "alice", "groups": ["sales"], "tenant": "acme"},
                 "tok_b": {"id": "bob", "groups": ["eng"], "tenant": "acme"},
                 "tok_e": {"id": "eve", "groups": [], "tenant": "other"}}
@@ -114,7 +112,7 @@ class HTTPBinding(unittest.TestCase):
 
 class MCPBinding(unittest.TestCase):
     def test_stdio_requests(self):
-        store = os.path.join(tempfile.mkdtemp(), "s.json")
+        store = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "s.json")
         env = dict(os.environ, SMARTWARE_PRINCIPAL="stevie", SMARTWARE_TENANT="tv", PYTHONPATH=ROOT)
         p = subprocess.Popen([sys.executable, "-m", "smartware.mcp_server", "--store", store], cwd=ROOT, env=env,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)

@@ -37,7 +37,7 @@ def _strip(d):
 class StoreTest(unittest.TestCase):
     def test_round_trip_is_lossless(self):
         s = _svc()
-        p = os.path.join(tempfile.mkdtemp(), "smartware.db")
+        p = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "smartware.db")
         s.save(p)
         self.assertTrue(store.is_sqlite(p))
         t = Service(HashingEmbedder())
@@ -50,7 +50,7 @@ class StoreTest(unittest.TestCase):
                          t.audit_log(Principal("aud", frozenset({"auditor"}), tenant="acme"))["entries"])
 
     def test_pickle_store_always_refused(self):
-        p = os.path.join(tempfile.mkdtemp(), "old.bin")
+        p = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "old.bin")
         with open(p, "wb") as f:
             pickle.dump({"service": {}, "engine": {}}, f)
         with patch.dict(os.environ, SMARTWARE_ALLOW_PICKLE="1"), self.assertRaises(ValueError):
@@ -59,7 +59,7 @@ class StoreTest(unittest.TestCase):
 
 class EncoderTest(unittest.TestCase):
     def test_pickle_encoder_refused(self):
-        p = os.path.join(tempfile.mkdtemp(), "enc.pkl")
+        p = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "enc.pkl")
         with open(p, "wb") as f:
             pickle.dump(({}, None, None, None, 0.001), f)
         with patch.dict(os.environ, SMARTWARE_ALLOW_PICKLE="1"), self.assertRaises(ValueError):
@@ -68,7 +68,7 @@ class EncoderTest(unittest.TestCase):
     def test_swenc_round_trip(self):
         import numpy as np
         from smartware import encfile
-        p = os.path.join(tempfile.mkdtemp(), "e.swenc")
+        p = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "e.swenc")
         vecs = np.random.default_rng(0).random((3, 4)).astype("float32")
         encfile.write(p, {"a": 0, "b": 1, "c": 2}, vecs, np.array([.5, .3, .2], "float32"), np.zeros(4, "float32"), 1e-3)
         e = embedders.load("sif:" + p)

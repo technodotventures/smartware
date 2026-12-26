@@ -355,7 +355,7 @@ class Persistence(unittest.TestCase):
         s.remember({"memories": [ev("persist me", thread="t")], "idempotency_key": "p1"}, ALICE)
         gone = s.remember({"memories": [ev("forget me", thread="t")]}, ALICE)["ids"]
         s.forget({"ids": gone}, ALICE)
-        path = os.path.join(tempfile.mkdtemp(), "state.bin")
+        path = os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "state.bin")
         s.save(path)
         t = make_service()
         t.load(path)
