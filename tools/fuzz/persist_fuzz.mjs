@@ -7,12 +7,11 @@ import { makeGen, TENANTS, QUERIES, AS_OF } from "./gen.mjs";
 
 globalThis.SORT_TOMBS = process.env.SORT_TOMBS === "1";
 const [nSeeds = 20, nSteps = 150, every = 1, seed0 = 1] = process.argv.slice(2).map(Number);
-const pr = (p) => new Principal(p.id, p.groups, p.tenant);
 const canon = (v) => Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v;
 const safe = async (f) => { try { return await f(); } catch (e) { return { ERROR: e.code ?? String(e).slice(0, 200) }; } };
 const strip = (o) => { if (o && typeof o === "object" && !Array.isArray(o)) { const c = { ...o }; delete c.request_id; return c; } return o; };
 
-import { call, retenant } from "./persist_fuzz_ops.mjs";
+import { call } from "./persist_fuzz_ops.mjs";
 const WRITES = new Set(["remember", "forget", "feedback", "approve", "reflect", "link", "unlink", "import"]);
 
 async function observe(s) {

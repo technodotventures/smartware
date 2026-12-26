@@ -136,7 +136,7 @@ export function createMemoryTools(client: MemoryApi, opts: ToolOptions = {}): Me
       }),
     forget: tool("forget", "Retract memories and anything derived from them. Destructive: use dry_run first and confirm with the user.",
       forgetSchema, { readOnlyHint: false, destructiveHint: true, idempotentHint: true }, async (a) => {
-        const base = { ...(a.reason !== undefined ? { reason: a.reason } : {}) };
+        const base = (a.reason !== undefined ? { reason: a.reason } : {});
         if (!a.dry_run && opts.confirmForget) {
           const preview = await client.forget(a.ids, { ...base, dryRun: true });
           if (!(await opts.confirmForget(preview.affected))) return { dry_run: false, affected: [], cancelled: true, degraded: preview.degraded ?? [] };

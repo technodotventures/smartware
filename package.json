@@ -10,18 +10,22 @@
     "packages/adapters/*"
   ],
   "engines": {
-    "node": ">=22.13"
+    "bun": ">=1.5.0"
   },
   "scripts": {
-    "build": "tsc -b packages/core packages/server packages/client packages/adapters packages/connectors",
-    "test": "node --test --test-reporter=dot packages/*/test/*.test.js packages/adapters/*/test/*.test.js",
+    "build": "tsc -b",
+    "typecheck": "tsc -b --force",
+    "lint": "oxlint --deny-warnings",
+    "test": "bun test",
     "test:py": "python3 -m unittest discover -s tests -t . && python3 tools/bridge/run_suite.py -q && cd clients/python && python3 -m unittest discover -s tests -t .",
-    "check:schemas": "node tools/gen-schemas.mjs --check",
-    "check:release": "node tools/release-check.mjs",
-    "fuzz": "node tools/fuzz/persist_fuzz.mjs 20 150 && python3 tools/fuzz/diff_fuzz.py 25 120 1 --frozen-clock --idprob=1 && python3 tools/fuzz/diff_fuzz.py 12 120 100 --frozen-clock --idprob=1 --reopen"
+    "check:schemas": "bun tools/gen-schemas.mjs --check",
+    "check:release": "bun tools/release-check.mjs",
+    "fuzz": "bun tools/fuzz/persist_fuzz.mjs 20 150 && python3 tools/fuzz/diff_fuzz.py 25 120 1 --frozen-clock --idprob=1 && python3 tools/fuzz/diff_fuzz.py 12 120 100 --frozen-clock --idprob=1 --reopen"
   },
   "devDependencies": {
-    "typescript": "6.0.3",
-    "@types/node": "22.18.0"
-  }
+    "@types/node": "26.6.12",
+    "oxlint": "1.99.0",
+    "typescript": "7.1.2"
+  },
+  "packageManager": "bun@1.5.0"
 }

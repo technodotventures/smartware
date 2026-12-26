@@ -30,7 +30,6 @@ export function makeGen(seed, nIds = 8, idProb = 0.6) {
   const r = rng(seed);
   const ids = Array.from({ length: nIds }, (_, i) => "r" + i);
   const threads = ["th1", "th2", ""];
-  let k = 0;
   const content = () => r.chance(0.5) ? r.pick(SENTS) : Array.from({ length: 3 + r.i(8) }, () => r.pick(WORDS)).join(" ") + (r.chance(0.3) ? ". " + r.pick(SENTS) : "");
   const time = () => `202${r.i(4)}-0${1 + r.i(9)}-1${r.i(9)}T0${r.i(9)}:00:00`;
   const pr = (tenant) => ({ ...(r.chance(0.35) ? PRINCIPALS[4] : r.chance(0.4) ? PRINCIPALS[0] : r.pick(PRINCIPALS)), tenant: tenant ?? (r.chance(0.8) ? "t1" : "t2") });
@@ -63,7 +62,6 @@ export function makeGen(seed, nIds = 8, idProb = 0.6) {
   return {
     r, ids,
     next(versions) {
-      k++;
       const x = r.f();
       const p = pr();
       if (x < 0.36) {

@@ -295,7 +295,7 @@ function prepare(c: Connector, it: SourceItem, self: string): Prepared {
     id: clientId(c.name, it.id), kind: it.kind ?? "document", content: it.content, scope, readers, origin: "observed",
     role: it.role ?? "connector",
     sources: [{ uri: it.uri, hash: "sha256:" + sha256(it.content) }],
-    meta: { ...(it.meta ?? {}), "x-connector": { name: c.name } },
+    meta: { ...it.meta, "x-connector": { name: c.name } },
   };
   if (actor !== undefined) body.actor = actor;
   if (it.thread !== undefined) body.thread = it.thread;

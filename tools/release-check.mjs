@@ -1,7 +1,7 @@
 // Release gate (run in CI and before any publish). Fails on:
 //   - npm lifecycle scripts in any package (preinstall, install, postinstall, prepare, prepublish, prepublishOnly,
 //     preuninstall, uninstall, postuninstall): the July 2026 compromise ran through exactly this path
-//   - dependencies outside the allowlist (only @technodotventures/smartware-* at runtime; TypeScript and Node types for development)
+//   - dependencies outside the allowlist (only @technodotventures/smartware-* at runtime; TypeScript, Oxlint and Node types for development)
 //   - published files outside each package's "files" allowlist, or anything that looks like state or secrets
 //   - payload signatures from the 2026 incident (atob(, eval("global., global.<x>='<digits>-, the createRequire
 //     prepend followed by an over-long line) and any over-long line in source
@@ -17,7 +17,7 @@ const fails = [];
 const fail = (m) => fails.push(m);
 const LIFECYCLE = ["preinstall", "install", "postinstall", "prepare", "prepublish", "prepublishOnly", "prepack", "postpack",
   "preuninstall", "uninstall", "postuninstall"];
-const DEV_ALLOW = new Set(["typescript", "@types/node"]);
+const DEV_ALLOW = new Set(["typescript", "@types/node", "oxlint"]);
 
 const pkgDirs = ["packages/core", "packages/server", "packages/client", "packages/connectors",
   ...readdirSync(join(ROOT, "packages/adapters")).filter((d) => existsSync(join(ROOT, "packages/adapters", d, "package.json"))).map((d) => `packages/adapters/${d}`)];

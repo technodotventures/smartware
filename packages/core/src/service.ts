@@ -9,7 +9,7 @@ import { aliasesOf, Engine, newJournal } from "./engine.js";
 import type { Encoder } from "./encoders.js";
 import { EXTRACTION_KINDS, extractFrom, type ExtractionKind } from "./extract.js";
 import type { ChatModel } from "./llm.js";
-import { claimKey, contentHash, type ContextPack, KINDS, makeMemory, memoryFromJson, memoryToJson, newId, ORIGINS, Principal,
+import { claimKey, contentHash, type ContextPack, KINDS, makeMemory, memoryFromJson, memoryToJson, ORIGINS, Principal,
   pyCmp, recallRequest, type Claim, type Memory, type RecallRequest, type Source } from "./model.js";
 import type { Params } from "./params.js";
 import { FEATURES } from "./params.js";
@@ -576,13 +576,13 @@ export class Service {
     E.dropTenant(t, ids);
     for (const i of ids) { E.mem.delete(i); E.ord.delete(i); }
     E.order.delete(t);
-    for (const k of [...E.claims.keys()]) if (k.startsWith(t + "\0")) E.claims.delete(k);
-    for (const [h, i] of [...E.hash]) if (!E.mem.has(i)) E.hash.delete(h);
-    for (const k of [...this.keys.keys()]) if (k.startsWith(t + "\0")) this.keys.delete(k);
-    for (const k of [...this.blocked.keys()]) if (k.startsWith(t + "\0")) this.blocked.delete(k);
-    for (const [k, e] of [...this.edgesMap]) if (e.tenant === t) this.edgesMap.delete(k);
-    for (const [k, x] of [...this.tombstones]) if (x.tenant === t) this.tombstones.delete(k);
-    for (const [k, j] of [...this.jobs]) if (j.tenant === t) this.jobs.delete(k);
+    for (const k of E.claims.keys()) if (k.startsWith(t + "\0")) E.claims.delete(k);
+    for (const [h, i] of E.hash) if (!E.mem.has(i)) E.hash.delete(h);
+    for (const k of this.keys.keys()) if (k.startsWith(t + "\0")) this.keys.delete(k);
+    for (const k of this.blocked.keys()) if (k.startsWith(t + "\0")) this.blocked.delete(k);
+    for (const [k, e] of this.edgesMap) if (e.tenant === t) this.edgesMap.delete(k);
+    for (const [k, x] of this.tombstones) if (x.tenant === t) this.tombstones.delete(k);
+    for (const [k, j] of this.jobs) if (j.tenant === t) this.jobs.delete(k);
     E.tmut.delete(t);
     E.tcount.delete(t);
     this.changeCount.delete(t);
@@ -664,7 +664,7 @@ export class Service {
   }
 
   // ------------------------------------------------------------ capabilities
-  async capabilities(pr: Principal): Promise<Json> {
+  async capabilities(_pr: Principal): Promise<Json> {
     const p = this.engine.p;
     const learned = p.ranker === "linear" || p.ranker === "gbdt";
     const inactive = new Set([...p.drop_features, "rr_qexp", ...(p.w_sub <= 0 ? ["rr_sub"] : [])]);
@@ -766,7 +766,7 @@ export class Service {
       sources.push({ uri: String(s.uri), span: s.span !== undefined ? String(s.span) : "", hash: s.hash !== undefined ? String(s.hash) : "",
         observed_at: s.observed_at !== undefined ? String(s.observed_at) : "" });
     }
-    const meta: Json = { ...(raw.meta ?? {}) };
+    const meta: Json = { ...raw.meta };
     const eventTime = this.parseTimeField(raw, meta);
     if (origin !== "observed" && !sources.length) {
       sources = derived.length ? derived.map((s) => src(`smartware://${t}/mem/${this.out(t, s)}`)) : [src(`smartware://${t}/principal/${pr.id}`)];
@@ -1278,7 +1278,7 @@ export class Service {
       }
       if (mode === "purge") { // a purged record takes its edges with it (a re-used id must not inherit them)
         const gone = new Set(done);
-        for (const [eid, e] of [...this.edgesMap]) {
+        for (const [eid, e] of this.edgesMap) {
           if (gone.has(e.from) || gone.has(e.to)) { this.edgesMap.delete(eid); this.jEdges.delete(eid); this.jEdgeDel.add(eid); }
         }
       }
@@ -1573,7 +1573,7 @@ export class Service {
         d.supersedes = (d.supersedes ?? []).map(conv);
         d.superseded_by = d.superseded_by ? conv(d.superseded_by) : null;
         d.derived_from = (d.derived_from ?? []).map(conv);
-        const meta = { ...(d.meta ?? {}) };
+        const meta = { ...d.meta };
         if ("_supersedable_by" in meta) meta._supersedable_by = meta._supersedable_by.map(conv);
         d.meta = meta;
         try {

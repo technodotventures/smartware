@@ -172,7 +172,7 @@ export class SifEncoder implements Encoder {
 
 function forgetCached(cache: Map<string, Float32Array>, content: string) {
   if (!content) return;
-  for (const key of [...cache.keys()]) {
+  for (const key of cache.keys()) {
     const i = key.indexOf(": ");
     const body = i >= 0 ? key.slice(i + 2) : key;
     if (key.includes(content) || (body.length > 12 && content.includes(body))) cache.delete(key);

@@ -22,7 +22,7 @@ import { parseQuery, resolveRelative, type TimeIntent } from "./timeparse.js";
 export const SENSITIVE = ["secret", "pii", "health", "legal"];
 const TIME_RX = /\b(yesterday|today|tomorrow|tonight|last|next|ago|week|weekend|month|year|monday|tuesday|wednesday|thursday|friday|saturday|sunday|january|february|march|april|may|june|july|august|september|october|november|december|\d{4}|\d{1,2}(st|nd|rd|th))\b/i;
 const NUM_RX = /\b(\d+|one|two|three|four|five|six|seven|eight|nine|ten|twice|once|several|dozen)\b/i;
-const CAP_RX = /\b[A-Z][a-zA-Z'\-]+\b/g;
+const CAP_RX = /\b[A-Z][a-zA-Z'-]+\b/g;
 const ENT_RX = /(?<![.!?]\s)(?<!^)\b([A-Z][a-z]+(?:\s+[A-Z][a-z]+)*)\b/g;
 const SPLIT_RX = /\bbetween\b|\band\b|\bor\b|\bversus\b|\bvs\.?\b|,|;|\bafter\b|\bbefore\b|\bthan\b|\bsince\b|\bwhen\b|\bwhile\b/;
 
@@ -843,7 +843,7 @@ export class Engine {
     chans.set("dense_seg", { w: p.w_dense_seg, ranks: topranks(ud1) });
     // threads
     const T = P.threadUnits.length;
-    const thB = new Float64Array(T), thD = new Float64Array(T).fill(-1), first = new Array<number>(T).fill(n);
+    const thB = new Float64Array(T), thD = new Float64Array(T).fill(-1), first = new Uint32Array(T).fill(n);
     const lt: number[] = [];
     for (let t = 0; t < T; t++) {
       const ks = P.threadUnits[t]!.filter((k) => mask[k]);
@@ -1320,7 +1320,7 @@ function interleaveThreads(ranked: number[], threadOf: number[]): number[] {
   }
   const out: number[] = [];
   while (buckets.size) {
-    for (const [t, b] of [...buckets]) {
+    for (const [t, b] of buckets) {
       out.push(b.shift()!);
       if (!b.length) buckets.delete(t);
     }

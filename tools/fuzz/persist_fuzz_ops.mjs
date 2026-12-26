@@ -25,7 +25,7 @@ export async function call(s, op, state) {
   }
   throw new Error("verb " + op.verb);
 }
-export function retenant(b, t) {
+function retenant(b, t) {
   const fix = (l) => { const d = JSON.parse(l); d.tenant = t; return JSON.stringify(d); };
   return { manifest: { ...b.manifest, tenant: t }, "memories.jsonl": b["memories.jsonl"].split("\n").filter(Boolean).map(fix).join("\n"),
     "edges.jsonl": b["edges.jsonl"].split("\n").filter(Boolean).map(fix).join("\n") };

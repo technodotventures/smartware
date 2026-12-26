@@ -4,8 +4,8 @@ import { generateKeyPairSync, sign } from "node:crypto";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HashingEncoder, Service, chooseRanker } from "@technodotventures/smartware-core";
-import { Authenticator, Gateway, JwtVerifier, KeyStore, Log } from "smartware";
+import { HashingEncoder, Service, chooseRanker } from "../../core/dist/index.js";
+import { Authenticator, Gateway, JwtVerifier, KeyStore, Log } from "../../server/dist/index.js";
 
 export const ISSUER = "https://idp.example.test";
 export const AUDIENCE = "smartware-test";

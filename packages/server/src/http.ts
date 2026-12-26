@@ -267,7 +267,7 @@ export class Gateway {
       if (parts[0] === "mcp" && parts.length === 1) { status = await this.mcp(req, res, pr); return; }
       if (parts[0] === "v1") { const r = await this.v1(req, res, url, parts, pr); status = r; return; }
       if (parts[0] === "mem0" && (parts[1] === "v1" || parts[1] === "v2")) {
-        status = await mem0Route(this.svc, pr, req, res, parts, url, () => this.body(req, this.opt.maxBody ?? 1 << 20), (st, b) => this.send(res, st, b));
+        status = await mem0Route(this.svc, pr, req, parts, url, () => this.body(req, this.opt.maxBody ?? 1 << 20), (st, b) => this.send(res, st, b));
         return;
       }
       status = 404;

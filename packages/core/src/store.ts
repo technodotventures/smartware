@@ -4,7 +4,7 @@
 //
 // Writes are incremental: each verb collects a journal of what it changed and flush() writes exactly that, in one
 // transaction. Tenants load lazily, so a hosted instance holds only the tenants it is serving.
-import { createRequire } from "node:module";
+import { backup, DatabaseSync, type StatementSync } from "node:sqlite";
 import { chmodSync, existsSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 
@@ -36,25 +36,6 @@ CREATE TABLE IF NOT EXISTS vectors (encoder TEXT NOT NULL, text_sha TEXT NOT NUL
 `;
 
 type Row = Record<string, any>;
-
-let sqliteMod: any;
-function sqlite(): any {
-  if (!sqliteMod) {
-    // node:sqlite prints an ExperimentalWarning on load (Node 22-24); keep the server's stderr clean.
-    const orig = process.emitWarning;
-    process.emitWarning = ((w: any, ...rest: any[]) => {
-      const type = typeof rest[0] === "string" ? rest[0] : rest[0]?.type;
-      if (type === "ExperimentalWarning" && String(w).includes("SQLite")) return;
-      return (orig as any).call(process, w, ...rest);
-    }) as typeof process.emitWarning;
-    try {
-      sqliteMod = createRequire(import.meta.url)("node:sqlite");
-    } finally {
-      process.emitWarning = orig;
-    }
-  }
-  return sqliteMod;
-}
 
 export interface TenantRows {
   memories: Array<{ iid: string; ord: number; record: string }>;
@@ -147,12 +128,11 @@ const COL: Record<string, string> = { memories: "iid", edges: "id", tombstones: 
 
 export class SqliteStore implements Store {
   readonly kind = "sqlite";
-  readonly db: any;
+  readonly db: DatabaseSync;
   get location(): string { return this.path; }
-  private st = new Map<string, any>();
+  private readonly st = new Map<string, StatementSync>();
 
   constructor(readonly path: string) {
-    const { DatabaseSync } = sqlite();
     const isNew = path !== ":memory:" && !existsSync(path);
     if (path !== ":memory:") mkdirSync(dirname(resolve(path)), { recursive: true, mode: 0o700 });
     this.db = new DatabaseSync(path);
@@ -166,7 +146,7 @@ export class SqliteStore implements Store {
     else if (row.value !== SCHEMA) throw new Error(`${path}: store schema ${row.value}, this engine reads ${SCHEMA}`);
   }
 
-  private q(sql: string): any {
+  private q(sql: string): StatementSync {
     let s = this.st.get(sql);
     if (!s) this.st.set(sql, (s = this.db.prepare(sql)));
     return s;
@@ -202,7 +182,6 @@ export class SqliteStore implements Store {
   }
 
   async backupTo(path: string): Promise<void> {
-    const { backup } = sqlite();
     await backup(this.db, path);
     chmodSync(path, 0o600);
   }

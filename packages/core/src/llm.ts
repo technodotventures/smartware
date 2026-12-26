@@ -40,7 +40,7 @@ export function openAiCompatible(o: OpenAiCompatibleOptions): ChatModel {
   return {
     name: `openai-compatible:${o.model}@${base}`,
     async complete(messages, opts = {}) {
-      const body: Record<string, unknown> = { ...(o.extraBody ?? {}), model: o.model, temperature: 0, messages, max_tokens: opts.maxTokens ?? 1200 };
+      const body: Record<string, unknown> = { ...o.extraBody, model: o.model, temperature: 0, messages, max_tokens: opts.maxTokens ?? 1200 };
       if (opts.json) body.response_format = { type: "json_object" };
       if (openRouter) body.usage = { include: true }; // OpenRouter then reports the charged cost
       const attempts = o.attempts ?? 5;

@@ -1,5 +1,5 @@
 // Shared helpers for the audit repros and fuzzers.
-import { Service, SqliteStore, PgStore, Principal, HashingEncoder, rankerParams, chooseRanker } from "../../packages/core/dist/index.js";
+import { Service, SqliteStore, PgStore, Principal, HashingEncoder, chooseRanker } from "../../packages/core/dist/index.js";
 import { randomBytes } from "node:crypto";
 
 // SMARTWARE_FUZZ_PG=postgres://... runs the same checks against the Postgres store (one fresh schema per run)

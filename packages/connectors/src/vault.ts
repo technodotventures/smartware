@@ -54,7 +54,7 @@ export function splitSections(body: string): Section[] {
   let fence = false;
   for (const line of lines) {
     if (/^(```|~~~)/.test(line)) fence = !fence;
-    if (!fence && /^## /.test(line)) chunks.push({ heading: line.slice(3).trim(), lines: [line] });
+    if (!fence && line.startsWith('## ')) chunks.push({ heading: line.slice(3).trim(), lines: [line] });
     else chunks[chunks.length - 1]!.lines.push(line);
   }
   const seen = new Map<string, number>();

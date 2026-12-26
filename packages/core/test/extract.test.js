@@ -70,7 +70,7 @@ test("a later message that changes a rule replaces it; the old version is no lon
   const r = await s.recall({ query: "where do release notes go", as_of: "2026-09-01T00:00:00Z", budget: { tokens: 400 } }, A);
   const standing = r.items.filter((i) => i.standing).map((i) => i.text).join("\n");
   assert.match(standing, /#product-updates/);
-  assert.ok(!r.items.some((i) => i.validity === "current" && /go only to #eng-releases\.$/.test(i.text)));
+  assert.ok(!r.items.some((i) => i.validity === "current" && i.text.endsWith('go only to #eng-releases.')));
   // time travel: before the change, the old rule was the current one
   const then = await s.recall({ query: "where do release notes go", as_of: "2026-03-01T00:00:00Z", budget: { tokens: 400 } }, A);
   assert.ok(then.items.some((i) => i.standing && /only to #eng-releases/.test(i.text)));

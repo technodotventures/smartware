@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { createInterface } from "node:readline";
 import { Service, SqliteStore, PgStore, Principal, HashingEncoder, defaultParams, withParams, memoryFromJson, memoryToJson, recallRequest,
-  parseTime, isoformat, SmartwareError } from "../../packages/core/dist/index.js";
+  parseTime, SmartwareError } from "../../packages/core/dist/index.js";
 import { randomBytes } from "node:crypto";
 
 // SMARTWARE_BRIDGE_PG=postgres://...: run every service on the Postgres store (a fresh schema each)

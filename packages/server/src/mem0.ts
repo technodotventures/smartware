@@ -7,7 +7,7 @@
 // id finds nothing of theirs unless they shared it. New memories are readable by the writing principal only.
 // What it cannot do is reported in degraded[]: no LLM fact extraction (infer), and filters that are not a scope prefix
 // are applied after recall.
-import type { IncomingMessage, ServerResponse } from "node:http";
+import type { IncomingMessage } from "node:http";
 import { SmartwareError, type Principal, type Service } from "@technodotventures/smartware-core";
 
 type Json = Record<string, any>;
@@ -66,7 +66,7 @@ function item(m: Json, score?: number): Json {
     role: m.role || null };
 }
 
-export async function mem0Route(svc: Service, pr: Principal, req: IncomingMessage, res: ServerResponse, parts: string[], url: URL,
+export async function mem0Route(svc: Service, pr: Principal, req: IncomingMessage, parts: string[], url: URL,
   readBody: () => Promise<Json>, send: (status: number, body: unknown) => void): Promise<number> {
   const m = req.method, ver = parts[1], route = parts.slice(2).join("/");
   const q = Object.fromEntries(url.searchParams) as Json;

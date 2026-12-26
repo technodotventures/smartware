@@ -115,7 +115,7 @@ function smartwareSystem(enc: Encoder, ranker: string): System {
     build(h) {
       eng = new Engine(enc, params);
       eng.remember(h.memories.map((d) => {
-        const m = memoryFromJson({ kind: "event", ...d, meta: { ...(d.meta ?? {}), _idempotency_key: d.id } });
+        const m = memoryFromJson({ kind: "event", ...d, meta: { ...d.meta, _idempotency_key: d.id } });
         return m;
       }));
     },
@@ -206,7 +206,7 @@ async function retryFetch(url: string, init: RequestInit): Promise<Response> {
 }
 
 async function mapLimit<T, R>(xs: T[], n: number, fn: (x: T, i: number) => Promise<R>): Promise<R[]> {
-  const out: R[] = new Array(xs.length);
+  const out: R[] = Array.from({ length: xs.length });
   let next = 0;
   await Promise.all(Array.from({ length: Math.min(n, xs.length) }, async () => { for (;;) { const i = next++; if (i >= xs.length) return; out[i] = await fn(xs[i]!, i); } }));
   return out;

@@ -223,7 +223,7 @@ test("mem0 PUT keeps the record's other fields and gets fresh derived meta", asy
   const call = async (method, path, body) => {
     let out;
     const url = new URL("http://x" + path);
-    await mem0Route(s, pr, { method }, {}, url.pathname.split("/").filter(Boolean), url, async () => body ?? {}, (st, b) => { out = { st, b }; });
+    await mem0Route(s, pr, { method }, url.pathname.split("/").filter(Boolean), url, async () => body ?? {}, (st, b) => { out = { st, b }; });
     return out;
   };
   await s.remember({ memories: [{ id: "k", content: "I met Gandalf in Rivendell yesterday", event_time: "2026-10-10T09:00:00Z", valid_from: "2026-10-10", meta: { tag: "keep" } }] }, pr);
