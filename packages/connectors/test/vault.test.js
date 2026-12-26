@@ -1,7 +1,7 @@
 // Markdown vault connector end to end: ingest, edit, ACL change via .smartware-acl.json, move, delete, render back.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, statSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync, statSync, symlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { clientId, parseNote, formatFrontmatter, renderVault, splitSections, sync, vaultConnector } from "../dist/index.js";
@@ -24,6 +24,52 @@ test("sections split on ## outside code fences, with stable keys", () => {
   const s = splitSections("# T\nintro\n\n## A\none\n```\n## not a heading\n```\n## A\ntwo\n");
   assert.deepEqual(s.map((x) => x.key), ["_", "a", "a-2"]);
   assert.ok(s[1].content.includes("## not a heading"));
+});
+
+test("colliding section slugs and nested fence markers preserve every section", () => {
+  const text = "## Q\n1\n## Q\n2\n## Q-2\n3\n````md\n```\n## code\n~~~\n````\n## Q\n4";
+  assert.deepEqual(splitSections(text).map((s) => s.key), ["q", "q-2", "q-2-2", "q-3"]);
+  assert.deepEqual(parseNote(formatFrontmatter({ readers: ["principal:a #1", "group:x"] })).frontmatter.readers,
+    ["principal:a #1", "group:x"]);
+});
+
+test("vault refuses ambiguous readers, linked ACLs and stale or linked render destinations", async (t) => {
+  const srv = await startServer();
+  t.after(() => srv.close());
+  const vault = join(srv.dir, "source");
+  mkdirSync(vault);
+  const note = join(vault, "a.md");
+  const conn = vaultConnector({ dir: vault, defaultReaders: ["public"] });
+  for (const bad of ["readers: false", "readers: null", "readers: [a]\nreaders: [b]", "smartware_readers: mixed"]) {
+    writeFileSync(note, `---\n${bad}\n---\nprivate`);
+    assert.throws(() => conn.pull(null), /readers/);
+  }
+  writeFileSync(note, "private");
+  symlinkSync(join(vault, "missing"), join(vault, ".smartware-acl.json"));
+  assert.throws(() => conn.pull(null), /regular ACL/);
+  const render = (out) => renderVault(srv.url, srv.tokens.alice, out, { tenant: srv.tenant });
+  await assert.rejects(render(vault), /empty directory/);
+  const link = join(srv.dir, "link");
+  const out = join(srv.dir, "out");
+  mkdirSync(out);
+  symlinkSync(out, link);
+  await assert.rejects(render(link), /symlinks/);
+  assert.equal(readFileSync(note, "utf8"), "private");
+});
+
+test("a rendered thread keeps distinct reader sets on re-ingest even with public defaults", async (t) => {
+  const srv = await startServer();
+  t.after(() => srv.close());
+  const records = ["alice", "bob"].map((name) => ({
+    kind: "document", thread: "shared.md", content: `private to ${name}`, readers: [`principal:${name}`],
+  }));
+  assert.equal((await api(srv, "admin", "POST", "/remember", { memories: records })).status, 200);
+  const dir = join(srv.dir, "render");
+  const result = await renderVault(srv.url, srv.tokens.admin, dir, { tenant: srv.tenant });
+  assert.equal(result.files.length, 2);
+  const pulled = await vaultConnector({ dir, defaultReaders: ["public"] }).pull(null);
+  assert.equal(pulled.items.length, 2);
+  for (const row of records) assert.deepEqual(pulled.items.find((i) => i.content === row.content).acl, row.readers);
 });
 
 test("vault: ingest, edit, ACL change, move, delete, render back", async (t) => {

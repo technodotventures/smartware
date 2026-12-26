@@ -49,7 +49,8 @@ function splitList(inner: string): string[] {
 export function parseValue(raw: string | undefined): FrontValue {
   if (raw === undefined) return null;
   let v = raw.trim();
-  if (!v.startsWith('"') && !v.startsWith("'")) v = v.replace(/\s+#.*$/, ""); // trailing comment
+  if (v.startsWith("[")) v = v.replace(/\]\s+#.*$/, "]");
+  else if (!v.startsWith('"') && !v.startsWith("'")) v = v.replace(/\s+#.*$/, ""); // trailing comment
   if (v === "" || v === "~" || v === "null") return null;
   if (v.startsWith("[") && v.endsWith("]")) return splitList(v.slice(1, -1));
   if (v === "true") return true;
@@ -76,6 +77,7 @@ export function parseNote(text: string): ParsedNote {
     if (!k) continue; // indented or unsupported syntax: ignored, never interpreted
     const key = k[1]!;
     if (key === "__proto__" || key === "constructor" || key === "prototype") continue;
+    if (key === "readers" && Object.hasOwn(fm, key)) throw new Error("duplicate readers in frontmatter");
     let val = parseValue(k[2]);
     // a block list ("key:" then "  - a" lines) is common enough to support as a list of strings
     if (val === null) {

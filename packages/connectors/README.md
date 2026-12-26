@@ -100,12 +100,12 @@ Unknown users map to nobody. A connector never writes `readers: null`.
 ### Rendering back, and what "two-way" means
 
 `renderVault(url, token, outDir, { tenant })` exports what that token's principal can read and writes the bundle's
-Markdown rendering (spec §8.3 `render/`): one file per thread of evidence (documents and events), with frontmatter
+Markdown rendering (spec §8.3 `render/`): one file per thread and reader set for evidence (documents and events), with frontmatter
 holding the record fields (`smartware_thread`, `smartware_ids`, `smartware_versions`, `scope`, `kind`, `readers`, plus the note's
 original frontmatter) and a one-line `<!-- smartware {...} -->` marker before each record with its id, version, readers,
 times and sources. Derived records (summaries, facts, observations) go under `.smartware/derived/`, which the vault
 connector never ingests. Thread names are used as paths only when they are plain relative `.md` paths; anything else
-is slugged, and nothing is written outside `outDir` or through a symlink.
+is slugged. Choose a new or empty directory for each render. Existing files are never overwritten.
 
 Two-way is at the file level, and honestly limited:
 
@@ -114,8 +114,8 @@ Two-way is at the file level, and honestly limited:
 - A rendered vault re-ingests to the same records (the test checks this): the markers are stripped on ingest, the
   frontmatter `readers` carries the ACL, and with the same connector name and paths the record ids are identical.
 - It is not byte-identical. Whitespace between sections is normalised, frontmatter is rewritten in Smartware's own simple
-  form, and when the records of one thread have different readers, `readers` is left out (`smartware_readers: mixed`) and
-  re-ingest falls back to the folder ACL or the default.
+  form. A thread with multiple reader sets is split across files to preserve each ACL. The additional files get
+  distinct paths and therefore new source ids on re-ingest.
 - A render shows only what the rendering principal can read, so render with the key of the person who owns the vault.
 
 ## Slack
