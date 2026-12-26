@@ -169,15 +169,15 @@ export function memoryToJson(m: Memory): Record<string, any> {
   return d;
 }
 
-export function memoryFromJson(d0: Record<string, any>): Memory {
-  const d = { ...d0 };
+const MEMORY_FIELDS = new Set(["content", "kind", "id", "tenant", "scope", "readers", "writers", "origin", "load", "version",
+    "support", "actor", "role", "thread", "seq", "observed_at", "event_time", "valid_from", "valid_to", "expires_at",
+    "status", "supersedes", "superseded_by", "claim", "sources", "derived_from", "labels", "confidence", "meta"]);
+
+export function memoryFromJson(d: Record<string, any>): Memory {
   const t = (v: unknown) => (v ? parseTime(String(v)) : null);
   const str = (v: unknown, dflt = "") => (v === undefined || v === null ? dflt : String(v));
   if (typeof d.content !== "string") throw new TypeError("content must be a string");
-  const known = new Set(["content", "kind", "id", "tenant", "scope", "readers", "writers", "origin", "load", "version",
-    "support", "actor", "role", "thread", "seq", "observed_at", "event_time", "valid_from", "valid_to", "expires_at",
-    "status", "supersedes", "superseded_by", "claim", "sources", "derived_from", "labels", "confidence", "meta"]);
-  for (const k of Object.keys(d)) if (!known.has(k)) throw new TypeError(`unexpected keyword argument '${k}'`);
+  for (const k of Object.keys(d)) if (!MEMORY_FIELDS.has(k)) throw new TypeError(`unexpected keyword argument '${k}'`);
   const strList = (v: unknown, name: string): string[] => {
     if (v === undefined || v === null) return [];
     if (!Array.isArray(v) || !v.every((x) => typeof x === "string")) throw new TypeError(`${name} must be strings`);

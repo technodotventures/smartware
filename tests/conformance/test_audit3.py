@@ -27,6 +27,23 @@ def err(fn, *a):
 
 
 class Audit3(unittest.TestCase):
+    def test_keyed_equal_content_round_trips_without_losing_edges(self):
+        source = svc()
+        def write(key):
+            return source.remember({"idempotency_key": key, "memories": [{"content": "Confirmed"}]}, A)["ids"][0]
+
+        first, second = write("step-1"), write("step-2")
+        self.assertNotEqual(first, second)
+        self.assertEqual(write("step-1"), first)
+        source.link({"from": first, "to": second, "type": "follows"}, A)
+        bundle = source.export(ROOT)
+        target = svc()
+        self.assertEqual(target.import_(bundle, ROOT)["imported"], 2)
+        self.assertEqual(target.import_(bundle, ROOT)["imported"], 0)
+        restored = target.export(ROOT)
+        for name in ("memories.jsonl", "edges.jsonl"):
+            self.assertEqual(restored[name], bundle[name])
+
     def test_batch_is_all_or_nothing(self):
         s = svc()
         s.remember({"memories": [{"id": "dup", "content": "exists already"}]}, A)
@@ -133,11 +150,18 @@ class Audit3(unittest.TestCase):
         s = svc()
         valid = {"id": "first", "content": "first", "tenant": ROOT.tenant}
         for row in [None, valid, dict(valid, id=""), dict(valid, id="b", readers="all"),
+                    dict(valid, id="b", claim={}), dict(valid, id="b", version=0), dict(valid, id="b", sources={}),
+                    dict(valid, id="b", confidence="1"), dict(valid, id="b", scope=[]),
                     dict(valid, id="b", derived_from=[3]), dict(valid, id="b", meta={"_supersedable_by": 1})]:
             data = json.dumps(valid) + "\n" + json.dumps(row)
             self.assertEqual(err(s.import_, {"memories.jsonl": data}, ROOT), "invalid_parameter")
             self.assertFalse(s.get(["first"], ROOT)["memories"])
         self.assertEqual(err(s.import_, {"memories.jsonl": "", "manifest": None}, ROOT), "invalid_parameter")
+
+        for edges in (None, 0, []):
+            self.assertEqual(err(s.import_, {"memories.jsonl": "", "edges.jsonl": edges}, ROOT), "invalid_parameter")
+        for sources in (None, 0, {}, [{"uri": "file:test", "span": []}]):
+            self.assertEqual(err(s.remember, {"memories": [dict(content="test", sources=sources)]}, ROOT), "invalid_parameter")
 
     def test_export_sorted(self):
         s = svc()

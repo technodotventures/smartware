@@ -138,6 +138,26 @@ def _num(v, name, lo=None, hi=None):
     return float(v)
 
 
+def _claim_and_sources(raw: dict) -> tuple[Claim | None, list[Source]]:
+    claim = None
+    if raw.get("claim") is not None:
+        c = raw["claim"]
+        _check_keys(c, {"subject", "predicate", "object", "cardinality"}, "claim")
+        if not all(isinstance(c.get(k), str) and c.get(k) for k in ("subject", "predicate", "object")):
+            raise SmartwareError("invalid_parameter", "claim needs string subject, predicate and object")
+        _enum(c.get("cardinality", "one"), ("one", "many"), "claim.cardinality")
+        claim = Claim(**c)
+    if not isinstance(raw.get("sources", []), list):
+        raise SmartwareError("invalid_parameter", "sources must be a list")
+    sources = []
+    for s in raw.get("sources", []):
+        _check_keys(s, {"uri", "span", "hash", "observed_at"}, "source")
+        if "uri" not in s or not all(isinstance(v, str) for v in s.values()):
+            raise SmartwareError("invalid_parameter", "source needs a uri and string fields")
+        sources.append(Source(**s))
+    return claim, sources
+
+
 def _enveloped(fn):
     @functools.wraps(fn)
     def wrap(self, *a, **kw):
@@ -382,20 +402,7 @@ class Service:
             src = self.engine.mem.get(s)
             if src is None or not self._can_read(src, principal, ("secret",)):
                 raise SmartwareError("forbidden", f"cannot derive from {self._out(t, s)}")
-        claim = None
-        if raw.get("claim") is not None:
-            c = raw["claim"]
-            _check_keys(c, {"subject", "predicate", "object", "cardinality"}, "claim")
-            if not all(isinstance(c.get(k), str) and c.get(k) for k in ("subject", "predicate", "object")):
-                raise SmartwareError("invalid_parameter", "claim needs string subject, predicate and object")
-            _enum(c.get("cardinality", "one"), ("one", "many"), "claim.cardinality")
-            claim = Claim(**c)
-        sources = []
-        for s in raw.get("sources", []):
-            _check_keys(s, {"uri", "span", "hash", "observed_at"}, "source")
-            if not isinstance(s.get("uri"), str):
-                raise SmartwareError("invalid_parameter", "source.uri is required")
-            sources.append(Source(**{k: str(v) for k, v in s.items()}))
+        claim, sources = _claim_and_sources(raw)
         m_kw = {"meta": dict(raw.get("meta", {}))}
         self._parse_time(raw, m_kw)
         if origin != "observed" and not sources:
@@ -517,7 +524,8 @@ class Service:
                 m.supersedes = sup
             # Resolve content replays before touching either side of a replacement.
             replace = mode == "supersede" and bool(sup)
-            ids = self.engine.remember(m, principal, chain_only=replace, dedup_content=raw.get("id") is None)
+            ids = self.engine.remember(m, principal, chain_only=replace,
+                                       dedup_content=raw.get("id") is None and key is None)
             if replace and ids == [m.id]:
                 self._apply_replacements(m, sup, principal)
             if ids != [m.id] and existing is not None:
@@ -988,6 +996,9 @@ class Service:
         t = principal.tenant
         if not isinstance(bundle, dict) or not isinstance(bundle.get("memories.jsonl"), str):
             raise SmartwareError("invalid_parameter", "bundle needs memories.jsonl")
+        edges = bundle.get("edges.jsonl", "")
+        if not isinstance(edges, str):
+            raise SmartwareError("invalid_parameter", "edges.jsonl must be a string")
         man = bundle.get("manifest", {})
         if not isinstance(man, dict):
             raise SmartwareError("invalid_parameter", "manifest must be an object")
@@ -995,7 +1006,7 @@ class Service:
             raise SmartwareError("forbidden", "bundle tenant mismatch")
         try:
             rows = [json.loads(l) for l in bundle["memories.jsonl"].split("\n") if l.strip()]
-            edge_rows = [json.loads(l) for l in str(bundle.get("edges.jsonl", "")).split("\n") if l.strip()]
+            edge_rows = [json.loads(l) for l in edges.split("\n") if l.strip()]
         except ValueError as e:
             raise SmartwareError("invalid_parameter", f"bad bundle line: {e}")
         if "count" in man and (type(man["count"]) is not int or man["count"] != len(rows)):
@@ -1010,6 +1021,20 @@ class Service:
                     or (d.get("superseded_by") is not None and not isinstance(d["superseded_by"], str))):
                 raise SmartwareError("invalid_parameter", "invalid or duplicate memories.jsonl record")
             ids.add(d["id"])
+            if _json_depth(d.get("meta"), 0) > META_MAX_DEPTH:
+                raise SmartwareError("invalid_parameter", "meta too deep")
+            _claim_and_sources(d)
+            for key in ("kind", "scope", "thread", "actor", "role", "origin", "load", "status"):
+                if key in d and not isinstance(d[key], str):
+                    raise SmartwareError("invalid_parameter", f"{key} must be a string")
+            if "version" in d:
+                _int(d["version"], "version", 1)
+            if "seq" in d:
+                _int(d["seq"], "seq")
+            if "support" in d:
+                _int(d["support"], "support", 0)
+            if "confidence" in d:
+                _num(d["confidence"], "confidence", 0, 1)
             for key in ("supersedes", "derived_from", "labels", "readers", "writers"):
                 if key in d:
                     _strs(d[key], key, nullable=key in ("readers", "writers"))
@@ -1044,6 +1069,7 @@ class Service:
         for d in rows:
             d = dict(d)
             d.pop("written_by", None)
+            d["tenant"] = t
             d["id"] = conv(d["id"])
             d["supersedes"] = [conv(x) for x in d.get("supersedes", [])]
             d["superseded_by"] = conv(d["superseded_by"]) if d.get("superseded_by") else None
@@ -1071,7 +1097,7 @@ class Service:
                 continue
             self.engine._wseq = max(self.engine._wseq, m.meta.get("_wseq", 0))
             got = self.engine.remember(m, Principal(m.meta.get("_creator", "system"), tenant=t),
-                                       chain_only=True, dedup_content=bool(_ENGINE_ID.fullmatch(m.id)))
+                                       chain_only=True, dedup_content=False)
             if got and got[0] == m.id:
                 n += 1
                 if m.claim is not None:

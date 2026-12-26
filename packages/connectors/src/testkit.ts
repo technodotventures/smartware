@@ -10,7 +10,7 @@
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chooseRanker, Engine, HashingEncoder, memoryFromJson, parseTime, Principal, recallRequest, type Encoder } from "@technodotventures/smartware-core";
+import { chooseRanker, HashingEncoder, Principal, replayVisible, Service, type Encoder, type Params } from "@technodotventures/smartware-core";
 import { SmartwareClient } from "@technodotventures/smartware-client";
 import { clientId, defineConnector, lagReport, mapAcl, sync, type Connector, type Json, type LagReport, type SourceItem, type SyncReport } from "./sdk.js";
 
@@ -120,7 +120,6 @@ export interface StepResult { name: string; sync: SyncReport; checks: number; fa
 export interface ReplayResult { ok: boolean; steps: StepResult[]; failures: string[]; checks: number; lag: LagReport }
 
 const words = (s: string, n = 6) => s.replace(/[#*_`>[\]()]/g, " ").split(/\s+/).filter((w) => w.length > 2).slice(0, n).join(" ");
-const ENGINE_ID = /^mem_[0-9a-f]{24}$/;
 
 /** Replay a fixture through a connector into a live server and check source truth, re-narrowing and M67. */
 export async function replayFixture(opt: ReplayOptions): Promise<ReplayResult> {
@@ -135,6 +134,9 @@ export async function replayFixture(opt: ReplayOptions): Promise<ReplayResult> {
 
 async function runFixture(opt: ReplayOptions, statePath: string): Promise<ReplayResult> {
   const { fixture, server } = opt;
+  if (!fixture.steps.length || !Object.keys(server.principals).length || fixture.queries?.length === 0) {
+    throw new Error("replay needs steps, principals and queries");
+  }
   const connector = opt.connector ?? fixtureConnector(new FixtureSource());
   const source = (connector as Partial<FixtureConnector>).source;
   const admin = new SmartwareClient({ url: server.url, token: server.adminToken, tenant: server.tenant });
@@ -246,7 +248,7 @@ async function runFixture(opt: ReplayOptions, statePath: string): Promise<Replay
     }
 
     // ---- 3. removal equivalence (M67)
-    const eq = await removalEquivalence(admin, who, tenant, enc, params, fixture.queries ?? defaultQueries(source, contentOf));
+    const eq = await removalEquivalence(admin, who, enc, params, fixture.queries ?? defaultQueries(source, contentOf));
     n += eq.checks;
     fails.push(...eq.failures.map((f) => `${name}: ${f}`));
 
@@ -269,40 +271,22 @@ function defaultQueries(source: FixtureSource | undefined, extra: Map<string, st
 }
 
 /** M67 for every principal and query: server recall == recall over a clean engine of only that principal's records. */
-export async function removalEquivalence(admin: SmartwareClient, who: Map<string, { http: SmartwareClient; pr: Principal }>, tenant: string,
-  enc: Encoder, params: any, queries: string[]): Promise<{ checks: number; failures: string[] }> {
+async function removalEquivalence(admin: SmartwareClient, who: Map<string, { http: SmartwareClient; pr: Principal }>,
+  enc: Encoder, params: Params, queries: string[]): Promise<{ checks: number; failures: string[] }> {
   const exp = await admin.advanced.export();
-  // The bundle already carries the engine's tie-breaking order, including imported rows.
-  const conv = (x: string) => (ENGINE_ID.test(x) || x.includes("~") ? x : `${x}~${tenant}`);
-  const all: Json[] = String(exp["memories.jsonl"] ?? "").split("\n").filter(Boolean).map((l) => JSON.parse(l))
-    .filter((d) => d.status !== "retracted");
   const asOf = new Date().toISOString();
   const failures: string[] = [];
   let checks = 0;
   for (const [pname, { http, pr }] of who) {
-    const clean = new Engine(enc, params);
-    const mine = all.filter((d) => clean.readable(memoryFromJson(d), pr, ["secret"]));
-    clean.remember(mine.map((d) => {
-      const m = memoryFromJson({ ...d, derived_from: (d.derived_from ?? []).map(conv), supersedes: (d.supersedes ?? []).map(conv),
-        superseded_by: d.superseded_by ? conv(d.superseded_by) : null });
-      m.id = conv(d.id);
-      return m;
-    }), pr, true);
-    for (const q of queries) {
-      const server = await http.recall(q, { asOf });
-      const local = clean.recall(recallRequest({ query: q, principal: pr, tenant: pr.tenant, as_of: parseTime(asOf), budget_tokens: 2000,
-        max_items: 50, filters: { labels: [], drafts: false, granularity: "auto", neighbours: 0, quotas: {}, prefer: [] } }));
-      let used = 0;
-      const b: string[] = [];
-      for (const it of local.items) {
-        if (used + it.tokens > 2000) continue;
-        used += it.tokens;
-        b.push(it.memory_ids.map((i) => i.replace(`~${tenant}`, "")).join(",") + "|" + it.text);
-      }
-      const a = (server.items ?? []).map((it: Json) => it.memory_ids.join(",") + "|" + it.text);
+    const clean = new Service(enc, { params });
+    replayVisible(clean.engine, pr, exp["memories.jsonl"]);
+    for (const query of queries) {
+      const server = await http.recall(query, { asOf });
+      const local = await clean.recall({ query, as_of: asOf }, pr);
+      const key = (item: Json) => [item.memory_ids, item.text, item.score];
       checks++;
-      if (JSON.stringify(a) !== JSON.stringify(b)) {
-        failures.push(`M67: ${pname} query ${JSON.stringify(q)}: server returned ${a.length} item(s), the clean engine ${b.length}`);
+      if (JSON.stringify(server.items.map(key)) !== JSON.stringify(local.items.map(key))) {
+        failures.push(`M67: ${pname} query ${JSON.stringify(query)}: server returned ${server.items.length} item(s), the clean engine ${local.items.length}`);
       }
     }
   }
