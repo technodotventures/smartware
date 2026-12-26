@@ -56,13 +56,15 @@ file. A missing or malformed file grants no extra groups.
 | Group membership | Stored in the state file and, with `membershipPath`, published for the gateway (see Slack). |
 
 Every write carries `sources: [{uri, hash}]` (the hash is `sha256:` of the content), `scope` under the prefix,
-`origin: "observed"`, and an `idempotency_key` of the form `<connector>:<id>:<write number>:<hash>`. The write number
+`origin: "observed"`, and an `idempotency_key` of the form `<state generation>:<id>:<write number>:<hash>`. The write number
 means content that changes A to B and back to A is a real change, while a retry after a lost acknowledgement replays
 and changes nothing.
 
 State is a JSON file holding the cursor and a source id to `{id, version, hash, acl, n}` map, written atomically
 (temporary file, fsync, rename). The cursor is saved only after a whole pass, so a crash re-pulls, and replays are
-idempotent.
+idempotent. One state file belongs to one connector, scope, tenant and principal. A sibling `.lock` directory
+excludes concurrent syncs. If a process dies, confirm it has stopped before removing the empty lock directory.
+A rename preserves the original record id. Reusing the vacated path allocates a separate id with a numeric suffix.
 
 Sync lag is measured per item from the source's change time (`changedAt`) to the acknowledged write. `sync` returns
 p50, p95 and max for the pass (`report.lag`) and over the last 1000 writes (`report.lagRolling`).
