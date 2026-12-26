@@ -263,7 +263,7 @@ export function renderMarkdown(memoriesJsonl: string): Map<string, string> {
     let key = `${base}.md`;
     for (let i = 2; used.has(key.toLowerCase()); i++) key = `${base}-${i}.md`;
     used.add(key.toLowerCase());
-    recs.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || String(a.observed_at).localeCompare(String(b.observed_at)) || String(a.id).localeCompare(String(b.id)));
+    recs.sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || String(a.observed_at).localeCompare(String(b.observed_at)));
     const lines = ["---", `thread: ${JSON.stringify(thread)}`, `records: ${recs.length}`, "---", ""];
     for (const r of recs) {
       const { content, ...fields } = r;

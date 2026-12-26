@@ -422,6 +422,18 @@ class L4Adaptive(unittest.TestCase):
         self.assertLessEqual(p["tokens"], 30)
         self.assertNotIn("sushi", json.dumps(p))
 
+    def test_tied_rows_follow_insertion_order_across_thread_profile_and_reflect(self):
+        rows = [dict(id=i, content=f"Archive {i}", kind="event", tenant="acme", thread="archive",
+                     seq=0, load="always", observed_at="2024-01-01T00:00:00") for i in ("z", "a", "m")]
+        self.s.import_({"memories.jsonl": "\n".join(json.dumps(row) for row in rows)}, ADMIN)
+        for records in (self.s.thread("archive", ADMIN)["memories"],
+                        self.s.neighbours("a", 1, 1, ADMIN)["memories"],
+                        self.s.profile({"budget": {"tokens": 100}}, ADMIN)["items"]):
+            self.assertEqual([r["id"] for r in records], ["z", "a", "m"])
+        job = self.s.reflect({"threads": ["archive"]}, ADMIN)
+        summary = self.s.get(job["created"], ADMIN)["memories"][0]
+        self.assertEqual(summary["derived_from"], ["z", "a", "m"])
+
     def test_export_preserves_ties_and_distinct_client_ids(self):
         self.s.remember({"memories": [ev("Archive project", id=i, thread="archive") for i in ("z", "a", "m")]}, ADMIN)
         query = {"query": "archive project", "as_of": "2030-01-01"}

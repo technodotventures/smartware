@@ -36,6 +36,10 @@ MAX_ITEMS, MAX_BUDGET = 200, 32000
 _ENGINE_ID = re.compile(r"^mem_[0-9a-f]{24}$")
 
 
+def _thread_order(memory: Memory) -> tuple[int, datetime]:
+    return memory.seq, memory.observed_at or datetime.min
+
+
 def _resource_uri(tenant: str, kind: str, value: str) -> str:
     safe = "!'()*"
     return f"smartware://{quote(tenant, safe=safe)}/{kind}/{quote(value, safe=safe)}"
@@ -258,11 +262,11 @@ class Service:
     def _can_write(self, m: Memory, pr: Principal) -> bool:
         return self.engine.can_write(m, pr)
 
-    def _view(self, pr: Principal, as_of=None, labels: tuple = ()) -> set[str]:
+    def _view(self, pr: Principal, as_of=None, labels: tuple = ()) -> list[str]:
         """Ids admissible for `pr` under the same rules as recall (§5.1, §5.2)."""
         req = RecallRequest(query="", principal=pr, tenant=pr.tenant, as_of=as_of or _clock.now(),
                             filters={"labels": labels})
-        return set(self.engine.admissible(req))
+        return self.engine.admissible(req)
 
     def _record(self, m: Memory, pr: Principal, internal: bool = False) -> dict:
         """Wire form of a record, with client-facing ids. Links to records the caller cannot read are dropped."""
@@ -671,7 +675,7 @@ class Service:
         cands = [self.engine.mem[i] for i in view if self.engine.mem[i].load == "always"]
         cands = [m for m in cands if not (subj and m.claim and m.claim.subject.lower() != subj.lower()
                                           and m.actor != subj)]
-        cands.sort(key=lambda m: (prio.get(m.kind, 9), -_clock.epoch(m.valid_from or m.observed_at), m.id))
+        cands.sort(key=lambda m: (prio.get(m.kind, 9), -_clock.epoch(m.valid_from or m.observed_at)))
         lines, used = [], 0
         for m in cands:
             n = count_tokens(m.content) + 2
@@ -707,7 +711,7 @@ class Service:
         else:
             same = sorted((self.engine.mem[i] for i in view if self.engine.mem[i].thread == m.thread
                            and self.engine.mem[i].tenant == m.tenant),
-                          key=lambda x: (x.seq, x.observed_at or datetime.min, x.id))
+                          key=_thread_order)
         idx = [x.id for x in same].index(iid)
         sel = same[max(0, idx - before): idx + after + 1]
         return {"memories": [{"id": self._out(x.tenant, x.id), "actor": x.actor, "content": x.content, "seq": x.seq}
@@ -720,7 +724,7 @@ class Service:
             raise SmartwareError("invalid_parameter", "thread is a non-empty string")
         view = self._view(principal)
         ms = sorted((self.engine.mem[i] for i in view if self.engine.mem[i].thread == thread),
-                    key=lambda x: (x.seq, x.observed_at or datetime.min, x.id))
+                    key=_thread_order)
         return {"memories": [{"id": self._out(x.tenant, x.id), "actor": x.actor, "content": x.content, "seq": x.seq}
                              for x in ms]}
 
@@ -887,7 +891,7 @@ class Service:
                 threads[m.thread].append(m)
         sysp = Principal("system", frozenset({"*"}), tenant=principal.tenant)
         for th, ms in sorted(threads.items()):
-            ms.sort(key=lambda m: (m.seq, m.id))
+            ms.sort(key=_thread_order)
             key = "reflect:" + hashlib.sha1((th + "|" + ",".join(m.id for m in ms)).encode()).hexdigest()[:16]
             if (principal.tenant, "system", key) in self._keys:
                 continue

@@ -60,6 +60,11 @@ function remapId(tenant: string, old: string): string {
   return "mem_" + createHash("sha256").update(`${tenant}\0${old}`).digest("hex").slice(0, 24);
 }
 
+// Match the index's stable thread order. Equal keys retain insertion order across stores.
+function compareThread(a: Memory, b: Memory): number {
+  return a.seq - b.seq || (a.observed_at ?? MIN_TIME) - (b.observed_at ?? MIN_TIME);
+}
+
 function resourceUri(tenant: string, kind: string, id: string): string {
   return `smartware://${encodeURIComponent(tenant)}/${kind}/${encodeURIComponent(id)}`;
 }
@@ -1086,7 +1091,7 @@ export class Service {
       let cands = [...view].map((i) => this.engine.mem.get(i)!).filter((m) => m.load === "always");
       cands = cands.filter((m) => !(subj && m.claim && m.claim.subject.toLowerCase() !== subj.toLowerCase() && m.actor !== subj));
       const key = (m: Memory) => [prio[m.kind] ?? 9, -epochSeconds(m.valid_from ?? m.observed_at ?? 0)] as const;
-      cands.sort((a, c) => key(a)[0] - key(c)[0] || key(a)[1] - key(c)[1] || pyCmp(a.id, c.id));
+      cands.sort((a, c) => key(a)[0] - key(c)[0] || key(a)[1] - key(c)[1]);
       const lines: Json[] = [];
       let used = 0;
       for (const m of cands) {
@@ -1129,7 +1134,7 @@ export class Service {
 
   private threadSorted(view: Set<string>, thread: string, tenant: string): Memory[] {
     return [...view].map((i) => this.engine.mem.get(i)!).filter((x) => x.thread === thread && x.tenant === tenant)
-      .sort((x, y) => x.seq - y.seq || (x.observed_at ?? MIN_TIME) - (y.observed_at ?? MIN_TIME) || pyCmp(x.id, y.id));
+      .sort(compareThread);
   }
 
   /** Admissible units of one thread in order (spec §8.2 /threads/{thread}/neighbours). */
@@ -1377,7 +1382,7 @@ export class Service {
       }
       const sysp = new Principal("system", ["*"], pr.tenant);
       for (const th of [...threads.keys()].sort(pyCmp)) {
-        const ms = threads.get(th)!.sort((a, b) => a.seq - b.seq || pyCmp(a.id, b.id));
+        const ms = threads.get(th)!.sort(compareThread);
         const key = "reflect:" + createHash("sha1").update(th + "|" + ms.map((m) => m.id).join(",")).digest("hex").slice(0, 16);
         if (this.keys.has(`${pr.tenant}\0system\0${key}`)) continue;
         let acl: Set<string> | null = null;
