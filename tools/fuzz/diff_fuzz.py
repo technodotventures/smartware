@@ -163,6 +163,7 @@ def canon_lists(verb, v):
     if verb == "forget" and isinstance(v.get("affected"), list):
         v["affected"] = sorted(v["affected"])
     if verb == "export":
+        v["manifest"]["tombstones"].sort(key=lambda row: row["id"])
         v["memories.jsonl"] = sorted(json.dumps(json.loads(l), sort_keys=True) for l in v["memories.jsonl"].split("\n") if l.strip()) if isinstance(v["memories.jsonl"], str) else v["memories.jsonl"]
         v["edges.jsonl"] = sorted(json.dumps(json.loads(l), sort_keys=True) for l in v["edges.jsonl"].split("\n") if l.strip()) if isinstance(v["edges.jsonl"], str) else v["edges.jsonl"]
     return v
@@ -231,6 +232,14 @@ for seed in range(SEED0, SEED0 + N_SEEDS):
         register(TS, verb, r_ts.get("ok"))
         total += 1
         hist.append((step, verb, json.dumps(a)[:300], list(r_py)[0], list(r_ts)[0]))
+        # Each engine orders tombstones by its own random IDs. Check that order before mapping
+        # IDs to shared labels, then compare every field in the shared order.
+        if verb == "export":
+            for result in (r_py, r_ts):
+                if "ok" in result:
+                    ids = [row["id"] for row in result["ok"]["manifest"]["tombstones"]]
+                    if ids != sorted(ids):
+                        raise AssertionError(f"unordered tombstones at seed={seed} step={step}")
         A = canon_lists(verb, PY.norm(r_py.get("ok"))) if "ok" in r_py else r_py
         B = canon_lists(verb, TS.norm(r_ts.get("ok"))) if "ok" in r_ts else r_ts
         d = first_diff(A, B)

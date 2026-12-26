@@ -1,4 +1,4 @@
-// Shared helpers for the audit repros and fuzzers.
+// Storage fixtures shared by the persistence fuzzer and its operation generator.
 import { Service, SqliteStore, PgStore, Principal, HashingEncoder, chooseRanker } from "../../packages/core/dist/index.js";
 import { randomBytes } from "node:crypto";
 
@@ -8,9 +8,9 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-export { Service, SqliteStore, Principal, HashingEncoder };
-export const enc = new HashingEncoder();
-export const params = chooseRanker("auto", enc.name).params;
+export { Principal };
+const enc = new HashingEncoder();
+const params = chooseRanker("auto", enc.name).params;
 
 export function tmpdb(tag = "db") {
   if (PG) return `pg:fuzz_${tag.replace(/[^a-z0-9_]/gi, "").toLowerCase()}_${randomBytes(4).toString("hex")}`;
@@ -32,19 +32,7 @@ export function open(path, opts = {}) {
   return new Service(enc, { params, store: storeFor(path), secretScan: false, ...opts });
 }
 
-export const P = (id, groups = [], tenant = "t1") => new Principal(id, groups, tenant);
 export const star = (tenant) => new Principal("root", ["*"], tenant);
-export const auditor = (tenant) => new Principal("aud", ["auditor", "*"], tenant);
-
-export async function attempt(fn) {
-  try {
-    const r = await fn();
-    if (r && typeof r === "object") delete r.request_id;
-    return { ok: r };
-  } catch (e) {
-    return { err: e.code ?? String(e) , msg: e.message };
-  }
-}
 
 const TABLES = ["meta", "memories", "claims", "dedup", "idem", "blocked", "edges", "tombstones", "changes", "audit", "jobs", "feedback", "counters"];
 

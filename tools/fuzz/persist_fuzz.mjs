@@ -5,7 +5,6 @@
 import { open, tmpdb, star, dumpStore, Principal } from "./lib.mjs";
 import { makeGen, TENANTS, QUERIES, AS_OF } from "./gen.mjs";
 
-globalThis.SORT_TOMBS = process.env.SORT_TOMBS === "1";
 const [nSeeds = 20, nSteps = 150, every = 1, seed0 = 1] = process.argv.slice(2).map(Number);
 const canon = (v) => Array.isArray(v) ? v.map(canon) : v && typeof v === "object" ? Object.fromEntries(Object.keys(v).sort().map((k) => [k, canon(v[k])])) : v;
 const safe = async (f) => { try { return await f(); } catch (e) { return { ERROR: e.code ?? String(e).slice(0, 200) }; } };
@@ -20,7 +19,6 @@ async function observe(s) {
     const root = star(t), aud = new Principal("aud", ["auditor"], t), alice = new Principal("alice", [], t);
     const ex = strip(await s.export(root));
     ex["edges.jsonl"] = ex["edges.jsonl"].split("\n").sort().join("\n"); // order checked separately
-    if (globalThis.SORT_TOMBS) ex.manifest.tombstones = ex.manifest.tombstones.map((x) => JSON.stringify(canon(x))).sort(); // order checked separately
     out[t + ":export"] = ex;
     for (const q of QUERIES.slice(0, 3)) for (const asOf of AS_OF.slice(0, 2)) for (const who of [root, alice]) {
       const r = strip(await s.recall({ query: q, as_of: asOf, include: { history: true } }, who));
@@ -63,6 +61,7 @@ function diff(a, b, path = "") {
 }
 
 let failures = 0;
+const stats = {};
 const seen = new Map();
 for (let seed = seed0; seed < seed0 + nSeeds; seed++) {
   const db = tmpdb("p" + seed);
@@ -78,8 +77,10 @@ for (let seed = seed0; seed < seed0 + nSeeds; seed++) {
     let res;
     try { res = { ok: await call(live, op, state) }; } catch (e) { res = { err: e.code ?? "CRASH:" + String(e?.stack ?? e).slice(0, 400) }; }
     log.push({ step, op, res: res.err ?? "ok" });
-    globalThis.STATS ??= {}; const sk = op.verb + ":" + (res.err ?? "ok"); globalThis.STATS[sk] = (globalThis.STATS[sk] ?? 0) + 1;
+    const key = op.verb + ":" + (res.err ?? "ok");
+    stats[key] = (stats[key] ?? 0) + 1;
     if (res.err && String(res.err).startsWith("CRASH")) {
+      failures++;
       const k = "crash:" + op.verb + ":" + String(res.err).split("\n")[0];
       if (!seen.has(k)) { seen.set(k, { seed, step, op, err: res.err }); console.log("CRASH", seed, step, JSON.stringify(op), res.err); }
     }
@@ -111,8 +112,6 @@ for (let seed = seed0; seed < seed0 + nSeeds; seed++) {
   }
   await live.close();
 }
-const stats = {};
-for (const [k, v] of Object.entries(globalThis.STATS ?? {})) stats[k] = v;
 console.log(JSON.stringify(stats));
 console.log(`\ndone: seeds=${nSeeds} steps=${nSteps} failing checks=${failures} distinct=${seen.size}`);
 process.exitCode = failures ? 1 : 0;
