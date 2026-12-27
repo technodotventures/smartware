@@ -119,6 +119,8 @@ export class PgConnection {
   private chain: Promise<unknown> = Promise.resolve();
   private dead: Error | null = null;
   readonly params = new Map<string, string>();
+  /** Told about each notice while set (VACUUM reports what it could not remove this way). */
+  onNotice: ((fields: Record<string, string>) => void) | null = null;
 
   constructor(readonly cfg: PgConfig) {}
 
@@ -209,7 +211,8 @@ export class PgConnection {
       if (this.buf.length < len + 1) this.join();
       const m = { type: String.fromCharCode(this.buf[0]!), body: this.buf.subarray(5, len + 1) };
       this.buf = this.buf.subarray(len + 1);
-      if (m.type === "N" || m.type === "A") continue; // notices and notifications are not used
+      if (m.type === "N") { this.onNotice?.(errorFields(m.body)); continue; }
+      if (m.type === "A") continue; // notifications are not used
       if (m.type === "S") { const [k, v] = cstrings(m.body); this.params.set(k!, v!); continue; }
       const w = this.waiters.shift();
       if (w) w(m); else this.queue.push(m);

@@ -1087,10 +1087,28 @@ export class Engine {
     const items = this.pack(ranked, final, chans, req, qterms, mask, feats, fidx, now);
     let cov: number;
     if (p.ranker === "linear" || p.ranker === "gbdt") cov = ranked.length ? final.get(ranked[0]!)! : 0;
-    else cov = Math.min(1.0, (ranked.length ? final.get(ranked[0]!)! : 0) / (1 + p.f_cover + p.f_actor + p.f_role));
+    else cov = this.evidence(cand, qterms, mask, adm.length, ud);
     if (ti.window) notes.push(`time:${isoDate(ti.window[0])}..${isoDate(ti.window[1])}`);
     return { items, tokens: items.reduce((a, i) => a + i.tokens, 0), budget: req.budget_tokens,
       coverage: pyRound(cov, 3), snapshot: this.snapshot(tenant), notes };
+  }
+
+  /** Coverage for the rank-fusion ranker, whose scores only order the candidates: the best one always scores the same,
+   * however poor. This asks instead how much of the question one record accounts for, weighing each word by how rare it
+   * is among the admissible records. An encoder that matches by meaning may vouch for a record with its cosine. */
+  private evidence(cand: number[], qterms: string[], mask: Mask, nadm: number, cosine: Float64Array): number {
+    const P = this.P;
+    const weights = qterms.map((t) => { const d = P.bm.df(t, mask); return Math.log(1 + (nadm - d + 0.5) / (d + 0.5)); });
+    let total = 0, best = 0;
+    for (const w of weights) total += w;
+    const byMeaning = !this.enc.name.startsWith("hashing");
+    for (const k of cand) {
+      let hit = 0;
+      qterms.forEach((t, i) => { if (P.unitTerms[k]!.has(t)) hit += weights[i]!; });
+      if (total > 0) best = Math.max(best, hit / total);
+      if (byMeaning) best = Math.max(best, cosine[k]!);
+    }
+    return Math.min(1, best);
   }
 
   private multOf(k: number): Map<string, number> {

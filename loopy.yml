@@ -32,6 +32,11 @@ sources:
   - id: audit
     adapter: files
     with: { path: .loopy/signals/ }
+  # Releases and changes in open-source memory projects, as experiments of our own. Links and licences
+  # only: it never reads another project's code. A person runs it for now; see its README.
+  - id: oss-memory
+    adapter: oss-memory                 # .loopy/adapters/oss-memory/
+    with: { watch: .loopy/adapters/oss-memory/watch.json }
 
 targets:
   # The engines and their rankers. A change to recall has to land in BOTH engines: the
@@ -57,6 +62,8 @@ targets:
     - results/TEST_RUNS.log
     - results/raw/**
     - results/summary.json
+    - docs/**                           # includes the promises in docs/COMPATIBILITY.md
+    - .loopy/adapters/**                # what the loop listens to, and how it treats it
 
 evaluators:
   # TODO(human): confirm the evaluators and gates below. They define "better" for Smartware.
@@ -112,6 +119,13 @@ evaluators:
   # engine, generated schemas, the release gate, and the conformance doctor reaching L4.
   - id: repo-ci
     run: bun test && bun run test:py && bun tools/gen-schemas.mjs --check && bun tools/release-check.mjs && bun packages/server/bin/smartware.js doctor --self
+    required: true
+  # Required: what the products built on Smartware rely on, exercised the way they use it. A hosted
+  # product over HTTP (sign-in, versions, purge, list, recall, access groups), a local app in its own
+  # process, and finding a note the moment it is saved. repo-ci runs these too; they are named here
+  # so a verdict says "this breaks a consumer" rather than "a test failed".
+  - id: consumers
+    run: bun test tests/consumers
     required: true
   # Sealed: the same recall on the TEST split, once a cycle at report time, never shown to agents.
   # TODO(human): the test split has already been scored many times (results/TEST_RUNS.log),

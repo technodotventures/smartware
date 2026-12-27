@@ -1,0 +1,65 @@
+SUGGESTED FIX. NOT REVIEWED OR RELEASED.
+
+Saving several notes at once with an operation_id gave them all the same place in the hash chain, which broke it.
+OBSERVE chose the place, then awaited a test hook that is normally absent. That pause let the next save choose the same place.
+The new test fails without the fix (1 place for 20 saves) and passes with it.
+
+It fixes saves within one process. It does not cover two processes writing to one folder, or repair chains already broken.
+It is separate from the erase trial. Either patch can be applied first.
+
+Applies to: v0.8.1, commit e0e1f1863ceaf6544629ed56b862be36ba9cf2d0, of github.com/technodotventures/smartware-legacy
+Try it:     git apply save-at-once-on-0.8.fix.patch && npm ci && npx tsc && npx vitest run
+
+diff --git a/src/protocol/observe.ts b/src/protocol/observe.ts
+index 37dee7e..72e56a0 100644
+--- a/src/protocol/observe.ts
++++ b/src/protocol/observe.ts
+@@ -366,7 +366,8 @@ export async function handleObserve(
+     : null;
+   if (intent && opsDir) {
+     persistOperationIntent(opsDir, intent, true);
+-    await commitHooks?.afterIntent?.(intent);
++    // Awaiting a missing hook still lets another save run, and it would take the same sequence.
++    if (commitHooks?.afterIntent) await commitHooks.afterIntent(intent);
+   }
+   appendObservation(evidenceDir, withIntegrity);
+   layer0.insertOrSkip(withIntegrity);
+diff --git a/test/protocol/observe.test.ts b/test/protocol/observe.test.ts
+index 1a15e81..be8b93d 100644
+--- a/test/protocol/observe.test.ts
++++ b/test/protocol/observe.test.ts
+@@ -7,6 +7,8 @@ import os from 'os';
+ import { ulid } from 'ulid';
+ import { Layer0Index } from '../../src/layer0/index.js';
+ import { handleObserve } from '../../src/protocol/observe.js';
++import { readAll } from '../../src/layer0/log.js';
++import { verifyChain } from '../../src/layer0/integrity.js';
+ import type { SmartwareConfig } from '../../src/config.js';
+ import { saveConfig } from '../../src/config.js';
+ import { ProtocolError } from '../../src/auth/middleware.js';
+@@ -43,6 +45,25 @@ afterEach(() => {
+ });
+ 
+ describe('handleObserve', () => {
++  it('gives every record its own place in the chain when saves with an operation_id overlap', async () => {
++    const saved = await Promise.all(Array.from({ length: 20 }, (_, i) => handleObserve(
++      {
++        actor: { type: 'person', id: 'user:owner', display_name: 'Owner' },
++        type: 'message',
++        content: { format: 'text/plain', body: `Overlapping save ${i}` },
++        scope: 'personal',
++        operation_id: `op_${ulid()}`,
++      },
++      evidenceDir,
++      layer0,
++      { ...config, owner_id: 'user:owner' },
++      undefined,
++      path.join(tmpDir, 'operations'),
++    )));
++    expect(new Set(saved.map(result => result.sequence)).size).toBe(20);
++    expect(verifyChain([...readAll(evidenceDir)]).valid).toBe(true);
++  });
++
+   it('owner can observe to personal scope', async () => {
+     const result = await handleObserve(
+       {
