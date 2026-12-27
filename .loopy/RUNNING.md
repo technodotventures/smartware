@@ -27,6 +27,8 @@ passes. `consumers` is required too: it uses Smartware the way real products do 
 so a change that would break one is reverted however much recall it gains. A gain above 2 points, or any change to a ranker's data,
 waits for a person.
 
+[GATE-PROOF.md](GATE-PROOF.md) shows the gate keeping a good change and refusing broken ones.
+
 ## Learn from other projects
 
 ```bash
