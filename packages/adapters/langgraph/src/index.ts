@@ -89,20 +89,13 @@ export class SmartwareStore implements BaseStore {
     return { value: kv.value, key: kv.key, namespace: [...kv.namespace], createdAt: t(m.observed_at), updatedAt: new Date(kv.updated_at) };
   }
 
-  private async record(ns: string[], key: string): Promise<Memory | null> {
-    try {
-      const m = await this.client.advanced.get(await this.idOf(ns, key));
-      return this.kv(m) ? m : null;
-    } catch (e) {
-      if (e instanceof SmartwareError && e.code === "not_found") return null;
-      throw e;
-    }
-  }
-
   // ------------------------------------------------------------ BaseStore
   async get(namespace: string[], key: string): Promise<Item | null> {
-    const m = await this.record(this.checkNs(namespace, false), key);
-    return m ? SmartwareStore.item(m, this.kv(m)!) : null;
+    const ns = this.checkNs(namespace, false);
+    const m = await this.client.advanced.getOptional(await this.idOf(ns, key));
+    if (!m) return null;
+    const kv = this.kv(m);
+    return kv && kv.key === key && m.scope === this.scopeOf(ns) ? SmartwareStore.item(m, kv) : null;
   }
 
   async put(namespace: string[], key: string, value: Record<string, any> | null, index?: false | string[]): Promise<void> {
@@ -117,17 +110,12 @@ export class SmartwareStore implements BaseStore {
       meta: { kv: { namespace: ns, key, value, updated_at: new Date().toISOString() } satisfies KvMeta },
       ...(this.config.audience === "tenant" ? {} : { readers: [`principal:${(await this.client.me()).id}`] }),
     };
-    const audience = this.config.audience === "tenant" ? { audience: "tenant" as const } : {};
+    const opts = { audience: this.config.audience, allowReingest: true, idempotencyKey: `lg:${globalThis.crypto.randomUUID()}` };
     for (let attempt = 0; ; attempt++) {
-      let existing: Memory | null = null;
+      const existing = await this.client.advanced.getOptional(id);
       try {
-        existing = await this.client.advanced.get(id);
-      } catch (e) {
-        if (!(e instanceof SmartwareError && e.code === "not_found")) throw e;
-      }
-      try {
-        if (existing) await this.client.remember(input, { mode: "upsert", ifVersion: existing.version, allowReingest: true, ...audience });
-        else await this.client.remember(input, { allowReingest: true, ...audience });
+        if (existing) await this.client.remember(input, { ...opts, mode: "upsert", ifVersion: existing.version });
+        else await this.client.remember(input, opts);
         return;
       } catch (e) {
         // a concurrent put won the race: read again and retry against the new version

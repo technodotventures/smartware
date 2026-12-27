@@ -59,6 +59,9 @@ test("fail-closed default audience: others cannot recall a write until it is sha
   assert.match(texts(await bob.recall("office wifi network name")), /Kestrel Guest/);
   // readers: null is never a silent default
   await assert.rejects(alice.remember({ content: "x", readers: null }), (e) => e.code === "invalid_parameter");
+  const inherited = Object.assign(Object.create({ readers: ["public"] }), { content: "Private notes from the flight" });
+  const own = await alice.remember(inherited);
+  assert.deepEqual((await alice.advanced.get(own.ids[0])).readers, ["principal:alice"]);
   // explicit readers are kept as given
   const g = await alice.remember({ content: "Sales offsite is in Byron Bay", readers: ["group:sales"] });
   assert.deepEqual((await alice.advanced.get(g.ids[0])).readers, ["group:sales"]);
@@ -73,6 +76,9 @@ test("procedures default to drafts that need approval", async () => {
   assert.ok((await alice.profile({ budgetTokens: 200 })).items.some((i) => i.id === w.ids[0]));
   await assert.rejects(alice.remember([{ content: "a", kind: "procedure" }, { content: "b" }]), (e) => e.code === "invalid_parameter");
   await assert.rejects(alice.profile({}), (e) => e.code === "invalid_parameter");
+  for (const budgetTokens of [0, 100.5, Infinity]) {
+    await assert.rejects(alice.profile({ budgetTokens }), (e) => e.code === "invalid_parameter" && e.status === 0);
+  }
 });
 
 test("run() pins as_of once and replays writes idempotently", async () => {
@@ -104,6 +110,11 @@ test("run() pins as_of once and replays writes idempotently", async () => {
   const n = await replay.remember("after explicit");
   assert.notDeepEqual(e.ids, n.ids);
   assert.equal(rec.calls.at(-1).body.idempotency_key, "run:r-42:11");
+  await replay.remember("numeric string", { step: "12" });
+  assert.equal(replay.nextKey, "run:r-42:13");
+  assert.equal((await replay.remember("after numeric string")).replayed, false);
+  assert.throws(() => c.run({ runId: "" }), SmartwareError);
+  assert.throws(() => replay.remember("invalid step", { step: Infinity }), SmartwareError);
 });
 
 test("retries never repeat a non-idempotent write, and do retry reads and keyed writes", async () => {
@@ -144,6 +155,19 @@ test("retries never repeat a non-idempotent write, and do retry reads and keyed 
   // and give up after the configured attempts
   limited = 5;
   await assert.rejects(c3.recall("unkeyed write"), (e) => e.code === "rate_limited" && e.status === 429);
+});
+
+test("a Retry-After beyond the delay cap returns the original error without retrying early", async () => {
+  let attempts = 0;
+  const client = new SmartwareClient({
+    url: srv.url, token: srv.tokens.alice, tenant: "acme", maxRetryDelayMs: 1,
+    fetch: async () => {
+      attempts++;
+      return Response.json({ error: { code: "rate_limited", message: "wait" } }, { status: 429, headers: { "Retry-After": "100" } });
+    },
+  });
+  await assert.rejects(client.recall("query"), (e) => e.code === "rate_limited" && e.status === 429);
+  assert.equal(attempts, 1);
 });
 
 test("typed errors carry code, status and details", async () => {
@@ -294,6 +318,8 @@ test("getToken is called per request and tokens never appear in errors", async (
   const leaky = new SmartwareClient({ url: "http://127.0.0.1:1", tenant: "acme", token: "smartware_supersecret", retries: 0, onDegraded: quiet });
   await assert.rejects(leaky.recall("x"), (e) => e.code === "network" && !String(e.message).includes("supersecret") && !JSON.stringify(e).includes("supersecret"));
   assert.throws(() => new SmartwareClient({ url: srv.url }), (e) => e.code === "invalid_parameter");
+  const failed = new SmartwareClient({ url: srv.url, getToken: () => { throw new Error("supersecret"); } });
+  await assert.rejects(failed.me(), (e) => e.code === "unauthorized" && !String(e).includes("supersecret"));
 });
 
 test("coarse as_of means the end of the stated period", async () => {
@@ -325,7 +351,8 @@ test("broken response streams and gateway timeouts retry only safe requests", as
 
 test("invalid client settings and path segments never reach fetch", async () => {
   const opts = { url: srv.url, tenant: "acme", token: "t" };
-  for (const invalid of [{ retries: Infinity }, { timeoutMs: -1 }, { url: "https://user:pass@example.com" }]) {
+  for (const invalid of [{ retries: Infinity }, { timeoutMs: -1 }, { url: "https://user:pass@example.com" },
+    { url: srv.url + "#" }, { url: srv.url + "?" }]) {
     assert.throws(() => new SmartwareClient({ ...opts, ...invalid }), SmartwareError);
   }
   const client = new SmartwareClient(opts);
@@ -340,4 +367,25 @@ test("cancelling a change feed stops the current page immediately", async () => 
   assert.equal((await feed.next()).done, false);
   controller.abort();
   assert.equal((await feed.next()).done, true);
+});
+
+test("change feeds cancel in-flight requests without retrying or rewinding", async () => {
+  let calls = 0;
+  let requestSignal;
+  const controller = new AbortController();
+  const client = new SmartwareClient({ url: srv.url, tenant: "acme", token: "t", timeoutMs: 500,
+    fetch: async (_url, { signal }) => {
+      calls++;
+      if (calls === 1) return Response.json({ changes: [], cursor: 1 });
+      requestSignal = signal;
+      controller.abort();
+      signal.throwIfAborted();
+      throw new Error("expected an aborted fetch");
+    } });
+  assert.equal((await client.advanced.changes({ cursor: 2 }).next()).done, true);
+  assert.equal(calls, 1);
+  const feed = client.advanced.changes({ signal: controller.signal });
+  assert.equal((await feed.next()).done, true);
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(calls, 2);
 });

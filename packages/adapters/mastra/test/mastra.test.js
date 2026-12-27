@@ -27,6 +27,9 @@ test("mastraTools validates direct inputs through Zod 4 or JSON Schema", async (
 test("processors: recall into a system message before, record the turn after", async () => {
   await alice.remember("The Studio OS deploy window is Thursday 10pm Sydney time");
   const { input, output } = memoryProcessors(alice, { resourceScope: "users" });
+  assert.deepEqual(await input.processInput({ messages: [] }), []);
+  await assert.rejects(input.processInput({ messages: [{ role: "user", content: "query" }] }), /resourceId/);
+  await assert.rejects(output.processOutputResult({ messages: [{ role: "assistant", content: "reply" }] }), /resourceId/);
   assert.equal(input.id, "memory-recall");
   assert.equal(output.id, "memory-record");
   const user = { id: "m1", role: "user", threadId: "t-mastra", resourceId: "u_77", createdAt: new Date(),

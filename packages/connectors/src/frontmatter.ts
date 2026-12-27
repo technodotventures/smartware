@@ -21,12 +21,17 @@ const KEY = /^([A-Za-z_][A-Za-z0-9_.-]*)\s*:(?:\s+(.*))?$/;
 // Unsupported metadata can be ignored. A missed reader declaration can expose a note to a wider folder default.
 const READER_LINE = /^[ \t]*['"]?(?:smartware_)?readers['"]?[ \t]*:/im;
 
-function unquote(s: string): string {
+function unquote(s: string, readers = false): string {
   const t = s.trim();
   if (t.length >= 2 && t.startsWith('"') && t.endsWith('"')) {
-    try { return String(JSON.parse(t)); } catch { return t.slice(1, -1); }
+    try { return String(JSON.parse(t)); }
+    catch {
+      if (readers) throw new Error("invalid quoted frontmatter readers entry");
+      return t.slice(1, -1);
+    }
   }
   if (t.length >= 2 && t.startsWith("'") && t.endsWith("'")) return t.slice(1, -1).replace(/''/g, "'");
+  if (readers && /^['"]/.test(t)) throw new Error("unterminated quote in frontmatter readers");
   return t;
 }
 
@@ -39,14 +44,15 @@ function splitList(inner: string, readers: boolean): string[] {
     if (q) {
       cur += ch;
       if (ch === "\\" && q === '"' && i + 1 < inner.length) { cur += inner[++i]; continue; }
+      if (ch === "'" && q === "'" && inner[i + 1] === "'") { cur += inner[++i]; continue; }
       if (ch === q) q = null;
-    } else if (ch === '"' || ch === "'") { q = ch; cur += ch; }
+    } else if ((ch === '"' || ch === "'") && !cur.trim()) { q = ch; cur += ch; }
     else if (ch === ",") { out.push(cur); cur = ""; }
     else cur += ch;
   }
   if (readers && q) throw new Error("unterminated quote in frontmatter readers");
   if (cur.trim() || out.length) out.push(cur);
-  return out.map(unquote).filter((x) => x !== "");
+  return out.map((s) => unquote(s, readers)).filter((x) => x !== "");
 }
 
 /** Ignore comments outside quoted strings, including quotes in inline lists. */
@@ -76,10 +82,11 @@ export function parseValue(raw: string | undefined, readers = false): FrontValue
   if (v === "" || v === "~" || v === "null") return null;
   if (v.startsWith("[") && v.endsWith("]")) return splitList(v.slice(1, -1), readers);
   if (readers && (v.startsWith("[") || v.endsWith("]"))) throw new Error("malformed frontmatter readers list");
+  if (readers && v.includes(",")) return splitList(v, true);
   if (v === "true") return true;
   if (v === "false") return false;
   if (/^-?\d+(\.\d+)?$/.test(v) && v.length < 16) return Number(v);
-  return unquote(v);
+  return unquote(v, readers);
 }
 
 export function parseNote(text: string): ParsedNote {
@@ -112,7 +119,9 @@ export function parseNote(text: string): ParsedNote {
     // a block list ("key:" then "  - a" lines) is common enough to support as a list of strings
     if (val === null) {
       const items: string[] = [];
-      while (i + 1 < lines.length && /^\s+-\s+/.test(lines[i + 1]!)) items.push(unquote(stripComment(lines[++i]!.replace(/^\s+-\s+/, ""))));
+      while (i + 1 < lines.length && /^\s+-\s+/.test(lines[i + 1]!)) {
+        items.push(unquote(stripComment(lines[++i]!.replace(/^\s+-\s+/, "")), readers));
+      }
       if (items.length) val = items;
     }
     fm[key] = val;

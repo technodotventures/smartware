@@ -82,17 +82,13 @@ import uuid
 
 import numpy as np
 
+from bench.data import as_utc
 from bench.system import Item, System
 
 NAMESPACE_ROOT = "memories"          # default namespace ("memories", "{langgraph_user_id}")
 DEFAULT_LIMIT = 10                   # BaseStore.search / search_memory tool default (used only if k is None)
 QUERY_LIMIT = 5                      # create_memory_store_manager(query_limit=5)
 DEDUPE_SIM = 0.95                    # approximation constant for the optional dedupe stand-in
-
-
-def _iso(ts) -> str:
-    # LangGraph stores timezone-aware UTC datetimes; Item.dict() serialises them with isoformat().
-    return ts.isoformat() + "+00:00" if ts.tzinfo is None else ts.isoformat()
 
 
 class LangMem(System):
@@ -159,7 +155,7 @@ class LangMem(System):
         for run in self._units(corpus):
             text = f"{run[0].speaker}: " + "\n".join(t.text for t in run)
             value = {"kind": "Memory", "content": {"content": text}}
-            ts = _iso(run[-1].ts)
+            ts = as_utc(run[-1].ts).isoformat()
             v = enc.embed(self._index_text(value, text))
             rec = dict(key=str(uuid.uuid5(uuid.NAMESPACE_URL, "|".join(t.id for t in run))), value=value,
                        created_at=ts, updated_at=ts, turn_ids=[t.id for t in run], speaker=run[0].speaker)

@@ -54,6 +54,8 @@ class LettaImportTests(ServerTestCase):
         before = len(list(self.alice.advanced.changes()))
         again = import_af(FIXTURE, self.alice)
         self.assertEqual(again["agents"][0]["profile_ids"], a["profile_ids"])
+        self.assertEqual(a["deduplicated"], 0)
+        self.assertEqual(again["agents"][0]["deduplicated"], 9)
         self.assertEqual(len(list(self.alice.advanced.changes())), before)
 
         # fail closed: another principal in the tenant sees none of it
@@ -84,6 +86,35 @@ class LettaImportTests(ServerTestCase):
     def test_rejects_non_agent_files(self) -> None:
         with self.assertRaises(ValueError):
             import_af({"hello": "world"}, self.alice)
+        for batch_size in [0, -1, 0.5, True]:
+            with self.assertRaises(ValueError):
+                import_af(FIXTURE, self.alice, batch_size=batch_size)
+
+    def test_missing_ids_do_not_link_unassigned_passages_or_blocks(self) -> None:
+        data = {
+            "agents": [{"name": "first", "block_ids": [None]}, {"name": "second", "id": None},
+                       {"name": "third", "id": "agent-3"}],
+            "blocks": [{"value": "unassigned block"}],
+            "passages": [{"text": "unassigned"}, {"text": "missing", "agent_id": None},
+                         {"text": "assigned to the third agent", "agent_id": "agent-3"}],
+        }
+        first, second, third = import_af(data, self.alice)["agents"]
+        self.assertEqual(first["profile_ids"], [])
+        self.assertEqual(first["document_ids"], [])
+        self.assertEqual(second["document_ids"], [])
+        self.assertEqual(len(third["document_ids"]), 1)
+        self.assertEqual(self.alice.advanced.get(third["document_ids"][0]).content, "assigned to the third agent")
+
+    def test_messages_preserve_all_replies_and_respect_each_requested_audience(self) -> None:
+        calls = [{"function": {"name": "send_message", "arguments": arg}} for arg in
+                 ('{"message":"First reply"}', '[]', None, {"message": "Second reply"})]
+        data = {"messages": [{"role": "assistant", "content": "internal", "tool_calls": calls}]}
+        private = import_af(data, self.alice)["agents"][0]["event_ids"]
+        self.assertEqual(self.alice.advanced.get(private[0]).content, "First reply\nSecond reply")
+        shared = import_af(data, self.alice, audience="tenant")["agents"][0]["event_ids"]
+        self.assertNotEqual(shared, private)
+        self.assertEqual(self.client("bob").advanced.get_many(private + shared)[0].id, shared[0])
+        self.assertEqual(import_af(data, self.alice, audience="tenant")["agents"][0]["event_ids"], shared)
 
 
 if __name__ == "__main__":

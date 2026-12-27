@@ -9,6 +9,7 @@ export const KINDS = ["event", "document", "fact", "preference", "procedure", "o
   "entity"] as const;
 export const ORIGINS = ["observed", "extracted", "inferred", "human", "imported", "seed"] as const;
 export const STATUSES = ["active", "superseded", "retracted", "draft", "expired"] as const;
+export const LOADS = ["always", "on_scope", "on_query"] as const;
 export const TOKEN_NAMESPACES = ["group", "channel", "role", "label", "team", "org"] as const;
 
 export function newId(): string {
@@ -216,6 +217,8 @@ export interface RecallRequest {
   filters: {
     labels?: string[]; drafts?: boolean; granularity?: string; neighbours?: number;
     quotas?: Record<string, number>; prefer?: string[]; load?: string[];
+    /** Already packed as standing context. Still eligible for ranking, never charged or emitted twice. */
+    standingIds?: ReadonlySet<string>;
   };
 }
 

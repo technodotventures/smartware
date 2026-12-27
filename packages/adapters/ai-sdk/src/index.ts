@@ -107,7 +107,8 @@ export function memoryMiddleware(client: MemoryApi, opts: MiddlewareOptions = {}
     },
     async wrapGenerate({ doGenerate, params }) {
       const result = await doGenerate();
-      const reply = opts.recordReply && result.finishReason?.unified !== "error"
+      if (result.finishReason?.unified === "error") return result;
+      const reply = opts.recordReply
         ? result.content.filter((part: { type: string }) => part.type === "text").map((part: { text: string }) => part.text).join("") : "";
       await record(params, reply);
       return result;
@@ -169,7 +170,7 @@ export type ClaudeToolFn<T> = (name: string, description: string, shape: Record<
   handler: (args: any, extra?: unknown) => Promise<{ content: Array<{ type: "text"; text: string }>; isError?: boolean }>) => T;
 
 /** Memory tools for the Claude Agent SDK: pass its tool() function and Zod in, then hand the result to
- * createSdkMcpServer({ name: "memory", version: "0.2.0", tools }). Errors come back as tool results with
+ * createSdkMcpServer({ name: "memory", version: "2.0.0", tools }). Errors come back as tool results with
  * isError, so the model can read them. */
 export function claudeAgentTools<T>(client: MemoryApi, tool: ClaudeToolFn<T>, z: ZodLike, opts: ToolOptions = {}): T[] {
   return (Object.values(createMemoryTools(client, opts)) as MemoryTool[]).map((t) => tool(t.name, t.description, toZodShape(t.inputSchema, z),
@@ -192,7 +193,9 @@ export function claudeAgentHooks(client: MemoryApi, opts: HookOptions = {}) {
     const prompt = typeof input?.prompt === "string" ? input.prompt : "";
     if (!prompt.trim()) return {};
     const msgs = [{ role: "user", content: prompt }];
-    const [context] = await Promise.all([hooks.before(msgs), opts.recordUser === false ? null : hooks.after(msgs)]);
+    // A prompt must not become evidence for itself while recall is still in flight.
+    const context = await hooks.before(msgs);
+    if (opts.recordUser !== false) await hooks.after(msgs);
     return context ? { hookSpecificOutput: { hookEventName: "UserPromptSubmit" as const, additionalContext: context } } : {};
   };
   return { UserPromptSubmit: [{ hooks: [onPrompt] }] };

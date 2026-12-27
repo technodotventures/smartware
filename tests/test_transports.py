@@ -64,13 +64,30 @@ class HTTPBinding(unittest.TestCase):
                 f.write(original)
         self.assertEqual(self.call("GET", "/v1/whoami", "tok_a")[0], 200)
 
+    def test_query_validation(self):
+        for path, expected in [
+            ("whoami?principal=admin", "unsupported_parameter"),
+            ("acme/changes?cursor=", "invalid_parameter"),
+            ("acme/changes?cursor=0&cursor=1", "invalid_parameter"),
+            ("acme/changes?cursor=9007199254740992", "invalid_parameter"),
+            ("acme/changes?before=1", "unsupported_parameter"),
+            ("acme/memories/%FF", "invalid_parameter"),
+        ]:
+            with self.subTest(path=path):
+                code, result = self.call("GET", "/v1/" + path, "tok_a")
+                self.assertEqual((code, result["error"]["code"]), (400, expected))
+
     def test_conditional_writes_and_exact_approval_path(self):
         base = "/v1/acme/"
         path = base + "memories/guarded"
         write = {"memories": [{"id": "guarded", "content": "draft proposal"}], "mode": "propose"}
         self.assertEqual(self.call("POST", base + "remember", "tok_a", write)[0], 200)
         self.assertEqual(self.call("POST", path + "/approve/extra", "tok_a")[0], 404)
+        self.assertEqual(self.call("POST", path + "/approve", "tok_a", {"dry_run": True})[0], 400)
+        self.assertEqual(self.call("POST", path + "/approve", "tok_a", {}, {"If-Match": '"7"'})[0], 400)
         self.assertEqual(self.call("POST", path + "/approve", "tok_a")[0], 200)
+        self.assertEqual(self.call("DELETE", path + "?dry_run=true", "tok_a")[0], 400)
+        self.assertEqual(self.call("DELETE", path + "?mode=retract&mode=purge", "tok_a")[0], 400)
         write.update(mode="upsert", if_version=2)
         for bad in ('W/"2"', '""2""', '2', '"02"', '"1"', '"9007199254740993"', '"2", "3"'):
             header = {"If-Match": bad}

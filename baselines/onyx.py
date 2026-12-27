@@ -120,6 +120,7 @@ from datetime import datetime, timedelta
 
 import numpy as np
 
+from bench.data import as_utc
 from bench.system import Item, System
 from smartware.text import STOPWORDS, count_tokens, sentences, stem
 
@@ -418,8 +419,8 @@ class Onyx(System):
         self.E = enc.embed_many([c["emb_text"] for c in self.chunks])
         self.T = enc.embed_many([c["title"] for c in self.chunks]) if self.subquery_config == 1 else None
         self.key_to_idx = {(c["doc"], c["cid"]): i for i, c in enumerate(self.chunks)}
-        self.created = np.array([self.doc_info[c["doc"]][0].timestamp() for c in self.chunks])
-        self.updated = np.array([self.doc_info[c["doc"]][1].timestamp() for c in self.chunks])
+        self.created = np.array([as_utc(self.doc_info[c["doc"]][0]).timestamp() for c in self.chunks])
+        self.updated = np.array([as_utc(self.doc_info[c["doc"]][1]).timestamp() for c in self.chunks])
 
     # ------------------------------------------------------------------ retrieval
     def _hybrid(self, query: str, mask: np.ndarray | None) -> list[int]:
@@ -484,9 +485,9 @@ class Onyx(System):
             if start or end:
                 m = np.ones(len(self.chunks), bool)
                 if start:
-                    m &= self.updated >= start.timestamp()
+                    m &= self.updated >= as_utc(start).timestamp()
                 if end:
-                    m &= self.created <= end.timestamp()
+                    m &= self.created <= as_utc(end).timestamp()
                 if m.any():
                     mask = m
         # query set with case-insensitive dedupe (weights summed)
@@ -550,7 +551,7 @@ class Onyx(System):
             entry = {
                 "document": cite[doc],
                 "title": c["title"],
-                "updated_at": upd.replace(microsecond=0).isoformat() + "+00:00",
+                "updated_at": as_utc(upd).isoformat(timespec="seconds"),
                 "source_type": "slack",
                 "content": content,
                 "metadata": json.dumps({"Channel": doc}, ensure_ascii=False),

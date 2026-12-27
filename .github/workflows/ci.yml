@@ -31,6 +31,9 @@ jobs:
       - run: bun run check:schemas
       - run: bun tools/gen-blake2b.mjs --check
       - run: bun test
+      - name: Run the suite once per Node version
+        if: matrix.python == '3.14'
+        run: bun run test:node
       - name: oracle suite, oracle suite against the TypeScript engine, Python client
         run: bun run test:py
       - name: conformance doctor reaches L4
@@ -66,7 +69,9 @@ jobs:
       - run: "pip install --only-binary=:all: -r requirements-dev.txt"
       - run: bun run build
       - name: Postgres store, leases, forwarding, backup
-        run: bun test packages/server/test/pg.test.js
+        run: |
+          bun test --timeout 30000 packages/server/test/pg.test.js
+          node --test packages/server/test/pg.test.js
       - name: oracle conformance suite against the product engine on Postgres
         run: SMARTWARE_BRIDGE_PG="$SMARTWARE_TEST_PG" python3 tools/bridge/run_suite.py -q
       - name: persistence and differential fuzz on Postgres

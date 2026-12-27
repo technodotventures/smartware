@@ -33,6 +33,8 @@ directory connects Smartware to its participant runner (`docs/DRIVER_CONTRACT.md
   provider-reported cost. OpenRouter reports it.
 - For providers that do not report cost, set `options.prices`.
 - `total_cost_usd` refuses to answer if any call has no cost, rather than counting it as zero.
+- Set `options.budget_usd` to stop before another agent call or extraction job once the ledger reaches that amount
+  or contains an unpriced call. A call already in progress can exceed the limit. Grading costs are separate.
 
 **Integrity:**
 - Nothing here reads dataset files, facts, grading criteria or test specs; the runner passes one message at a time.

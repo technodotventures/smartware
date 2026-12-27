@@ -114,6 +114,7 @@ from datetime import datetime, timedelta
 
 import numpy as np
 
+from bench.data import as_utc
 from bench.system import Item, System
 from smartware.text import STOPWORDS, count_tokens, stem, terms
 
@@ -424,7 +425,7 @@ class Hindsight(System):
         self.text = [u[1] for u in U]
         self.ft = np.array([u[2] for u in U])
         self.ts = [u[3] for u in U]
-        self.tsec = np.array([u[3].timestamp() for u in U], dtype=np.float64)
+        self.tsec = np.array([as_utc(u[3]).timestamp() for u in U], dtype=np.float64)
         sess = [u[4] for u in U]
         self.ents = [_entities(u[1].split(": ", 1)[1], u[5]) if self.use_entities else [] for u in U]
         self.uuid = np.array([_pseudo_uuid(f"{u[0]}#{i}") for i, u in enumerate(U)], dtype=np.int64)
@@ -583,7 +584,7 @@ class Hindsight(System):
 
     def _temporal(self, ft: str, cos: np.ndarray, win) -> list[tuple[int, float, float]]:
         start, end = win
-        s0, s1 = start.timestamp(), end.timestamp()
+        s0, s1 = as_utc(start).timestamp(), as_utc(end).timestamp()
         idx = self.ft_idx[ft]
         inwin = idx[(self.tsec[idx] >= s0) & (self.tsec[idx] <= s1)]
         if len(inwin) == 0:

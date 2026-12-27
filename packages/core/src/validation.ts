@@ -27,11 +27,12 @@ export function jsonDepth(v: unknown, d: number): number {
   return m;
 }
 
-export function hasNul(v: unknown, depth = 0): boolean {
-  if (typeof v === "string") return v.includes("\0");
+export function hasInvalidValue(v: unknown, depth = 0): boolean {
+  if (typeof v === "string") return v.includes("\0") || !v.isWellFormed();
+  if (typeof v === "number") return !Number.isFinite(v);
   if (depth > 64 || v === null || typeof v !== "object") return false;
-  if (Array.isArray(v)) return v.some((x) => hasNul(x, depth + 1));
-  return Object.entries(v as Json).some(([k, x]) => hasNul(k, depth + 1) || hasNul(x, depth + 1));
+  if (Array.isArray(v)) return v.some((x) => hasInvalidValue(x, depth + 1));
+  return Object.entries(v as Json).some(([k, x]) => hasInvalidValue(k, depth + 1) || hasInvalidValue(x, depth + 1));
 }
 
 const NESTED = new Set(["memory", "claim", "source"]);
@@ -40,9 +41,8 @@ export function checkKeys(body: unknown, allowed: Set<string>, where: string): a
   if (body === null || typeof body !== "object" || Array.isArray(body)) {
     throw new SmartwareError("invalid_parameter", `${where}: expected an object`);
   }
-  if (!NESTED.has(where) && hasNul(body)) {
-    // NUL is never meaningful in memory text or ids, and stores and keys cannot carry it safely
-    throw new SmartwareError("invalid_parameter", `${where}: strings may not contain the NUL character`);
+  if (!NESTED.has(where) && hasInvalidValue(body)) {
+    throw new SmartwareError("invalid_parameter", `${where}: expected finite numbers and valid Unicode without NUL`);
   }
   const extra = Object.keys(body).filter((k) => !allowed.has(k)).sort(pyCmp);
   if (extra.length) {
@@ -53,6 +53,7 @@ export function checkKeys(body: unknown, allowed: Set<string>, where: string): a
 export const pyList = (xs: string[]) => "[" + xs.map((x) => `'${x}'`).join(", ") + "]";
 
 export function enumValue<T extends string>(v: unknown, allowed: readonly T[], name: string): T {
+  if (typeof v !== "string") throw new SmartwareError("invalid_parameter", `${name} must be a string`);
   if (!(allowed as readonly unknown[]).includes(v)) {
     throw new SmartwareError("unsupported_parameter", `${name} ${pyRepr(v)} not in ${pyList([...allowed])}`);
   }
@@ -84,11 +85,13 @@ export function strings(v: unknown, name: string, nullable = false): string[] | 
   return [...v];
 }
 
-export function checkWriteOptions(body: Json, flags: string[], text: string) {
+export function checkOptions(body: Json, flags: string[], texts: string[] = []) {
   for (const name of flags) {
     if (body[name] !== undefined && typeof body[name] !== "boolean") throw new SmartwareError("invalid_parameter", `${name} must be a boolean`);
   }
-  if (body[text] !== undefined && typeof body[text] !== "string") throw new SmartwareError("invalid_parameter", `${text} must be a string`);
+  for (const name of texts) {
+    if (body[name] !== undefined && typeof body[name] !== "string") throw new SmartwareError("invalid_parameter", `${name} must be a string`);
+  }
 }
 
 export function integer(v: unknown, name: string, lo?: number, hi?: number): number {

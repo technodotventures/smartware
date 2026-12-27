@@ -1,10 +1,11 @@
 // Core engine tests that need no Python: schema drift, persistence round trips, lazy tenant loading, secret scan.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createServer } from "node:net";
 import { testDirectory } from "../../../tools/test-directory.mjs";
 import { join } from "node:path";
 import { HashingEncoder, Principal, Service, SqliteStore, schema, MEM_KEYS, REMEMBER_KEYS, RECALL_KEYS, FORGET_KEYS,
-  scanSecrets, chooseRanker } from "../dist/index.js";
+  scanSecrets, chooseRanker, parsePgUrl, PgPool, redactPgUrl } from "../dist/index.js";
 
 const A = new Principal("alice", ["sales"], "acme");
 const ROOT = new Principal("root", ["*"], "acme");
@@ -16,6 +17,74 @@ test("validators match the schema pack", () => {
   assert.deepEqual(keys("RememberRequest"), REMEMBER_KEYS);
   assert.deepEqual(keys("RecallRequest"), RECALL_KEYS);
   assert.deepEqual(keys("ForgetRequest"), FORGET_KEYS);
+});
+
+test("Postgres logs omit credentials and connection parameters", () => {
+  const logged = redactPgUrl("postgres://user:example@localhost/data?password=sample&other=private#token");
+  assert.ok(logged.includes("localhost/data"));
+  assert.doesNotMatch(logged, /example|sample|private|token/);
+});
+
+test("a failed Postgres connection settles all waiters and a closed pool rejects new work", { timeout: 3000 }, async () => {
+  let stall = false;
+  const server = createServer(socket => socket.once("data", () => { if (!stall) socket.end(); }));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const cfg = parsePgUrl(`postgres://127.0.0.1:${server.address().port}/test?sslmode=disable`, {});
+  const pool = new PgPool(cfg, 1);
+  try {
+    assert.throws(() => new PgPool(cfg, 0), /pool size/);
+    const calls = Array.from({ length: 3 }, () => pool.query("SELECT 1"));
+    await Promise.all(calls.map(call => assert.rejects(call, { unavailable: true })));
+    const tls = new PgPool({ ...cfg, sslmode: "prefer", connectTimeoutMs: 100 });
+    await assert.rejects(tls.query("SELECT 1"), { unavailable: true });
+    stall = true;
+    await assert.rejects(tls.query("SELECT 1"), { unavailable: true });
+    await tls.close();
+    await pool.close();
+    await assert.rejects(pool.query("SELECT 1"), /pool closed/);
+  } finally {
+    await pool.close();
+    server.close();
+  }
+});
+
+test("Postgres waiters keep their place when a busy connection closes", { timeout: 3000 }, async () => {
+  // AuthenticationOk and ReadyForQuery, without a live database.
+  const ready = Buffer.from("5200000008000000005a0000000549", "hex");
+  let failNext = false;
+  const server = createServer(socket => socket.once("data", () => {
+    if (failNext) { failNext = false; socket.end(); }
+    else socket.write(ready);
+  }));
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  const cfg = parsePgUrl(`postgres://127.0.0.1:${server.address().port}/test?sslmode=disable`, {});
+  const pool = new PgPool(cfg, 2);
+  const hold = Promise.withResolvers();
+  const busy = pool.with(() => hold.promise);
+  try {
+    const order = [];
+    const lost = pool.with(c => c.close());
+    const queued = pool.with(async c => { assert.ok(!c.closed); order.push("queued"); });
+    await lost;
+    await pool.with(async () => order.push("later"));
+    await queued;
+    assert.deepEqual(order, ["queued", "later"]);
+
+    // Even if the replacement fails to connect, the next waiter can use the slot.
+    failNext = true;
+    const closing = pool.with(c => c.close());
+    const failed = assert.rejects(pool.with(async () => {}), { unavailable: true });
+    const next = pool.with(async () => order.push("next"));
+    await Promise.all([closing, failed]);
+    await pool.with(async () => order.push("last"));
+    await next;
+    assert.deepEqual(order.slice(2), ["next", "last"]);
+  } finally {
+    hold.resolve();
+    await busy;
+    await pool.close();
+    server.close();
+  }
 });
 
 test("store round trip: a fresh process sees the same state, and tenants load lazily", async (context) => {
@@ -55,8 +124,37 @@ test("a failed write leaves the store unchanged (batches are atomic)", async (co
   await s.close();
 });
 
+test("record operations, rejected batches and retries work offline on a cold store", async (context) => {
+  const path = join(testDirectory(context), "offline.db");
+  const seed = new Service(new HashingEncoder(), { store: new SqliteStore(path) });
+  const batch = { memories: [{ id: "entry", content: "office address", thread: "team", load: "always" }],
+    idempotency_key: "first" };
+  await seed.remember(batch, A);
+  await seed.close();
+  const enc = new HashingEncoder();
+  const calls = [];
+  enc.warm = async texts => { calls.push(texts); throw new Error("offline"); };
+  enc.embed = () => { throw new Error("unexpected index build"); };
+  const s = new Service(enc, { store: new SqliteStore(path) });
+  try {
+    assert.equal((await s.get(["entry"], A)).memories.length, 1);
+    assert.equal((await s.profile({ budget: { tokens: 80 } }, A)).items.length, 1);
+    assert.equal((await s.thread("team", A)).memories.length, 1);
+    assert.equal((await s.list({}, A)).memories.length, 1);
+    assert.equal((await s.export(ROOT)).manifest.count, 1);
+    assert.equal((await s.remember(batch, A)).replayed, true);
+    await assert.rejects(s.remember({ memories: batch.memories }, A), { code: "version_conflict" });
+    assert.deepEqual((await s.forget({ ids: ["entry"], mode: "purge" }, A)).affected, ["entry"]);
+    assert.deepEqual(calls, []);
+    await assert.rejects(s.remember({ memories: [{ content: "new note" }] }, A), { code: "unavailable" });
+    assert.equal(calls.length, 1);
+    assert.equal((await s.export(ROOT)).manifest.count, 0);
+  } finally { await s.close(); }
+});
+
 test("secret scan labels credentials", async () => {
   assert.deepEqual(scanSecrets("plain note about lunch"), []);
+  assert.deepEqual(scanSecrets("Bearer smartware_" + "x".repeat(31) + "-"), ["smartware-token"]);
   assert.ok(scanSecrets("my key is sk-ant-api03-abcdefghijklmnopqrstuvwx").includes("anthropic-key"));
   assert.ok(scanSecrets("export AWS=AKIAABCDEFGHIJKLMNOP").includes("aws-access-key"));
   assert.ok(scanSecrets("password: hunter2hunter2").includes("password-assignment"));
@@ -96,9 +194,36 @@ test("roles and edge ownership do not extend a credential's write scopes", async
   await assert.rejects(s.feedback({ target: "outside", signal: "used" }, scoped), denied);
   await assert.rejects(s.approve("pending", scoped), denied);
   await assert.rejects(s.import(await s.export(ROOT), scoped), denied);
+  await assert.rejects(s.reflect({ scope: "other" }, scoped), denied);
+  const { created } = await s.reflect({}, scoped);
+  assert.deepEqual((await s.get(created, A)).memories.map((m) => m.scope), ["vault/team"]);
   assert.equal((await s.feedback({ target: "inside", signal: "used" }, scoped)).recorded, true);
   assert.equal((await s.approve("pending", A)).status, "active");
   assert.equal((await s.unlink(id, A)).removed, true);
+});
+
+test("reflect only retires a moved summary when both scopes are writable, including after reopen", async (context) => {
+  const path = join(testDirectory(context), "scopes.db");
+  const open = () => new Service(new HashingEncoder(), { store: new SqliteStore(path) });
+  const svc = open();
+  const scoped = new Principal(A.id, [], A.tenant, ["new"]);
+  const document = { id: "doc", kind: "document", thread: "demo" };
+  await svc.remember({ memories: [{ ...document, scope: "old", content: "before" }] }, A);
+  const [old] = (await svc.reflect({}, A)).created;
+  await svc.remember({ mode: "upsert", if_version: 1,
+    memories: [{ ...document, scope: "new", content: "after" }] }, A);
+  const [replacement] = (await svc.reflect({}, scoped)).created;
+  assert.equal((await svc.get([old], A)).memories[0].status, "active");
+  assert.deepEqual((await svc.reflect({}, A)).created, []);
+  await svc.close();
+  const reopened = open();
+  try {
+    assert.deepEqual((await reopened.reflect({}, A)).created, []);
+    const [prior, current] = (await reopened.get([old, replacement], A)).memories;
+    assert.equal(prior.superseded_by, replacement);
+    assert.deepEqual(current.supersedes, [old]);
+    assert.equal(current.version, 2);
+  } finally { await reopened.close(); }
 });
 
 test("preload warms tenants in the background and a concurrent write is never lost", async (context) => {

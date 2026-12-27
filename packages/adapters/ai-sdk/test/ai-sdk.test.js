@@ -76,7 +76,20 @@ test("failed and truncated streams never record a partial reply", async () => {
     for await (const _ of stream) { /* drain */ }
   }
   assert.deepEqual((await alice.advanced.thread("interrupted")).memories, []);
+});
 
+test("failed generations skip recording and prompt hooks finish recall before writing", async () => {
+  const order = [];
+  const client = {
+    async recall() { await Promise.resolve(); order.push("recalled"); return { items: [] }; },
+    async remember() { order.push("remembered"); },
+  };
+  const failed = { content: [], finishReason: { unified: "error" } };
+  const result = await memoryMiddleware(client).wrapGenerate({ params: userPrompt("error"), doGenerate: async () => failed });
+  assert.equal(result, failed);
+  assert.deepEqual(order, []);
+  await claudeAgentHooks(client).UserPromptSubmit[0].hooks[0]({ prompt: "question" });
+  assert.deepEqual(order, ["recalled", "remembered"]);
 });
 
 test("identity cannot ride in providerOptions; a failed recall is reported, not hidden", async () => {

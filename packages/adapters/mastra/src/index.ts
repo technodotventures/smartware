@@ -1,7 +1,7 @@
 // Smartware memory for Mastra. Nothing here imports Mastra: pass its createTool (and Zod) in, and add the processors to
 // an Agent's inputProcessors / outputProcessors. The shapes below are structural types for the Mastra interfaces
 // this adapter targets (see README for the release and what to check).
-import type { MemoryApi } from "@technodotventures/smartware-client";
+import { SmartwareError, type MemoryApi } from "@technodotventures/smartware-client";
 import { createMemoryTools, memoryHooks, toZod, type HookOptions, type MemoryHooks, type MemoryTool, type ToolOptions, type ZodLike } from "@technodotventures/smartware-tools";
 
 export { memoryHooks as mastraHooks } from "@technodotventures/smartware-tools";
@@ -67,8 +67,8 @@ export interface ProcessorOptions extends Omit<HookOptions, "thread" | "scope"> 
   thread?: string;
   /** Scope for recall and recorded turns. */
   scope?: string;
-  /** Map a Mastra resourceId to a scope segment: with "users", resourceId "u1" scopes to "users/u1". It narrows
-   * recall and labels writes; it is never treated as a principal. Off by default. */
+  /** Map a required Mastra resourceId to a scope segment: with "users", resourceId "u1" scopes to "users/u1".
+   * It narrows recall and labels writes. Off by default. */
   resourceScope?: string;
   /** Build the system message that carries recalled context. Default: a MastraMessageV2-shaped system message. */
   toMessage?: (text: string, like: MastraMessageLike | undefined) => MastraMessageLike;
@@ -87,8 +87,13 @@ function defaultMessage(text: string, like: MastraMessageLike | undefined): Mast
 export function memoryProcessors(client: MemoryApi, opts: ProcessorOptions = {}): { input: MastraProcessor; output: MastraProcessor } {
   const ctx = (messages: MastraMessageLike[]): { hooks: MemoryHooks; like: MastraMessageLike | undefined } => {
     const like = messages.findLast((m) => m.role === "user") ?? messages.at(-1);
-    const scope = opts.resourceScope && like?.resourceId
-      ? [opts.scope, opts.resourceScope, encodeURIComponent(String(like.resourceId))].filter(Boolean).join("/") : opts.scope;
+    let scope = opts.scope;
+    if (opts.resourceScope !== undefined) {
+      if (!opts.resourceScope.trim() || typeof like?.resourceId !== "string" || !like.resourceId.trim()) {
+        throw new SmartwareError("invalid_parameter", "resourceScope requires a non-empty scope and resourceId");
+      }
+      scope = [scope, opts.resourceScope, encodeURIComponent(like.resourceId)].filter(Boolean).join("/");
+    }
     const thread = opts.thread ?? (typeof like?.threadId === "string" ? like.threadId : undefined);
     return { hooks: memoryHooks(client, { ...opts, ...(scope ? { scope } : {}), ...(thread ? { thread } : {}) }), like };
   };
@@ -96,6 +101,7 @@ export function memoryProcessors(client: MemoryApi, opts: ProcessorOptions = {})
     input: {
       id: "memory-recall",
       async processInput<M extends MastraMessageLike>({ messages }: { messages: M[] }) {
+        if (!messages.some((m) => m.role === "user")) return messages;
         const { hooks, like } = ctx(messages);
         const text = await hooks.before(messages);
         if (opts.recordUser !== false) await hooks.after(messages);

@@ -39,7 +39,7 @@ before(async () => {
   svc = new Service(enc, { params, store: new SqliteStore(join(dir, "smartware.db")) });
   const jwtv = new JwtVerifier({ issuer: ISS, audience: "http://127.0.0.1/mcp", jwks: join(dir, "jwks.json"), tenantClaim: "org" });
   gw = new Gateway(svc, new Authenticator(new KeyStore(keysPath), jwtv), {
-    host: "127.0.0.1", port: 0, rate: { rps: 1000, burst: 40 }, allowedOrigins: ["https://app.example.com"], maxBody: 200_000,
+    host: "127.0.0.1", port: 0, allowedOrigins: ["https://app.example.com"], maxBody: 200_000,
     mcp: { toolsets: ["safe"], defaultReaders: "self" },
   }, new Log("silent"));
   await gw.listen();
@@ -55,6 +55,25 @@ const call = async (method, path, token, body, headers = {}) => {
   let json; try { json = JSON.parse(text); } catch { json = text; }
   return { status: r.status, body: json, headers: r.headers };
 };
+
+test("rate limits apply per principal and tell slow clients when a token will be available", async () => {
+  const limited = new Gateway(svc, gw.auth, { ...gw.opt, rate: { rps: 0.01, burst: 1 } }, new Log("silent"));
+  await limited.listen();
+  try {
+    const who = token => fetch(limited.url + "/v1/whoami", { headers: { authorization: `Bearer ${token}` } });
+    const alice = await who(tokA);
+    assert.equal((await alice.json()).id, "alice");
+    const denied = await who(tokA);
+    assert.equal(denied.status, 429);
+    assert.equal((await denied.json()).error.code, "rate_limited");
+    const delay = Number(denied.headers.get("retry-after"));
+    assert.ok(delay > 90 && delay <= 100, `unexpected retry delay of ${delay}s`);
+    const bob = await who(tokB);
+    assert.equal((await bob.json()).id, "bob");
+  } finally {
+    await limited.close();
+  }
+});
 
 test("keys file stores only hashes", async () => {
   const raw = JSON.parse((await import("node:fs")).readFileSync(keysPath, "utf8"));
@@ -95,6 +114,10 @@ test("key writers respect a pending update and revoke within one tenant", () => 
 test("CLI keeps equals signs and rejects ambiguous security flags", () => {
   assert.equal(parseFlags(["serve", "--store=postgres://db/test?sslmode=verify-full"]).f.store, "postgres://db/test?sslmode=verify-full");
   assert.throws(() => parseFlags(["serve", "--dev=false"]));
+  assert.throws(() => parseFlags(["backup", "--pool", "0"]));
+  assert.throws(() => parseFlags(["serve", "--memory", "--store", "test.db"]));
+  assert.throws(() => parseFlags(["serve", "--extract-body", "{}"]));
+  assert.throws(() => parseFlags(["serve", "--http", "0", "--membership-tenant", "a"]));
   assert.throws(() => parseFlags(["keys", "add", "--write-scopes", "private"]));
   assert.throws(() => parseFlags(["serve", "--keys", "keys.json"]));
   assert.throws(() => parseFlags(["eval", "--reader-key", "secret"]));
@@ -119,12 +142,32 @@ test("unauthenticated requests get 401 with resource metadata", async () => {
   assert.match(md.body.resource, /\/mcp$/);
 });
 
+test("HTTP rejects unknown, ambiguous and imprecise query parameters", async () => {
+  for (const [path, code] of [
+    ["whoami?principal=admin", "unsupported_parameter"],
+    ["acme/memories?scopes=wrong", "unsupported_parameter"],
+    ["acme/memories?thread=a&thread=b", "invalid_parameter"],
+    ["acme/changes?cursor=", "invalid_parameter"],
+    ["acme/changes?cursor=9007199254740992", "invalid_parameter"],
+    ["acme/changes?cursor=0&cursor=1", "invalid_parameter"],
+    ["acme/changes?before=1", "unsupported_parameter"],
+  ]) {
+    const r = await call("GET", "/v1/" + path, tokA);
+    assert.equal(r.status, 400, path);
+    assert.equal(r.body.error.code, code, path);
+  }
+});
+
 test("approval needs an exact path and a version guard cannot be malformed or overridden", async () => {
   const path = "/v1/acme/memories/guarded";
   const memories = [{ id: "guarded", content: "draft proposal" }];
   assert.equal((await call("POST", "/v1/acme/remember", tokA, { memories, mode: "propose" })).status, 200);
   assert.equal((await call("POST", path + "/approve/extra", tokA)).status, 404);
+  assert.equal((await call("POST", path + "/approve", tokA, { dry_run: true })).status, 400);
+  assert.equal((await call("POST", path + "/approve", tokA, {}, { "if-match": '"7"' })).status, 400);
   assert.equal((await call("POST", path + "/approve", tokA)).status, 200);
+  assert.equal((await call("DELETE", path + "?dry_run=true", tokA)).status, 400);
+  assert.equal((await call("DELETE", path + "?mode=retract&mode=purge", tokA)).status, 400);
   assert.equal((await call("POST", "/v1/acme/remember", tokA, null, { "if-match": '"2"' })).status, 400);
   const write = { memories, mode: "upsert", if_version: 2 };
   for (const bad of ['W/"2"', '""2""', '2', '"02"', '"1"', '"9007199254740993"', '"2", "3"']) {
@@ -330,7 +373,11 @@ test("MCP stdio discovery, tools and confirmed forget", async () => {
 });
 
 test("smartware doctor --self reaches L4", async () => {
-  const { selfTest } = await import("../dist/doctor.js");
+  const { selfTest, doctor } = await import("../dist/doctor.js");
+  await assert.rejects(doctor(["http://example.test/?token=private"], {}), /base URL/);
+  await assert.rejects(doctor([base + "?"], {}), /base URL/);
+  await assert.rejects(doctor([base], { token: "other=ENV" }), /requires @tenant/);
+  await assert.rejects(doctor([base], { token: "alice=A=B" }), /expected --token/);
   const r = await selfTest({ memory: true });
   assert.deepEqual(r.checks.filter((c) => c.status !== "pass").map((c) => c.id), []);
   assert.equal(r.level, "L4");
@@ -353,10 +400,23 @@ test("smartware doctor --principals: removal equivalence on real principals", as
   const lines = [];
   const orig = process.stdout.write;
   process.stdout.write = function (s) { if (String(s).includes("PASS") || String(s).includes("FAIL") || String(s).includes("equivalence")) { lines.push(String(s)); return true; } return orig.apply(this, arguments); };
-  let code;
-  try { code = await doctor([base], { principals: pfile, admin: "T_ADMIN", "as-of": "2030-01-01T00:00:00Z" }); } finally { process.stdout.write = orig; }
-  assert.equal(code, 0, lines.join(""));
-  assert.equal(lines.filter((l) => l.includes("PASS")).length, 6);
+  const options = { principals: pfile, admin: "T_ADMIN", "as-of": "2030-01-01T00:00:00Z" };
+  const stderr = process.stderr.write;
+  try {
+    assert.equal(await doctor([base], options), 0, lines.join(""));
+    assert.equal(lines.filter((l) => l.includes("PASS")).length, 6);
+    // Bob sees engineering records missing from the sales principal's replay.
+    process.env.T_ALICE = tokB;
+    process.stderr.write = function (s) { lines.push(String(s)); return true; };
+    assert.equal(await doctor([base], options), 2);
+    assert.match(lines.at(-1), /does not cover every record readable by alice/);
+  } finally {
+    process.stdout.write = orig;
+    process.stderr.write = stderr;
+    delete process.env.T_ALICE;
+    delete process.env.T_BOB;
+    delete process.env.T_ADMIN;
+  }
 });
 
 test("tenant-free whoami and server-enforced write scopes for connector keys", async () => {

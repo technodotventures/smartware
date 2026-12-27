@@ -39,6 +39,17 @@ class LangGraphStoreTests(ServerTestCase):
         self.assertEqual(second.created_at, first.created_at)
         self.assertGreater(second.updated_at, first.updated_at)
 
+    def test_explicit_index_fields_are_respected(self) -> None:
+        store = SmartwareStore(self.client("alice"), scope_root="lg-fields", index_fields=[])
+        for key, index in (("empty", []), ("default", None), ("full", ["$"])):
+            store.put(("settings",), key, {"note": "opted in"}, index=index)
+        store.put(("settings",), "parts", {"items": [{"text": "first"}, {"text": "second"}], "other": "ignored"},
+                  index=["items[*].text"])
+        records = list(store.client.advanced.iter_list(scope="lg-fields"))
+        content = {m.meta["lg"]["key"]: m.content for m in records}
+        self.assertEqual(content, {"empty": "empty", "default": "default", "full": "note: opted in",
+                                   "parts": "first\nsecond"})
+
     def test_search_within_namespace(self) -> None:
         self.store.put(("users", "u2", "notes"), "n1", {"text": "Allergic to shellfish, carries an EpiPen"})
         self.store.put(("users", "u3", "notes"), "n1", {"text": "Allergic to shellfish as well"})
@@ -84,6 +95,14 @@ class LangGraphStoreTests(ServerTestCase):
         open_store.put(("wiki",), "wifi", {"text": "Guest wifi password is on the fridge"})
         bob_open = SmartwareStore(self.client("bob"), per_principal_keys=False, scope_root="lg-open")
         self.assertEqual(bob_open.get(("wiki",), "wifi").value["text"], "Guest wifi password is on the fridge")
+
+    def test_reader_iterator_survives_multiple_writes_and_updates(self) -> None:
+        alice = SmartwareStore(self.client("alice"), scope_root="lg-readers", per_principal_keys=False,
+                               readers=iter(["principal:alice", "principal:bob"]))
+        bob = SmartwareStore(self.client("bob"), scope_root="lg-readers", per_principal_keys=False)
+        for key, text in (("plan", "draft"), ("agenda", "meeting"), ("plan", "final")):
+            alice.put(("team",), key, {"text": text})
+            self.assertEqual(bob.get(("team",), key).value, {"text": text})
 
     def test_empty_and_invalid_pages(self) -> None:
         self.assertEqual(self.store.search((), query="coffee", limit=0), [])

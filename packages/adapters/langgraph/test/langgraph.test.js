@@ -1,8 +1,9 @@
 // Tests for @technodotventures/smartware-langgraph's BaseStore-compatible store against an in-process gateway.
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { SmartwareClient } from "@technodotventures/smartware-client";
 import { SmartwareStore } from "../dist/index.js";
-import { adapterClients } from "../../../client/test/server.js";
+import { adapterClients, recordingFetch, startServer } from "../../../client/test/server.js";
 
 const degraded = [];
 const { alice, bob } = await adapterClients((v, i) => degraded.push(...v.map((x) => `${i.source}:${x}`)));
@@ -92,6 +93,23 @@ test("batch runs mixed operations in order", async () => {
   // index: false keeps an item out of query search but not out of listing
   assert.deepEqual((await store.search(["a"], { query: "n 2" })).map((i) => i.key), []);
   assert.deepEqual((await store.search(["a"])).map((i) => i.key), ["2"]);
+});
+
+test("put replays a lost acknowledgement without creating another version", async (t) => {
+  const server = await startServer();
+  t.after(() => server.close());
+  let dropped = false;
+  const rec = recordingFetch((call) => {
+    if (call.verb === "remember" && !dropped) { dropped = true; return "throw-after"; }
+  });
+  const client = new SmartwareClient({ url: server.url, token: server.tokens.alice, retryDelayMs: 0, fetch: rec.fetch });
+  const store = new SmartwareStore(client);
+  await store.put(["prefs"], "city", { text: "Sydney" });
+  const writes = rec.calls.filter((c) => c.verb === "remember");
+  assert.equal(writes.length, 2);
+  assert.ok(writes[0].body.idempotency_key);
+  assert.equal(writes[1].body.idempotency_key, writes[0].body.idempotency_key);
+  assert.equal((await client.advanced.get(writes[0].body.memories[0].id)).version, 1);
 });
 
 test("audience tenant shares the namespace across principals; config as_of pins search", async () => {

@@ -3,13 +3,11 @@
 Re-measure recall on your own data, with the reader you will actually use. Hashing and SIF retrieval run locally. Remote encoders receive memory text and queries. A configured reader or judge receives evaluation prompts. Use data approved for these providers and supply credentials through environment variables.
 
 ## Data
-One haystack per line (`smartware-bench-1`):
+Use JSON Lines (`smartware-bench-1`). The evaluator reads one haystack at a time. Each memory ID must be unique
+within its haystack. Each pair of haystack ID and question ID must be unique across the file.
 
 ```json
-{"id": "h1", "memories": [{"id": "u1", "content": "I adopted a beagle called Biscuit", "actor": "user", "role": "user",
-  "thread": "s1", "seq": 0, "observed_at": "2025-04-02T10:00:00"}],
- "questions": [{"id": "q1", "question": "What breed is my dog?", "as_of": "2025-07-01T00:00:00", "answer": "beagle",
-  "evidence": ["u1"], "category": "single-hop"}]}
+{"id":"h1","memories":[{"id":"u1","content":"I adopted a beagle called Biscuit","actor":"user","role":"user","thread":"s1","seq":0,"observed_at":"2025-04-02T10:00:00Z"}],"questions":[{"id":"q1","question":"What breed is my dog?","as_of":"2025-07-01T00:00:00Z","answer":"beagle","evidence":["u1"],"category":"single-hop"}]}
 ```
 
 `evidence` lists the memory ids that hold the answer (for evidence recall); `answer` is used for answer-term recall
@@ -33,4 +31,6 @@ smartware eval --data mine.jsonl --reader openai:llama3.1@http://127.0.0.1:11434
   systems can change with the reader, so test yours.
 - Every number has a 95% bootstrap interval; differences against the first system are paired. There is no single
   headline score.
-- `summary.json` and `per_question.jsonl` in `--out`.
+- `--out` writes `summary.json` and `per_question.jsonl`. Per-question results omit prompts and retrieved context.
+  When you use a reader, results include its answers. The judge must return a single word, `CORRECT` or `WRONG`.
+  An unrecognized verdict stops the run.

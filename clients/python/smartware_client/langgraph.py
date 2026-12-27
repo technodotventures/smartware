@@ -22,7 +22,7 @@ import uuid
 from typing import Any
 from collections.abc import Iterable, Sequence
 
-from langgraph.store.base import BaseStore, GetOp, Item, ListNamespacesOp, PutOp, SearchItem, SearchOp
+from langgraph.store.base import BaseStore, GetOp, Item, ListNamespacesOp, PutOp, SearchItem, SearchOp, get_text_at_path
 
 from .client import SmartwareClient, _UNSET, utc_now
 from .errors import NotFoundError, VersionConflictError
@@ -36,6 +36,7 @@ DECLARED_LOSSES = (
     "ttl: not supported (supports_ttl is False); records can still expire through expires_at set by other writers",
     "get: reads the current record; the HTTP binding has no as_of on get",
 )
+
 
 def _enc(s: str) -> str:
     # percent-encode a namespace label or key so "/" never splits a segment and "~" (reserved by Smartware ids) never
@@ -62,14 +63,8 @@ def _text(value: Any, fields: Sequence[str] | None) -> str:
             return [s for x in v for s in flat(x, prefix)]
         return [f"{prefix}{v}"] if v is not None and v != "" else []
 
-    if fields:
-        parts: list[str] = []
-        for f in fields:
-            cur: Any = value
-            for p in f.split("."):
-                cur = cur.get(p) if isinstance(cur, dict) else None
-            parts += flat(cur)
-        return "\n".join(parts)
+    if fields is not None and "$" not in fields:
+        return "\n".join(text for field in fields if field for text in get_text_at_path(value, field))
     return "\n".join(flat(value))
 
 
@@ -104,7 +99,7 @@ def _ns_match(ns: tuple[str, ...], pattern: tuple[str, ...], suffix: bool) -> bo
 class SmartwareStore(BaseStore):
     """LangGraph store on Smartware.
 
-    ``client``: an ``SmartwareClient`` (a run client pins ``as_of`` for searches). ``scope_root``: the scope every
+    ``client``: a ``SmartwareClient`` (a run client pins ``as_of`` for searches). ``scope_root``: the scope every
     namespace sits under. ``budget_tokens`` and ``as_of``: recall settings the interface has no place for.
     ``readers`` / ``audience``: who can read new items (default: only you). ``kind``: the record kind items are
     stored as. ``index_fields``: value fields to index for search (default: the whole value). ``per_principal_keys``:
@@ -120,7 +115,7 @@ class SmartwareStore(BaseStore):
                  audience: str | None = None, kind: str = "document", index_fields: Sequence[str] | None = None,
                  per_principal_keys: bool = True, delete_mode: str = "retract") -> None:
         if not isinstance(client, SmartwareClient):
-            raise TypeError("client must be an SmartwareClient")
+            raise TypeError("client must be a SmartwareClient")
         if not scope_root.strip("/") or "~" in scope_root:
             raise ValueError("scope_root must be a non-empty path without '~'")
         self.client = client
@@ -128,10 +123,11 @@ class SmartwareStore(BaseStore):
         self.budget_tokens = budget_tokens
         self.as_of = as_of
         self.recall_mode = recall_mode
-        self._readers = readers
+        # A one-shot iterable must supply the same permissions on every put and conflict retry.
+        self._readers = tuple(readers) if isinstance(readers, Iterable) and not isinstance(readers, str) else readers
         self._audience = audience
         self.kind = kind
-        self.index_fields = list(index_fields) if index_fields else None
+        self.index_fields = list(index_fields) if index_fields is not None else None
         self.per_principal_keys = per_principal_keys
         self.delete_mode = delete_mode
 

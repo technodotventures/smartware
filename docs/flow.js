@@ -1,5 +1,7 @@
 // The memory diagram and its central mark share a clock and stop together off screen.
 const root = document.getElementById("flow");
+const toggle = document.getElementById("motion");
+let paused = false;
 const motion = matchMedia("(prefers-reduced-motion: reduce)");
 const NS = "http://www.w3.org/2000/svg";
 
@@ -623,7 +625,7 @@ function build() {
         width: o.w,
         height: o.h,
         fill: oo.old ? "none" : C.ink,
-        stroke: oo.old ? C.deep2 : C.deep2,
+        stroke: C.deep2,
         "stroke-width": 1.2,
       },
       g,
@@ -725,7 +727,7 @@ function build() {
 }
 
 function render(now) {
-  const reduce = motion.matches;
+  const reduce = motion.matches || paused;
   let lt = reduce ? 9000 : now % LOOP,
     fade = reduce ? 1 : 1 - clamp((lt - FADE) / 600),
     ph = lt < P1 ? 0 : lt < P2 ? 1 : 2,
@@ -991,7 +993,8 @@ function refresh() {
   cancelAnimationFrame(frameId);
   build();
   mark.resize();
-  if (motion.matches) {
+  toggle.hidden = motion.matches;
+  if (motion.matches || paused) {
     render(0);
     mark.still();
   } else if (visible && !document.hidden) {
@@ -999,13 +1002,23 @@ function refresh() {
   }
 }
 refresh();
-new ResizeObserver(refresh).observe(root.parentElement);
+// Switching layouts changes the parent's height. React only to width changes
+// and apply the new aspect ratio after the observer finishes.
+let layoutWidth;
+new ResizeObserver(([entry]) => {
+  if (entry.contentRect.width === layoutWidth) return;
+  layoutWidth = entry.contentRect.width;
+  requestAnimationFrame(refresh);
+}).observe(root.parentElement);
 new IntersectionObserver(([entry]) => {
   visible = entry.isIntersecting;
   refresh();
 }).observe(root);
 motion.addEventListener("change", refresh);
 document.addEventListener("visibilitychange", refresh);
-markEl.addEventListener("click", () => {
+toggle.addEventListener("click", () => {
+  paused = !paused;
+  toggle.textContent = paused ? "Play animation" : "Pause animation";
   start = undefined;
+  refresh();
 });

@@ -99,6 +99,7 @@ from collections import Counter
 
 import numpy as np
 
+from bench.data import as_utc
 from bench.system import Item, System
 from smartware.text import count_tokens, sentences
 
@@ -235,7 +236,7 @@ class MemOS(System):
         texts, tids, buckets = [], [], []
         for sid in sorted(by_sess, key=lambda s: order.get(s, 1 << 30)):
             turns = sorted(by_sess[sid], key=lambda t: t.idx)
-            chat_time = corpus.session_ts[sid].isoformat() + "+00:00"
+            chat_time = as_utc(corpus.session_ts[sid]).isoformat()
             for i in range(0, len(turns), self.add_batch):
                 batch = [(t.id, t.role, f"{t.speaker}: [{chat_time}]: {t.text[:CONTENT_MAX_CHARS]}\n")
                          for t in turns[i:i + self.add_batch]]

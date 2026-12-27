@@ -50,27 +50,35 @@ def call(model: str, prompt: str) -> str:
         headers={"anthropic-version": "2023-06-01", "content-type": "application/json"})
     req.add_unredirected_header("x-api-key", os.environ["ANTHROPIC_API_KEY"])
     with urllib.request.urlopen(req, timeout=120) as r:
-        text = "".join(part["text"] for part in json.load(r)["content"] if part["type"] == "text").strip()
+        payload = json.load(r)
+        if payload.get("stop_reason") != "end_turn":
+            raise ValueError("incomplete generation")
+        text = "".join(part["text"] for part in payload["content"] if part["type"] == "text").strip()
         if not text:
             raise ValueError("reader returned no text")
         return text
 
 
-def main():
+def main(argv=None):
     ap = argparse.ArgumentParser()
-    ap.add_argument("--bench", default="locomo")
+    ap.add_argument("--bench", choices=("locomo", "lme"), default="locomo")
     ap.add_argument("--systems", default="smartware")
     ap.add_argument("--budget", type=int, default=1000)
     ap.add_argument("--limit", type=int, default=300)
     ap.add_argument("--out", default="results/qa.json")
-    a = ap.parse_args()
+    a = ap.parse_args(argv)
+    if a.limit < 1 or a.budget < 1:
+        ap.error("--limit and --budget must be positive")
+    names = [name.strip() for name in a.systems.split(",")]
+    if not all(names) or len(names) != len(set(names)):
+        ap.error("provide each system exactly once")
     enc = Encoders.load()
     tasks = load_locomo() if a.bench == "locomo" else load_lme()
     pairs = [(t, q) for t in tasks for q in t.queries if q.split == "test"]
     random.Random(0).shuffle(pairs)
     pairs = pairs[: a.limit]
     res = {}
-    for name in a.systems.split(","):
+    for name in names:
         built = {}
         ok = n = 0
         for task, q in pairs:
@@ -83,7 +91,9 @@ def main():
             ctx = "\n".join(i.text for i in kept)
             pred = call(ANSWER_MODEL, ANSWER_PROMPT.format(context=ctx, question=q.text, qdate=q.time.date()))
             verdict = call(JUDGE_MODEL, JUDGE_PROMPT.format(gold=q.answer, pred=pred, question=q.text))
-            ok += verdict.upper().startswith("CORRECT")
+            if verdict.upper() not in {"CORRECT", "WRONG"}:
+                raise ValueError("invalid judge verdict")
+            ok += verdict.upper() == "CORRECT"
             n += 1
         res[name] = {"accuracy": ok / max(1, n), "n": n, "budget": a.budget, "answer_model": ANSWER_MODEL,
                      "judge_model": JUDGE_MODEL}

@@ -36,7 +36,7 @@ export interface ClientOptions {
   retries?: number;
   /** Base delay for jittered exponential backoff, in ms. Default 200. */
   retryDelayMs?: number;
-  /** Upper bound for one backoff delay, in ms. Default 5000. */
+  /** Upper bound for one backoff delay, in ms. Longer Retry-After values stop retries. Default 5000. */
   maxRetryDelayMs?: number;
   /** Per-request timeout in ms. Default 30000. */
   timeoutMs?: number;
@@ -55,6 +55,7 @@ interface Shared {
 interface RequestOptions {
   body?: unknown;
   query?: Record<string, string | number | undefined>;
+  signal?: AbortSignal;
   /** Safe to send again: a read, or a write carrying an idempotency key. */
   retry: boolean;
   verb: string;
@@ -134,7 +135,7 @@ export class SmartwareClient implements MemoryApi {
     if (opts.token === undefined && opts.getToken === undefined) throw new SmartwareError("invalid_parameter", "token or getToken is required");
     if (opts.token !== undefined && opts.getToken !== undefined) throw new SmartwareError("invalid_parameter", "pass token or getToken, not both");
     const url = URL.parse(opts.url);
-    if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
+    if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href)) {
       throw new SmartwareError("invalid_parameter", "expected an HTTP(S) base URL without credentials, query or fragment");
     }
     for (const key of ["retries", "retryDelayMs", "maxRetryDelayMs", "timeoutMs"] as const) {
@@ -145,10 +146,10 @@ export class SmartwareClient implements MemoryApi {
     }
     const f = opts.fetch ?? (globalThis.fetch as FetchLike | undefined);
     if (!f) throw new SmartwareError("invalid_parameter", "no fetch implementation available");
-    let end = opts.url.length;
-    while (end && opts.url[end - 1] === "/") end--;
+    let end = url.href.length;
+    while (end && url.href[end - 1] === "/") end--;
     this.shared = shared ?? {
-      url: opts.url.slice(0, end), fetch: f, onDegraded: opts.onDegraded ?? defaultOnDegraded(),
+      url: url.href.slice(0, end), fetch: f, onDegraded: opts.onDegraded ?? defaultOnDegraded(),
       retries: opts.retries ?? 2, retryDelayMs: opts.retryDelayMs ?? 200,
       maxRetryDelayMs: opts.maxRetryDelayMs ?? 5000, timeoutMs: opts.timeoutMs ?? 30_000,
     };
@@ -160,7 +161,9 @@ export class SmartwareClient implements MemoryApi {
 
   // ------------------------------------------------------------ transport
   private async bearer(): Promise<string> {
-    const t = this.#token ?? (await this.#getTokenFn!());
+    let t: string;
+    try { t = this.#token ?? (await this.#getTokenFn!()); }
+    catch { throw new SmartwareError("unauthorized", "could not obtain a bearer token"); }
     if (typeof t !== "string" || !/^[!-~]+$/.test(t)) throw new SmartwareError("unauthorized", "expected a non-empty bearer token without whitespace");
     return t;
   }
@@ -196,21 +199,29 @@ export class SmartwareClient implements MemoryApi {
     const payload = o.body === undefined ? undefined : JSON.stringify(o.body);
     const S = this.shared;
     for (let attempt = 0; ; attempt++) {
+      o.signal?.throwIfAborted();
       const headers: Record<string, string> = { authorization: `Bearer ${await this.bearer()}`, accept: "application/json" };
       if (payload !== undefined) headers["content-type"] = "application/json";
       let res: Response;
       let text: string;
       try {
-        res = await S.fetch(url, { method, headers, body: payload, signal: AbortSignal.timeout(S.timeoutMs), redirect: "manual" });
+        const timeout = AbortSignal.timeout(S.timeoutMs);
+        const signal = o.signal ? AbortSignal.any([o.signal, timeout]) : timeout;
+        res = await S.fetch(url, { method, headers, body: payload, signal, redirect: "manual" });
         if (RETRY_STATUSES.has(res.status) && o.retry && attempt < S.retries) {
-          await res.body?.cancel().catch(() => undefined);
-          await sleep(this.backoff(attempt, res.headers.get("retry-after")));
-          continue;
+          const retryAfter = res.headers.get("retry-after");
+          const minimum = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : 0;
+          if (minimum <= S.maxRetryDelayMs) {
+            await res.body?.cancel().catch(() => undefined);
+            await sleep(Math.max(minimum, this.backoff(attempt)), o.signal);
+            continue;
+          }
         }
         text = await res.text();
       } catch (e) {
         // The request may or may not have reached the gateway: only safe requests go again.
-        if (o.retry && attempt < S.retries) { await sleep(this.backoff(attempt)); continue; }
+        o.signal?.throwIfAborted();
+        if (o.retry && attempt < S.retries) { await sleep(this.backoff(attempt), o.signal); continue; }
         const timeout = (e as Error)?.name === "TimeoutError";
         throw new SmartwareError("network", timeout ? `${o.verb}: timed out` : `${o.verb}: network error`, 0);
       }
@@ -227,12 +238,10 @@ export class SmartwareClient implements MemoryApi {
     }
   }
 
-  private backoff(attempt: number, retryAfter?: string | null): number {
+  private backoff(attempt: number): number {
     const S = this.shared;
     const cap = Math.min(S.maxRetryDelayMs, S.retryDelayMs * 2 ** attempt);
-    const jittered = Math.random() * cap; // full jitter
-    const ra = retryAfter && /^\d+$/.test(retryAfter) ? Math.min(S.maxRetryDelayMs, Number(retryAfter) * 1000) : 0;
-    return Math.max(jittered, ra);
+    return Math.random() * cap; // full jitter
   }
 
   // ------------------------------------------------------------ everyday verbs
@@ -270,8 +279,9 @@ export class SmartwareClient implements MemoryApi {
       if (out.kind === undefined) out.kind = opts.kind ?? (out.claim ? "fact" : "event");
       if (out.thread === undefined && opts.thread !== undefined) out.thread = opts.thread;
       if (out.scope === undefined && opts.scope !== undefined) out.scope = opts.scope;
-      if ("readers" in m && m.readers !== undefined) {
-        if (m.readers === null) throw new SmartwareError("invalid_parameter", "readers: null means the whole tenant; say so with audience: \"tenant\"");
+      if (out.readers !== undefined) {
+        if (out.readers === null) throw new SmartwareError("invalid_parameter", "readers: null means the whole tenant; say so with audience: \"tenant\"");
+        if (!Array.isArray(out.readers)) throw new SmartwareError("invalid_parameter", "readers must be a list of access tokens");
         if (opts.audience === "tenant") throw new SmartwareError("invalid_parameter", "pass explicit readers or audience: \"tenant\", not both");
       } else if (opts.audience === "tenant") {
         out.readers = null;
@@ -314,10 +324,10 @@ export class SmartwareClient implements MemoryApi {
 
   /** Always-loaded context (rules, preferences, profile facts) within a required token budget. */
   async profile(opts: ProfileOptions): Promise<ProfilePack> {
-    if (!opts || typeof opts.budgetTokens !== "number" || !(opts.budgetTokens > 0)) {
-      throw new SmartwareError("invalid_parameter", "profile requires budgetTokens (no unbounded ambient context)");
+    if (!opts || !Number.isSafeInteger(opts.budgetTokens) || opts.budgetTokens < 1) {
+      throw new SmartwareError("invalid_parameter", "profile requires a positive integer budgetTokens");
     }
-    const body: Json = { budget: { tokens: Math.trunc(opts.budgetTokens) } };
+    const body: Json = { budget: { tokens: opts.budgetTokens } };
     if (opts.subject !== undefined) body.subject = opts.subject;
     if (opts.asOf !== undefined) body.as_of = asOfTime(opts.asOf);
     return this.request<ProfilePack>("POST", "profile", { body, retry: true, verb: "profile" });
@@ -335,7 +345,7 @@ export class SmartwareClient implements MemoryApi {
       const next = [...new Set([...rec.readers, ...add])].sort();
       if (next.length === rec.readers.length) return { id: rec.id, version: rec.version, readers: rec.readers, changed: false };
       try {
-        await this.remember([recordToInput(rec, next)], { mode: "upsert", ifVersion: rec.version });
+        await this.remember([recordToInput(rec, next)], { mode: "upsert", ifVersion: rec.version, idempotencyKey: `share:${globalThis.crypto.randomUUID()}` });
         return { id: rec.id, version: rec.version + 1, readers: next, changed: true };
       } catch (e) {
         if (e instanceof SmartwareError && e.code === "version_conflict" && attempt < 2) continue;
@@ -391,7 +401,9 @@ function recordToInput(rec: Memory, readers: string[]): MemoryInput {
 /** Run-scoped client: see SmartwareClient.run(). */
 export class RunClient implements MemoryApi {
   private step = 0;
-  constructor(readonly client: SmartwareClient, readonly runId: string, readonly asOf: string) {}
+  constructor(readonly client: SmartwareClient, readonly runId: string, readonly asOf: string) {
+    if (typeof runId !== "string" || !runId) throw new SmartwareError("invalid_parameter", "runId must be a non-empty string");
+  }
 
   /** The idempotency key the next write without an explicit step will use. */
   get nextKey(): string {
@@ -417,12 +429,13 @@ export class RunClient implements MemoryApi {
    * (an explicit number also moves the counter past it, so later automatic steps never reuse it). */
   remember(input: string | MemoryInput | Array<string | MemoryInput>, opts: RememberOptions & { step?: number | string } = {}): Promise<RememberResponse> {
     const { step, ...rest } = opts;
-    let s: number | string;
-    if (step === undefined) s = ++this.step;
-    else {
-      s = step;
-      if (typeof step === "number") this.step = Math.max(this.step, step);
+    const s = step ?? this.step + 1;
+    if (typeof s === "number" ? !Number.isSafeInteger(s) || s < 0 : typeof s !== "string" || !s) {
+      throw new SmartwareError("invalid_parameter", "step must be a non-negative integer or a non-empty name");
     }
+    // A numeric string and the corresponding number produce the same key.
+    const n = Number(s);
+    if (Number.isSafeInteger(n) && String(n) === String(s)) this.step = Math.max(this.step, n);
     return this.client.remember(input, { ...rest, idempotencyKey: rest.idempotencyKey ?? `run:${this.runId}:${s}` });
   }
 
@@ -530,8 +543,8 @@ export class AdvancedApi {
   }
 
   /** One page of the change feed (only changes to records you can read). */
-  changesPage(cursor = 0, limit?: number): Promise<ChangesResponse> {
-    return this.#client.request("GET", "changes", { retry: true, verb: "changes", query: { cursor, limit } });
+  changesPage(cursor = 0, limit?: number, signal?: AbortSignal): Promise<ChangesResponse> {
+    return this.#client.request("GET", "changes", { retry: true, verb: "changes", query: { cursor, limit }, signal });
   }
 
   /** Changes from `cursor`, following the feed. Stops at the end unless `follow` is set, in which case it polls
@@ -540,14 +553,20 @@ export class AdvancedApi {
     let cursor = opts.cursor ?? 0;
     for (;;) {
       if (opts.signal?.aborted) return;
-      const page = await this.changesPage(cursor, opts.limit);
+      let page: ChangesResponse;
+      try { page = await this.changesPage(cursor, opts.limit, opts.signal); }
+      catch (e) {
+        if (opts.signal?.aborted) return;
+        throw e;
+      }
       for (const c of page.changes) {
         if (opts.signal?.aborted) return;
         yield c;
       }
-      const moved = page.cursor !== cursor;
-      cursor = page.cursor;
-      if (moved) continue;
+      if (page.cursor > cursor) {
+        cursor = page.cursor;
+        continue;
+      }
       if (!opts.follow) return;
       try { await sleep(opts.pollMs ?? 1000, opts.signal); } catch { return; }
     }

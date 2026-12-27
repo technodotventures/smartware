@@ -10,7 +10,7 @@ import { aliasesOf, Engine, newJournal } from "./engine.js";
 import type { Encoder } from "./encoders.js";
 import { EXTRACTION_KINDS, extractFrom, type ExtractionKind } from "./extract.js";
 import type { ChatModel } from "./llm.js";
-import { claimKey, contentHash, dedupKey, type ContextPack, KINDS, makeMemory, memoryFromJson, memoryToJson, ORIGINS, Principal,
+import { claimKey, contentHash, dedupKey, type ContextPack, KINDS, LOADS, makeMemory, memoryFromJson, memoryToJson, ORIGINS, Principal,
   pyCmp, recallRequest, type Memory, type RecallRequest, type Source } from "./model.js";
 import type { Params } from "./params.js";
 import { FEATURES } from "./params.js";
@@ -20,13 +20,12 @@ import { scanSecrets } from "./secrets.js";
 import { emptyDelta, SqliteStore, type Store, type StoreDelta } from "./store.js";
 import { countTokens, sentences, stem, STOPWORDS, stripTrailingSlashes, terms, words } from "./text.js";
 import { epochSeconds, isoformat, MIN_TIME, nowMicros, type Micros } from "./time.js";
-import { SmartwareError, type Json, checkKeys, checkWriteOptions, integer, numberInRange, strings, timestamp, enumValue,
+import { SmartwareError, type Json, checkKeys, checkOptions, integer, numberInRange, strings, timestamp, enumValue,
   pyList, pyRepr, META_MAX_DEPTH, jsonDepth, checkAliases, parseClaim, parseSources, validateEdge } from "./validation.js";
 
 const SPEC_VERSION = "0.1";
 const ENGINE_VERSION = "2.0.0";
 const ROLES = ["user", "assistant", "system", "tool", "human", "connector"];
-const LOADS = ["always", "on_scope", "on_query"];
 const WAITS = ["accepted", "stored", "indexed"];
 const DEFAULT_RECALL_BUDGET = 2000;
 const MAX_ITEMS = 200, MAX_BUDGET = 32000;
@@ -475,7 +474,7 @@ export class Service {
   }
 
   /** Run a verb under the lock, loading the caller's tenant and persisting what changed (or nothing, on error). */
-  private async verb<T>(pr: Principal, write: boolean, fn: () => T | Promise<T>, extra: string[] | null = []): Promise<T> {
+  private async verb<T>(pr: Principal, write: boolean, fn: () => T | Promise<T>): Promise<T> {
     // a credential with an empty write-scope list may write nowhere: every changing verb is refused, not only
     // remember (which checks the scope of each record)
     if (write && pr.writeScopes !== null && pr.writeScopes.length === 0) {
@@ -483,18 +482,7 @@ export class Service {
     }
     return this.lock.run(async () => {
       try {
-        await this.ready();
         await this.ensureTenant(pr.tenant);
-        if (extra !== null) await this.warm(this.engine.pendingTexts(pr.tenant)); // null for operations that never need the index
-        if (extra?.length) {
-          try {
-            await this.warm(extra);
-          } catch (e) {
-            // the query alone could not be embedded: recall still answers from the lexical channels and reports
-            // degraded: ["dense_unavailable"] (spec §5.8) rather than failing
-            if (write) throw e;
-          }
-        }
         const auditStart = this.engine.audit.length;
         try {
           const out = await fn();
@@ -554,6 +542,7 @@ export class Service {
     this.changeCount.delete(t);
     this.indexRepairs.delete(t);
     this.nextReviewExpiry.delete(t);
+    this.aliasGate.delete(t);
     this.loaded.delete(t);
     E.invalidate(t);
   }
@@ -676,6 +665,10 @@ export class Service {
     const et = raw.event_time;
     if (et !== null && typeof et === "object" && !Array.isArray(et)) {
       checkKeys(et, new Set(["start", "end", "granularity"]), "event_time");
+      timestamp(et.end);
+      if (et.granularity != null && typeof et.granularity !== "string") {
+        throw new SmartwareError("invalid_parameter", "event_time.granularity must be a string");
+      }
       meta.event_end = et.end ?? null;
       meta.event_granularity = et.granularity ?? null;
       return timestamp(et.start);
@@ -687,16 +680,16 @@ export class Service {
     checkKeys(raw, MEM_KEYS, "memory");
     const t = pr.tenant;
     if (typeof raw.content !== "string" || !raw.content) throw new SmartwareError("invalid_parameter", "content must be a non-empty string");
-    const kind = raw.kind ?? "event";
-    if (!(KINDS as readonly string[]).includes(kind) && !String(kind).startsWith("x-")) {
+    const { kind = "event", origin = kind === "event" || kind === "document" ? "observed" : "human", load = "on_query",
+      seq = 0, confidence = 1, support = 1, labels: rawLabels = [], derived_from = [] } = raw;
+    checkOptions(raw, [], ["kind", "scope", "thread", "actor"]);
+    if (!(KINDS as readonly string[]).includes(kind) && !kind.startsWith("x-")) {
       throw new SmartwareError("unsupported_parameter", `kind ${pyRepr(kind)}`);
     }
-    const origin = enumValue(raw.origin ?? (kind === "event" || kind === "document" ? "observed" : "human"), ORIGINS, "origin");
+    enumValue(origin, ORIGINS, "origin");
     if (raw.role !== undefined && raw.role !== null) enumValue(raw.role, ROLES, "role");
-    const load = enumValue(raw.load ?? "on_query", LOADS, "load");
-    for (const fld of ["scope", "thread", "actor"]) {
-      if (fld in raw && typeof raw[fld] !== "string") throw new SmartwareError("invalid_parameter", `${fld} must be a string`);
-    }
+    enumValue(load, LOADS, "load");
+    if (raw.supersedes !== undefined) strings(raw.supersedes, "supersedes");
     if ("meta" in raw && (raw.meta === null || typeof raw.meta !== "object" || Array.isArray(raw.meta))) {
       throw new SmartwareError("invalid_parameter", "meta must be an object");
     }
@@ -709,8 +702,8 @@ export class Service {
     if (kind === "entity" && raw.meta?.aliases !== undefined) checkAliases(raw.meta.aliases);
     const readers = strings(raw.readers, "readers", true);
     const writers = strings(raw.writers, "writers", true);
-    let labels = strings(raw.labels ?? [], "labels");
-    const derived = strings(raw.derived_from ?? [], "derived_from").map((s) => this.in_(t, s));
+    let labels = strings(rawLabels, "labels");
+    const derived = strings(derived_from, "derived_from").map((s) => this.in_(t, s));
     if ((origin === "extracted" || origin === "inferred") && !derived.length) {
       throw new SmartwareError("invalid_parameter", "extracted/inferred memories require derived_from");
     }
@@ -720,7 +713,7 @@ export class Service {
     }
     const claim = parseClaim(raw.claim);
     let sources = parseSources(raw.sources);
-    const meta: Json = { ...raw.meta };
+    const meta: Json = structuredClone(raw.meta ?? {});
     const eventTime = this.parseTimeField(raw, meta);
     if (origin !== "observed" && !sources.length) {
       sources = derived.length ? derived.map((s) => src(resourceUri(t, "mem", this.out(t, s)))) : [src(resourceUri(t, "principal", pr.id))];
@@ -737,10 +730,10 @@ export class Service {
       content: raw.content, kind, tenant: t, scope: raw.scope ?? "",
       readers: readers !== null ? new Set(readers) : null, writers: writers !== null ? new Set(writers) : null,
       actor: raw.actor ?? pr.id, role: raw.role ?? "", origin, thread: raw.thread ?? "",
-      seq: integer(raw.seq ?? 0, "seq"), observed_at: nowMicros(), event_time: eventTime,
+      seq: integer(seq, "seq"), observed_at: nowMicros(), event_time: eventTime,
       valid_from: timestamp(raw.valid_from), valid_to: timestamp(raw.valid_to), expires_at: timestamp(raw.expires_at),
       claim, sources, derived_from: derived, labels, load,
-      confidence: numberInRange(raw.confidence ?? 1.0, "confidence", 0, 1), support: integer(raw.support ?? 1, "support", 0), meta,
+      confidence: numberInRange(confidence, "confidence", 0, 1), support: integer(support, "support", 0), meta,
     });
     if (raw.id !== undefined && raw.id !== null) {
       const cid = raw.id;
@@ -763,7 +756,7 @@ export class Service {
 
   async remember(body: unknown, pr: Principal): Promise<Json> {
     checkKeys(body, REMEMBER_KEYS, "remember");
-    checkWriteOptions(body, ["allow_reingest"], "idempotency_key");
+    checkOptions(body, ["allow_reingest"], ["idempotency_key"]);
     const mode = enumValue(body.mode === undefined ? "append" : body.mode, ["append", "upsert", "supersede", "propose"], "mode");
     if (body.if_version != null) integer(body.if_version, "if_version", 1);
     enumValue(body.wait === undefined ? "indexed" : body.wait, WAITS, "wait");
@@ -771,10 +764,7 @@ export class Service {
     return this.verb(pr, true, async () => {
       const replay = this.replayed(body, pr); // a retry returns the original ids before anything is re-validated (M17)
       if (replay) return env(replay);
-      const raws = body.memories as Json[];
-      const mems = raws.map((raw) => this.buildMemory(raw, pr, mode)); // validate all first
-      await this.warm(mems.flatMap((m) => this.engine.textsFor(m)));
-      return env(this.rememberSync(body, pr, mode, mems));
+      return env(await this.rememberBatch(body, pr, mode, true));
     });
   }
 
@@ -784,14 +774,12 @@ export class Service {
     return key !== undefined && this.keys.has(kk) ? { ids: this.outl(pr.tenant, this.keys.get(kk)!), replayed: true, stage: "indexed" } : null;
   }
 
-  private rememberSync(body: Json, pr: Principal, mode: string, prebuilt?: Memory[]): Json {
+  private async rememberBatch(body: Json, pr: Principal, mode: string, warm = false): Promise<Json> {
     const t = pr.tenant;
     const key = body.idempotency_key;
     const kk = `${t}\0${pr.id}\0${key}`;
-    const replay = this.replayed(body, pr);
-    if (replay) return replay;
     const raws = body.memories as Json[];
-    const mems = prebuilt ?? raws.map((raw) => this.buildMemory(raw, pr, mode)); // validate all first
+    const mems = raws.map((raw) => this.buildMemory(raw, pr, mode));
     const E = this.engine;
     // every check runs before any change, so a batch is all-or-nothing (in every mode, and in the oracle)
     const seen = new Set<string>();
@@ -845,6 +833,8 @@ export class Service {
       }
       return { raw, m, existing, sup };
     });
+    // Only send new input to a remote encoder after the whole batch has passed access and version checks.
+    if (warm && this.enc.warm) await this.warm(mems.flatMap((m) => E.textsFor(m)));
     const out: string[] = [];
     for (const { raw, m, existing, sup } of plan) {
       let stale: string[] = [];
@@ -890,17 +880,16 @@ export class Service {
     }
     const rejected = ["queries", "cursor", "time"].filter((k) => k in body);
     if (rejected.length) throw new SmartwareError("unsupported_parameter", `not supported by this engine: ${pyList(rejected)}`, { parameters: rejected });
-    const budget = body.budget ?? { tokens: DEFAULT_RECALL_BUDGET };
+    const { budget = {}, include: inc = {}, scope: rawScope = {}, mode = "balanced", granularity: gran = "auto" } = body;
     checkKeys(budget, new Set(["tokens", "items", "standing"]), "budget");
-    const inc = body.include ?? {};
     checkKeys(inc, new Set(["history", "drafts", "neighbours", "explain", "labels"]), "include");
-    let scope = body.scope ?? {};
-    if (typeof scope === "string") scope = { within: scope };
+    checkOptions(inc, ["history", "drafts", "explain"]);
+    const scope = typeof rawScope === "string" ? { within: rawScope } : rawScope;
     checkKeys(scope, new Set(["within", "prefer"]), "scope");
-    if (typeof (scope.within ?? "") !== "string") throw new SmartwareError("invalid_parameter", "scope.within must be a string");
-    const prefer = strings(scope.prefer ?? [], "scope.prefer");
-    const mode = enumValue(body.mode ?? "balanced", ["fast", "balanced", "deep"], "mode");
-    const gran = enumValue(body.granularity ?? "auto", ["unit", "span", "thread", "auto"], "granularity");
+    checkOptions(scope, [], ["within"]);
+    const prefer = strings(scope.prefer === undefined ? [] : scope.prefer, "scope.prefer");
+    enumValue(mode, ["fast", "balanced", "deep"], "mode");
+    enumValue(gran, ["unit", "span", "thread", "auto"], "granularity");
     let kinds: string[] | null = null;
     let quotas: Record<string, number> = {};
     if (body.kinds !== null && typeof body.kinds === "object" && !Array.isArray(body.kinds)) {
@@ -912,17 +901,18 @@ export class Service {
     for (const k of kinds ?? []) {
       if (!(KINDS as readonly string[]).includes(k) && !k.startsWith("x-")) throw new SmartwareError("unsupported_parameter", `kind ${pyRepr(k)}`);
     }
-    const tokens = integer(budget.tokens ?? DEFAULT_RECALL_BUDGET, "budget.tokens", undefined, MAX_BUDGET);
+    const { tokens: cap = DEFAULT_RECALL_BUDGET, items = 50 } = budget;
+    const tokens = integer(cap, "budget.tokens", undefined, MAX_BUDGET);
     if (tokens < 50) throw new SmartwareError("budget_too_small", "budget.tokens must be >= 50");
-    const itemsMax = integer(budget.items ?? 50, "budget.items", 1, MAX_ITEMS);
-    const standing = integer(budget.standing ?? Math.floor(tokens / 4), "budget.standing", 0, tokens);
+    const itemsMax = integer(items, "budget.items", 1, MAX_ITEMS);
+    const standing = integer(budget.standing === undefined ? Math.floor(tokens / 4) : budget.standing, "budget.standing", 0, tokens);
     const nbh = inc.neighbours ?? 0;
     if (!(nbh === 0 || nbh === null || nbh === "auto") && (typeof nbh !== "number" || !Number.isInteger(nbh) || nbh < 0 || nbh > 10)) {
       throw new SmartwareError("invalid_parameter", "include.neighbours must be an integer 0..10 or 'auto'");
     }
     let minCov: number | null = null;
     if (body.min_coverage !== undefined && body.min_coverage !== null) minCov = numberInRange(body.min_coverage, "min_coverage", 0, 1);
-    const labels = strings(inc.labels ?? [], "include.labels");
+    const labels = strings(inc.labels === undefined ? [] : inc.labels, "include.labels");
     const asOf = timestamp(body.as_of), knownAt = timestamp(body.known_at);
     return this.verb(pr, false, async () => {
       const req = recallRequest({
@@ -933,16 +923,20 @@ export class Service {
       const E = this.engine;
       const p = E.p;
       const t = pr.tenant;
+      // Only ranking needs a complete vector index. Record reads, retries and deletion work offline.
+      if (this.enc.warm) {
+        await this.warm(E.pendingTexts(t));
+        try { await this.warm([req.query]); } catch { /* lexical channels still answer; dense reports degraded */ }
+      }
       const items: Json[] = [];
       let used = 0;
-      const taken = new Set<string>();
+      const standingIds = new Set<string>();
       const emit = (pack: ContextPack, isStanding: boolean) => {
         const viewSup = new Map(E.viewSup); // the claim view of the recall that produced this pack
         for (const it of pack.items) {
           if (used + it.tokens > tokens || items.length >= itemsMax) continue;
-          if (it.memory_ids.some((i) => taken.has(i))) continue; // already in the pack as standing context
           used += it.tokens;
-          for (const i of it.memory_ids) taken.add(i);
+          if (isStanding) for (const i of it.memory_ids) standingIds.add(i);
           const m0 = E.mem.get(it.memory_ids[0]!);
           const sup: string[] = [];
           for (const i of it.memory_ids) {
@@ -973,7 +967,7 @@ export class Service {
         if (standing > 0) {
           emit(E.recall({ ...req, budget_tokens: standing, filters: { ...req.filters, load: ["on_scope"], granularity: "unit" } }), true);
         }
-        pack = E.recall({ ...req, budget_tokens: Math.max(1, tokens - used) }); // 0 would mean "no cap" to the engine
+        pack = E.recall({ ...req, budget_tokens: Math.max(1, tokens - used), filters: { ...req.filters, standingIds } });
         emit(pack, false);
       } finally {
         E.p = p;
@@ -985,7 +979,7 @@ export class Service {
       const uncovered = uncoveredWords(String(body.query), outItems.map((i) => i.text as string), named);
       return env({ items: outItems, tokens: abstain ? 0 : used, budget: { tokens }, coverage: cov, uncovered, abstain_hint: abstain,
         snapshot: pack.snapshot, degraded, notes: pack.notes.filter((n) => !n.startsWith("degraded:")), tokenizer: this.tokenizer });
-    }, [body.query]);
+    });
   }
 
   /** Admissible entity records (§3.4) that the query names by their name or an alias, as lists of every name each
@@ -1152,15 +1146,11 @@ export class Service {
    * admissibility as recall, so it never shows what recall would hide. */
   async list(q: Json, pr: Principal): Promise<Json> {
     checkKeys(q, new Set(["kinds", "thread", "scope", "limit", "cursor", "as_of", "include_history"]), "list");
-    const kinds = q.kinds ? strings(q.kinds, "kinds") : null;
+    const kinds = strings(q.kinds, "kinds", true);
     const limit = integer(q.limit ?? 100, "limit", 1, 1000);
     const cursor = integer(q.cursor ?? 0, "cursor", 0);
     const asOf = timestamp(q.as_of);
-    if (q.thread !== undefined && typeof q.thread !== "string") throw new SmartwareError("invalid_parameter", "thread must be a string");
-    if (q.scope !== undefined && typeof q.scope !== "string") throw new SmartwareError("invalid_parameter", "scope must be a string");
-    if (q.include_history !== undefined && typeof q.include_history !== "boolean") {
-      throw new SmartwareError("invalid_parameter", "include_history must be a boolean");
-    }
+    checkOptions(q, ["include_history"], ["scope", "thread"]);
     if (kinds) for (const k of kinds) if (!k.startsWith("x-")) enumValue(k, KINDS, "kinds");
     return this.verb(pr, false, () => {
       const req = recallRequest({ query: "", principal: pr, tenant: pr.tenant, as_of: asOf ?? nowMicros(),
@@ -1193,7 +1183,7 @@ export class Service {
           observed_at: m.observed_at == null ? null : isoformat(m.observed_at), content: m.content });
       }
       return rows;
-    }, null);
+    });
   }
 
   /** Local review operates on records under the same lock and transaction as other verbs, without an encoder call. */
@@ -1215,7 +1205,7 @@ export class Service {
     }, (id) => {
       this.edgesMap.delete(id);
       this.jEdgeDel.add(id);
-    }, (id) => this.engine.mem.get(this.in_(pr.tenant, id))), null);
+    }, (id) => this.engine.mem.get(this.in_(pr.tenant, id))));
   }
 
   private edgeVisible(e: Json, pr: Principal, labels: string[] = []): boolean {
@@ -1239,7 +1229,7 @@ export class Service {
   // ------------------------------------------------------------ forget
   async forget(body: unknown, pr: Principal, opts: { ifVersion?: number } = {}): Promise<Json> {
     checkKeys(body, FORGET_KEYS, "forget");
-    checkWriteOptions(body, ["cascade", "dry_run", "allow_reingest"], "reason");
+    checkOptions(body, ["cascade", "dry_run", "allow_reingest"], ["reason"]);
     const mode = enumValue(body.mode === undefined ? "retract" : body.mode, ["retract", "redact", "purge"], "mode");
     const cascade = body.cascade ?? true;
     const list = strings(body.ids, "ids");
@@ -1297,8 +1287,9 @@ export class Service {
   // ------------------------------------------------------------ feedback / approval
   async feedback(body: unknown, pr: Principal): Promise<Json> {
     checkKeys(body, new Set(["target", "signal", "draft", "final", "note"]), "feedback");
+    checkOptions(body, [], ["draft", "final", "note"]);
     enumValue(body.signal, ["used", "helpful", "wrong", "outdated", "draft_final"], "signal");
-    return this.verb(pr, true, () => {
+    return this.verb(pr, true, async () => {
       const t = pr.tenant;
       const m = this.engine.mem.get(this.in_(t, body.target));
       if (!m || !this.canRead(m, pr)) throw new SmartwareError("not_found", String(body.target));
@@ -1308,9 +1299,9 @@ export class Service {
       else this.feedbackLog.push(fb);
       const out: Json = { recorded: true };
       if (body.signal === "draft_final" && body.draft && body.final) {
-        const rule = ruleFromDiff(String(body.draft), String(body.final));
+        const rule = ruleFromDiff(body.draft, body.final);
         if (rule) {
-          const r = this.rememberSync({ memories: [{ kind: "procedure", content: rule, origin: "inferred",
+          const r = await this.rememberBatch({ memories: [{ kind: "procedure", content: rule, origin: "inferred",
             derived_from: [this.out(t, m.id)], load: "on_scope", scope: m.scope }], mode: "propose" }, pr, "propose");
           out.rule_candidate = r.ids[0];
         }
@@ -1360,8 +1351,8 @@ export class Service {
   // ------------------------------------------------------------ reflect (deterministic consolidation)
   async reflect(body: unknown, pr: Principal): Promise<Json> {
     checkKeys(body, new Set(["scope", "threads", "kinds", "ids"]), "reflect");
-    const want = body.threads ? new Set(strings(body.threads, "threads")) : null;
-    const kinds = strings(body.kinds ?? ["summary"], "kinds");
+    const want = body.threads === undefined ? null : new Set(strings(body.threads, "threads"));
+    const kinds = strings(body.kinds === undefined ? ["summary"] : body.kinds, "kinds");
     const model = this.model;
     const extract = kinds.filter((k) => (EXTRACTION_KINDS as readonly string[]).includes(k)) as ExtractionKind[];
     if (kinds.length === 0 || kinds.some((k) => k !== "summary" && !(model && extract.includes(k as ExtractionKind)))) {
@@ -1374,38 +1365,73 @@ export class Service {
     }
     if ("ids" in body) throw new SmartwareError("invalid_parameter", "ids selects the messages to extract from (extraction kinds only)");
     if (body.scope !== undefined && typeof body.scope !== "string") throw new SmartwareError("invalid_parameter", "scope must be a string");
-    const sc = stripTrailingSlashes(String(body.scope ?? ""));
-    return this.verb(pr, true, () => {
+    const sc = stripTrailingSlashes(body.scope ?? "");
+    if (sc) requireWriteScope(pr, sc);
+    return this.verb(pr, true, async () => {
       const job = "job_" + randomBytes(6).toString("hex");
       const made: string[] = [];
+      const now = nowMicros();
       const threads = new Map<string, Memory[]>();
-      for (const m of this.engine.mem.values()) {
-        if ((m.kind === "event" || m.kind === "document") && m.status === "active" && this.canRead(m, pr)) {
-          if (want && !want.has(m.thread)) continue;
-          if (sc && !(m.scope === sc || m.scope.startsWith(sc + "/"))) continue;
-          let a = threads.get(m.thread);
-          if (!a) threads.set(m.thread, (a = []));
-          a.push(m);
-        }
+      const summaries = new Map<string, Memory[]>();
+      for (const id of this.engine.order.get(pr.tenant) ?? []) {
+        const m = this.engine.mem.get(id)!;
+        if (want && !want.has(m.thread)) continue;
+        if (sc && !(m.scope === sc || m.scope.startsWith(sc + "/"))) continue;
+        if (!pr.mayWriteScope(m.scope) || m.status !== "active" || !this.canRead(m, pr) ||
+          !Engine.validAt(m, now) || (m.expires_at !== null && m.expires_at <= now)) continue;
+        // Only a prior consolidation output can be replaced. Human notes and observed evidence stay intact.
+        const output = m.kind === "summary" && m.origin === "extracted" && m.meta._creator === "system";
+        if (!output && m.kind !== "event" && m.kind !== "document") continue;
+        // Index an existing summary by where its evidence lives now. The full lineage is checked below.
+        const source = output ? this.engine.mem.get(m.derived_from[0]!) : m;
+        if (!source || source.tenant !== pr.tenant) continue;
+        const group = source.scope + "\0" + source.thread;
+        const index = output ? summaries : threads;
+        let a = index.get(group);
+        if (!a) index.set(group, (a = []));
+        a.push(m);
       }
       const sysp = new Principal("system", ["*"], pr.tenant);
-      for (const th of [...threads.keys()].sort(pyCmp)) {
-        const ms = threads.get(th)!.sort(compareThread);
-        const key = "reflect:" + createHash("sha1").update(th + "|" + ms.map((m) => m.id).join(",")).digest("hex").slice(0, 16);
-        if (this.keys.has(`${pr.tenant}\0system\0${key}`)) continue;
+      for (const group of [...threads.keys()].sort(pyCmp)) {
+        const ms = threads.get(group)!.sort(compareThread);
+        const { scope, thread } = ms[0]!;
+        const cursor = pyDumps([scope, thread, ms.map((m) => [m.id, m.version, isoformat(m.observed_at!)])]);
+        const key = "reflect:" + createHash("sha1").update(cursor).digest("hex").slice(0, 16);
+        const replay = this.keys.get(`${pr.tenant}\0system\0${key}`)?.[0];
         let acl: Set<string> | null = null;
+        let expires = Infinity;
+        const evidence = new Set<string>();
         for (const m of ms) {
+          evidence.add(m.id);
           const rd = m.readers;
           if (rd !== null) acl = acl === null ? new Set<string>(rd) : new Set<string>([...acl].filter((x: string) => rd.has(x)));
+          expires = Math.min(expires, m.expires_at ?? Infinity, m.valid_to ?? Infinity);
         }
-        const prev = [...this.engine.mem.values()].filter((x) => x.kind === "summary" && x.thread === th && x.status === "active" &&
-          x.tenant === pr.tenant && sameReaders(x.readers, acl)).map((x) => x.id);
+        const previous = (summaries.get(group) ?? []).filter((x) => sameReaders(x.readers, acl) &&
+          x.derived_from.every((id) => evidence.has(id)));
+        if (replay) {
+          // An earlier, narrower pass may have created the replacement without permission to retire its predecessor.
+          const current = previous.find((x) => x.id === replay && x.scope === scope && x.thread === thread);
+          const moved = previous.filter((x) => x.scope !== scope || x.thread !== thread).map((x) => x.id);
+          if (current && moved.length) {
+            const links = current.supersedes;
+            this.applyReplacements(current, moved, sysp);
+            current.supersedes = [...new Set([...links, ...moved])];
+            current.version++;
+            this.engine.dirty(current.id);
+            this.engine.touch(pr.tenant);
+            this.log("remember", current.id, sysp);
+          }
+          continue;
+        }
+        const prev = previous.map((x) => x.id);
         const last = ms[ms.length - 1]!;
-        const r = this.rememberSync({ memories: [{ kind: "summary", content: extractiveSummary(ms), origin: "extracted",
-          derived_from: ms.map((m) => m.id), thread: th, supersedes: prev, sources: [{ uri: resourceUri(pr.tenant, "thread", th) }],
+        const r = await this.rememberBatch({ memories: [{ kind: "summary", content: extractiveSummary(ms), origin: "extracted",
+          derived_from: [...evidence], scope, thread, supersedes: prev, sources: [{ uri: resourceUri(pr.tenant, "thread", thread) }],
+          expires_at: Number.isFinite(expires) ? isoformat(expires) : null,
           event_time: isoformat((last.event_time ?? last.observed_at)!) }], mode: prev.length ? "supersede" : "append",
           idempotency_key: key }, sysp, prev.length ? "supersede" : "append");
-        made.push(...r.ids);
+        for (const id of r.ids) if (this.readableId(id, pr)) made.push(id);
       }
       this.jobs.set(job, { status: "completed", created: [...made], tenant: pr.tenant, owner: pr.id });
       this.jJobs.add(job);

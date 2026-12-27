@@ -53,7 +53,7 @@ class FailClosedTests(ServerTestCase):
         r = self.alice.remember("The kitchen on level 3 closes at 4pm", audience="tenant")
         self.assertIsNone(self.alice.advanced.get(r.id).readers)
         self.assertIn(r.id, self.bob.recall("kitchen level 3").ids)
-        g = self.alice.remember("Sales kickoff is in the Harbour room", readers=["group:sales"])
+        g = self.alice.remember("Sales kickoff is in the Harbour room", readers=iter(["group:sales"]))
         self.assertIn(g.id, self.bob.recall("sales kickoff room").ids)
 
     def test_readers_none_is_refused_without_saying_tenant(self) -> None:
@@ -96,9 +96,13 @@ class FailClosedTests(ServerTestCase):
         self.assertNotIn(r.id, self.alice.recall("loading dock door code").ids)
 
     def test_changes_feed_follows_cursor(self) -> None:
+        write = self.alice.remember(["First feed item", "Second feed item", "Third feed item"])
         feed = self.alice.advanced.changes(0, limit=2)
+        first = next(iter(feed))
+        self.assertEqual(feed.cursor, first["cursor"])
         seen = list(feed)
-        self.assertTrue(seen)
+        self.assertGreater(seen[0]["cursor"], first["cursor"])
+        self.assertEqual([c["id"] for c in seen[-2:]], write.ids[-2:])
         self.assertEqual(feed.cursor, max(c["cursor"] for c in seen))
         self.assertEqual(list(self.alice.advanced.changes(feed.cursor)), [])
 
@@ -141,6 +145,16 @@ class RunTests(ServerTestCase):
         self.assertEqual(named.raw.get("replayed"), False)
         self.assertTrue(self.alice.run("run-replay").remember("A named step", step="publish").replayed)
 
+    def test_numbered_steps_advance_the_counter(self) -> None:
+        run = self.alice.run("numbered")
+        first = run.remember("Explicit first step", step="1")
+        second = run.remember("Automatic second step")
+        self.assertFalse(second.replayed)
+        self.assertNotEqual(second.ids, first.ids)
+        self.assertEqual(run.remember("Replay", step=2).ids, second.ids)
+        with self.assertRaises(ValueError):
+            run.remember("Invalid step", step="")
+
     def test_explicit_as_of(self) -> None:
         old = self.alice.remember({"content": "In 2019 the office was in Richmond", "kind": "fact",
                                    "valid_from": "2019-01-01T00:00:00Z"})
@@ -149,6 +163,8 @@ class RunTests(ServerTestCase):
         self.assertIn(old.id, run.recall("office Richmond").ids)
         early = self.alice.run(as_of="2018-01-01T00:00:00Z")
         self.assertNotIn(old.id, early.recall("office Richmond").ids)
+        with self.assertRaises(InvalidParameterError):
+            early.recall("office Richmond", as_of=run.as_of)
 
 
 class ErrorTests(ServerTestCase):
@@ -223,6 +239,23 @@ class ErrorTests(ServerTestCase):
             SmartwareClient("http://memory.example.com", token="t")
         SmartwareClient("http://memory.example.com", token="t", allow_insecure_http=True)
         SmartwareClient("https://memory.example.com", token="t")
+
+    def test_invalid_urls_and_credential_callback_errors(self) -> None:
+        for suffix in ("?", "#"):
+            with self.assertRaises(ValueError):
+                SmartwareClient(self.server.url + suffix, token="t")
+
+        def fail() -> str:
+            raise RuntimeError("private token")
+
+        with self.assertRaises(UnauthorizedError) as raised:
+            SmartwareClient(self.server.url, get_token=fail).advanced.whoami()
+        self.assertNotIn("private token", str(raised.exception))
+
+    def test_import_requires_memories(self) -> None:
+        with self.assertRaises(InvalidParameterError) as raised:
+            self.alice.advanced.import_({})
+        self.assertIsNone(raised.exception.status)
 
 
 _SIGN_JS = r"""

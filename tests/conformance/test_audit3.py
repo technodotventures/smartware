@@ -118,6 +118,28 @@ class Audit3(unittest.TestCase):
         for v in ("2024-01-01T10", "2024-01-01T10:00:00.1234567", "2024-01-01 10:00Z"):
             self.assertEqual(err(s.remember, {"memories": [{"content": "p " + v, "event_time": v}]}, A), "ok", v)
 
+    def test_invalid_nested_values_are_not_coerced(self):
+        s = svc()
+        for fields in ({"kind": ["x-test"]}, {"origin": None}, {"seq": None}, {"labels": None},
+                       {"supersedes": "old"}, {"event_time": {"end": "never"}},
+                       {"event_time": {"granularity": {}}}, {"event_time": {"end": 3}}):
+            body = {"memories": [{"content": "valid"}, {"content": "bad", **fields}]}
+            self.assertEqual(err(s.remember, body, A), "invalid_parameter", fields)
+        self.assertEqual(s.export(ROOT)["manifest"]["count"], 0)
+        for fields in ({"include": {"history": "false"}}, {"include": {"drafts": 1}},
+                       {"include": {"explain": []}}, {"include": {"neighbours": False}},
+                       {"scope": {"within": None}}, {"budget": {"tokens": None}}, {"mode": None}):
+            self.assertEqual(err(s.recall, {"query": "test", **fields}, A), "invalid_parameter", fields)
+        self.assertEqual(err(s.feedback, {"target": "test", "signal": "used", "note": []}, A), "invalid_parameter")
+        self.assertEqual(err(s.reflect, {"threads": False}, A), "invalid_parameter")
+
+    def test_nested_metadata_is_detached_from_the_caller(self):
+        s = svc()
+        meta = {"aliases": ["initial"]}
+        ids = s.remember({"memories": [{"kind": "entity", "content": "Our office", "meta": meta}]}, A)["ids"]
+        meta["aliases"].append("mutated")
+        self.assertEqual(s.get(ids, A)["memories"][0]["meta"]["aliases"], ["initial"])
+
     def test_import_checks_before_writing(self):
         s = svc()
         b = Principal("root", frozenset({"*"}), tenant="B")
@@ -152,10 +174,18 @@ class Audit3(unittest.TestCase):
         for row in [None, valid, dict(valid, id=""), dict(valid, id="b", readers="all"),
                     dict(valid, id="b", claim={}), dict(valid, id="b", version=0), dict(valid, id="b", sources={}),
                     dict(valid, id="b", confidence="1"), dict(valid, id="b", scope=[]),
+                    dict(valid, id="b", meta={"entities": [42]}), dict(valid, id="b", meta={"time_refs": ["bad"]}),
+                    dict(valid, id="b", kind="entity", meta={"aliases": [""]}), dict(valid, id="\ud800"),
                     dict(valid, id="b", derived_from=[3]), dict(valid, id="b", meta={"_supersedable_by": 1})]:
             data = json.dumps(valid) + "\n" + json.dumps(row)
             self.assertEqual(err(s.import_, {"memories.jsonl": data}, ROOT), "invalid_parameter")
             self.assertFalse(s.get(["first"], ROOT)["memories"])
+        overflow = '{"id":"number","content":"bad","meta":{"value":1e999}}'
+        self.assertEqual(err(s.import_, {"memories.jsonl": overflow}, ROOT), "invalid_parameter")
+        for field in ("origin", "kind", "load", "status"):
+            data = json.dumps({**valid, field: "not-supported"})
+            self.assertEqual(err(s.import_, {"memories.jsonl": data}, ROOT), "unsupported_parameter")
+        self.assertEqual(s.export(ROOT)["manifest"]["count"], 0)
         self.assertEqual(err(s.import_, {"memories.jsonl": "", "manifest": None}, ROOT), "invalid_parameter")
 
         for edges in (None, 0, []):
@@ -196,6 +226,67 @@ class Audit3(unittest.TestCase):
         r = s.reflect({"scope": "team/a/"}, A)
         self.assertEqual(len(r["created"]), 1)
         self.assertEqual(s.get(r["created"], A)["memories"][0]["thread"], "t-a")
+
+    def test_reflect_preserves_scopes_retention_and_human_summaries(self):
+        s = svc()
+        s.remember({"memories": [
+            {"id": "a", "content": "original", "scope": "team/a", "thread": "sync", "expires_at": "2099-04-01"},
+            {"id": "b", "content": "other project", "scope": "team/b", "thread": "sync"},
+            {"id": "old", "content": "expired", "scope": "team/a", "thread": "sync", "expires_at": "2000-01-01"},
+            {"id": "manual", "kind": "summary", "content": "human note", "scope": "team/a", "thread": "sync"},
+        ]}, A)
+        self.assertEqual(s.reflect({"threads": []}, A)["created"], [])
+        created = s.reflect({"scope": "team"}, A)["created"]
+        records = s.get(created, A)["memories"]
+        self.assertEqual([(r["scope"], r["derived_from"]) for r in records], [("team/a", ["a"]), ("team/b", ["b"])])
+        self.assertEqual(records[0]["expires_at"], "2099-04-01T00:00:00")
+        self.assertEqual(s.reflect({"scope": "team/a"}, A)["created"], [])
+        s.remember({"mode": "upsert", "if_version": 1, "memories": [
+            {"id": "a", "content": "updated", "scope": "team/a", "thread": "sync"}]}, A)
+        revised = s.reflect({"scope": "team/a"}, A)["created"]
+        self.assertEqual(s.get(revised, A)["memories"][0]["supersedes"], [created[0]])
+        self.assertEqual([r["status"] for r in s.get([*created, "manual"], A)["memories"]],
+                         ["superseded", "active", "active"])
+
+    def test_reflect_follows_all_evidence_after_a_scope_move(self):
+        for restricted_first in (False, True):
+            with self.subTest(restricted_first=restricted_first):
+                s = svc()
+                document = {"id": "e", "thread": "demo", "kind": "document"}
+                s.remember({"memories": [dict(document, scope="old", content="obsolete text")]}, A)
+                old, = s.reflect({}, A)["created"]
+                s.remember({"mode": "upsert", "if_version": 1, "memories": [
+                    dict(document, scope="new", content="corrected text")]}, A)
+                new, = s.reflect({"scope": "new"} if restricted_first else {}, A)["created"]
+                if restricted_first:
+                    self.assertEqual(s.get([old], A)["memories"][0]["status"], "active")
+                    self.assertEqual(s.reflect({}, A)["created"], [])
+                before = s.get([old, new], A)["memories"]
+                previous, current = before
+                self.assertEqual((previous["status"], previous["superseded_by"]), ("superseded", new))
+                self.assertEqual((current["scope"], current["supersedes"]), ("new", [old]))
+                result = s.recall({"query": "obsolete corrected text", "kinds": ["summary"]}, A)
+                self.assertEqual([item["memory_ids"] for item in result["items"]], [[new]])
+                self.assertEqual(s.reflect({}, A)["created"], [])
+                self.assertEqual(s.get([old, new], A)["memories"], before)
+
+    def test_reflect_only_replaces_unscoped_outputs_with_complete_matching_lineage(self):
+        s = svc()
+        prior = {"kind": "summary", "origin": "extracted", "thread": "demo", "meta": {"_creator": "system"}}
+        rows = [
+            {"id": "a", "content": "one", "thread": "demo", "scope": "team/a"},
+            {"id": "b", "content": "two", "thread": "demo", "scope": "team/b"},
+            dict(prior, id="old", content="earlier version", derived_from=["a"]),
+            dict(prior, id="both", content="cross-project", derived_from=["a", "b"]),
+            dict(prior, id="other", content="other author", derived_from=["a"], meta={"_creator": "alice"}),
+            dict(prior, id="private", content="restricted", derived_from=["a"], readers=["principal:alice"]),
+        ]
+        s.import_({"memories.jsonl": "\n".join(map(json.dumps, rows))}, ROOT)
+        created = s.reflect({}, A)["created"]
+        self.assertEqual([x["supersedes"] for x in s.get(created, A)["memories"]], [["old"], []])
+        others = s.get(["both", "other", "private"], A)["memories"]
+        self.assertEqual([x["status"] for x in others], ["active"] * 3)
+        self.assertEqual(s.reflect({}, A)["created"], [])
 
     def test_meta_depth_limited(self):
         s = svc()

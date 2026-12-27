@@ -19,6 +19,7 @@
       "rate_limited",
       "unauthorized",
       "payload_too_large",
+      "unavailable",
       "internal"
      ]
     },

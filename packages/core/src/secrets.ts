@@ -3,6 +3,7 @@
 // chats; this keeps them out of ambient context. It is a safety net, not a guarantee: say so in docs.
 
 const PATTERNS: Array<[string, RegExp]> = [
+  ["smartware-token", /\bsmartware_[A-Za-z0-9_-]{32}(?![A-Za-z0-9_-])/],
   ["private-key", /-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/],
   ["aws-access-key", /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/],
   ["github-token", /\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{30,}\b|\bgithub_pat_[A-Za-z0-9_]{40,}\b/],

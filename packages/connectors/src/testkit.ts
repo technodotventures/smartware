@@ -175,6 +175,8 @@ async function runFixture(opt: ReplayOptions, statePath: string): Promise<Replay
     }
     const rep = await sync(connector, { url: server.url, token: server.connectorToken, tenant, statePath,
       membershipPath: opt.membershipPath, deleteMode: opt.deleteMode });
+    const records = readState(statePath).items;
+    const recordId = (sid: string): string => Object.hasOwn(records, sid) ? records[sid].id : clientId(connector.name, sid);
     if (step.reflect) {
       const r = await admin.advanced.reflect(Array.isArray(step.reflect) ? { threads: step.reflect } : {});
       for (const id of r.created ?? []) summaries.add(id);
@@ -186,7 +188,7 @@ async function runFixture(opt: ReplayOptions, statePath: string): Promise<Replay
     // ---- 1. source truth
     const expectations: Array<{ who: string; sid: string; visible: boolean }> = [];
     if (source) {
-      const known = new Set<string>([...source.items.keys(), ...Object.keys(readState(statePath).items ?? {})]);
+      const known = new Set<string>([...source.items.keys(), ...Object.keys(records)]);
       for (const [pname, { pr }] of who) {
         // the tokens the source says this principal holds: its own, plus the source-managed groups it is a member of
         const tok = new Set([...pr.tokens()].filter((t) => !source.groups.has(t)));
@@ -207,7 +209,7 @@ async function runFixture(opt: ReplayOptions, statePath: string): Promise<Replay
     for (const ex of expectations) {
       const p = who.get(ex.who);
       if (!p) { fails.push(`${name}: unknown principal ${ex.who}`); continue; }
-      const cid = clientId(connector.name, ex.sid);
+      const cid = recordId(ex.sid);
       const rec = await p.http.advanced.getOptional(cid);
       const sees = Boolean(rec && rec.status === "active");
       n++;
@@ -227,10 +229,10 @@ async function runFixture(opt: ReplayOptions, statePath: string): Promise<Replay
 
     // ---- 2. derived memories re-narrow (M59)
     const hiddenFor = new Map<string, Set<string>>(); // principal -> client ids it must not read
-    for (const ex of expectations) if (!ex.visible) {
+    for (const ex of expectations) if (!ex.visible && who.has(ex.who)) {
       let s = hiddenFor.get(ex.who);
       if (!s) hiddenFor.set(ex.who, (s = new Set()));
-      s.add(clientId(connector.name, ex.sid));
+      s.add(recordId(ex.sid));
     }
     for (const sumId of summaries) {
       const d = await admin.advanced.getOptional(sumId);

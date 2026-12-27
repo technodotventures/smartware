@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import type { Engine } from "./engine.js";
-import { memoryFromJson, type Memory, type Principal } from "./model.js";
-import { hasNul, integer, jsonDepth, META_MAX_DEPTH, numberInRange, parseClaim, parseSources,
+import { KINDS, LOADS, ORIGINS, STATUSES, memoryFromJson, type Memory, type Principal } from "./model.js";
+import { checkAliases, checkOptions, enumValue, hasInvalidValue, integer, jsonDepth, META_MAX_DEPTH, numberInRange, parseClaim, parseSources,
   SmartwareError, strings, timestamp, validateEdge, type Json } from "./validation.js";
 
 export const ENGINE_ID = /^mem_[0-9a-f]{24}$/;
@@ -31,7 +31,7 @@ export function parseBundle(bundle: unknown, t: string) {
   }
   const ids = new Set<string>();
   for (const d of rows) {
-    if (!d || typeof d.id !== "string" || !d.id || d.id.includes("~") || ids.has(d.id) || hasNul(d) ||
+    if (!d || typeof d.id !== "string" || !d.id || d.id.includes("~") || ids.has(d.id) || hasInvalidValue(d) ||
         typeof d.content !== "string" || (d.meta !== undefined && (!d.meta || typeof d.meta !== "object" || Array.isArray(d.meta))) ||
         (d.superseded_by != null && typeof d.superseded_by !== "string")) {
       throw new SmartwareError("invalid_parameter", "invalid or duplicate memories.jsonl record");
@@ -42,28 +42,35 @@ export function parseBundle(bundle: unknown, t: string) {
     if (jsonDepth(d.meta, 0) > META_MAX_DEPTH) throw new SmartwareError("invalid_parameter", "meta too deep");
     parseClaim(d.claim);
     parseSources(d.sources);
-    for (const key of ["kind", "scope", "thread", "actor", "role", "origin", "load", "status"]) {
-      if (key in d && typeof d[key] !== "string") throw new SmartwareError("invalid_parameter", `${key} must be a string`);
-    }
+    checkOptions(d, [], ["kind", "scope", "thread", "actor", "role"]);
+    if (d.kind !== undefined && !d.kind.startsWith("x-")) enumValue(d.kind, KINDS, "kind");
+    if (d.origin !== undefined) enumValue(d.origin, ORIGINS, "origin");
+    if (d.load !== undefined) enumValue(d.load, LOADS, "load");
+    if (d.status !== undefined) enumValue(d.status, STATUSES, "status");
     for (const key of ["observed_at", "event_time", "valid_from", "valid_to", "expires_at"]) timestamp(d[key]);
-    if (d.meta?._creator !== undefined && typeof d.meta._creator !== "string") {
-      throw new SmartwareError("invalid_parameter", "_creator must be a string");
+    const meta = d.meta ?? {};
+    checkOptions(meta, ["_explicit_superseded"], ["_creator", "_idempotency_key"]);
+    if (d.kind === "entity" && meta.aliases !== undefined) checkAliases(meta.aliases);
+    if (meta.entities !== undefined) strings(meta.entities, "meta.entities");
+    if (meta.time_refs !== undefined && (!Array.isArray(meta.time_refs) || !meta.time_refs.every((pair: unknown) =>
+      Array.isArray(pair) && pair.length === 2 && pair.every((x) => typeof x === "string")))) {
+      throw new SmartwareError("invalid_parameter", "meta.time_refs must be a list of string pairs");
     }
-    timestamp(d.meta?._valid_to);
+    timestamp(meta._valid_to);
     if ("version" in d) integer(d.version, "version", 1);
     if ("seq" in d) integer(d.seq, "seq");
     if ("support" in d) integer(d.support, "support", 0);
     if ("confidence" in d) numberInRange(d.confidence, "confidence", 0, 1);
     for (const key of ["supersedes", "derived_from", "labels"]) if (key in d) strings(d[key], key);
     for (const key of ["readers", "writers"]) if (key in d) strings(d[key], key, true);
-    if (d.meta?._supersedable_by !== undefined) strings(d.meta._supersedable_by, "_supersedable_by");
-    if (d.meta?._wseq !== undefined) integer(d.meta._wseq, "_wseq", 0, Number.MAX_SAFE_INTEGER - 1);
+    if (meta._supersedable_by !== undefined) strings(meta._supersedable_by, "_supersedable_by");
+    if (meta._wseq !== undefined) integer(meta._wseq, "_wseq", 0, Number.MAX_SAFE_INTEGER - 1);
   }
   const edgeRows = parseLines("edges.jsonl" in b ? b["edges.jsonl"] : "", "edges.jsonl");
   ids.clear();
   for (const e of edgeRows) {
     if (e === null || typeof e !== "object" || Array.isArray(e) || typeof e.from !== "string" || typeof e.to !== "string" ||
-        !e.from || !e.to || hasNul(e) || (e.id !== undefined && (typeof e.id !== "string" || !e.id || ids.has(e.id)))) {
+        !e.from || !e.to || hasInvalidValue(e) || (e.id !== undefined && (typeof e.id !== "string" || !e.id || ids.has(e.id)))) {
       throw new SmartwareError("invalid_parameter", "every edges.jsonl line is an edge with string from and to");
     }
     validateEdge(e);
@@ -76,7 +83,7 @@ export function parseBundle(bundle: unknown, t: string) {
   }
   ids.clear();
   for (const tomb of tombRows) {
-    if (!tomb || typeof tomb.id !== "string" || !tomb.id || tomb.id.includes("~") || ids.has(tomb.id) || hasNul(tomb)) {
+    if (!tomb || typeof tomb.id !== "string" || !tomb.id || tomb.id.includes("~") || ids.has(tomb.id) || hasInvalidValue(tomb)) {
       throw new SmartwareError("invalid_parameter", "invalid or duplicate tombstone");
     }
     if (tomb.tenant !== undefined && tomb.tenant !== t) throw new SmartwareError("forbidden", "tombstone tenant mismatch");

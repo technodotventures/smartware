@@ -13,7 +13,6 @@ import os
 from dataclasses import replace
 
 import numpy as np
-from sklearn.linear_model import LogisticRegression
 
 from smartware.engine import Engine, SmartwareSystem
 
@@ -52,6 +51,7 @@ def collect(base: dict, enc):
 
 
 def fit(runs, C):
+    from sklearn.linear_model import LogisticRegression
     X = np.concatenate([r[5] for r in runs])
     y = np.concatenate([r[6] for r in runs])
     mu, sd = X.mean(0), X.std(0) + 1e-6
@@ -103,7 +103,8 @@ def eval_runs(runs, models):
         sessions = {t.id: t.session_id for t in task.corpus.turns}
         row = score_query(items, query.gold_turns, query.gold_sessions, sessions, query.answer)
         scores.setdefault(bench, []).append(row)
-    return {bench: {k: float(np.mean([r[k] for r in rows if k in r])) for k in rows[0]}
+    return {bench: {k: float(np.mean([r[k] for r in rows if k in r]))
+                    for k in dict.fromkeys(k for row in rows for k in row)}
             for bench, rows in scores.items()}
 
 

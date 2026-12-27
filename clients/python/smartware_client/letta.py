@@ -62,12 +62,13 @@ def _load(src: str | os.PathLike[str] | dict[str, Any]) -> dict[str, Any]:
 def _agents(data: dict[str, Any]) -> tuple[str, list[tuple[dict[str, Any], list[dict[str, Any]]]]]:
     """(format, [(agent, blocks)]) for either layout."""
     if isinstance(data.get("agents"), list):
-        blocks = {b.get("id"): b for b in data.get("blocks") or [] if isinstance(b, dict)}
+        blocks = {b["id"]: b for b in data.get("blocks") or []
+                  if isinstance(b, dict) and isinstance(b.get("id"), str) and b["id"].strip()}
         out = []
         for a in data["agents"]:
             if not isinstance(a, dict):
                 continue
-            bl = [blocks[i] for i in a.get("block_ids") or [] if i in blocks]
+            bl = [blocks[i] for i in a.get("block_ids") or [] if isinstance(i, str) and i in blocks]
             bl += [b for b in a.get("core_memory") or [] if isinstance(b, dict)]
             out.append((a, bl))
         return "multi", out
@@ -96,24 +97,24 @@ def _message(m: dict[str, Any], include_reasoning: bool) -> tuple[str | None, st
                 text = wrapped["message"]
         return (text if text.strip() else None), "user", "empty_messages"
     if role == "assistant":
-        reply = None
+        replies = []
         for tc in m.get("tool_calls") or []:
-            fn = (tc or {}).get("function") or {}
-            if fn.get("name") == "send_message":
+            fn = tc.get("function") if isinstance(tc, dict) else None
+            if not isinstance(fn, dict) or fn.get("name") != "send_message":
+                continue
+            args = fn.get("arguments")
+            if isinstance(args, str):
                 try:
-                    args = json.loads(fn.get("arguments") or "{}")
+                    args = json.loads(args)
                 except ValueError:
-                    args = {}
-                if isinstance(args.get("message"), str):
-                    reply = args["message"]
-        if reply is None and not (m.get("tool_calls") or []):
-            reply = text  # a plain assistant message (newer Letta agents reply without send_message)
-        parts = []
-        if include_reasoning and text.strip() and reply != text:
-            parts.append(f"(thinking) {text}")
-        if reply:
-            parts.append(reply)
-        body = "\n".join(parts)
+                    continue
+            if isinstance(args, dict) and isinstance(args.get("message"), str):
+                replies.append(args["message"])
+        if not m.get("tool_calls"):
+            replies.append(text)  # plain assistant message
+        elif include_reasoning and text.strip() and text not in replies:
+            replies.insert(0, f"(thinking) {text}")
+        body = "\n".join(replies)
         return (body if body.strip() else None), "assistant", "tool_calls_without_reply"
     return None, str(role), "other_roles"
 
@@ -129,10 +130,12 @@ def _write(client: SmartwareClient, mems: list[dict[str, Any]], agent_key: str, 
     dedup = 0
     for i in range(0, len(mems), batch):
         chunk = mems[i:i + batch]
-        r = client.remember(chunk, idempotency_key=_key(agent_key, f"{part}:{i // batch}", chunk), mode="append",
-                            **kw)
+        # Preserve default import keys. A different requested audience must never replay a prior write.
+        payload = [chunk, kw] if kw else chunk
+        key = _key(agent_key, f"{part}:{i // batch}", payload)
+        r = client.remember(chunk, idempotency_key=key, mode="append", **kw)
         ids += r.ids
-        dedup += len(r.deduplicated)
+        dedup += len(r.ids) if r.replayed else len(r.deduplicated)
     return ids, dedup
 
 
@@ -140,12 +143,16 @@ def import_af(path_or_dict: str | os.PathLike[str] | dict[str, Any], client: Sma
               readers: Any = _UNSET, audience: str | None = None, include_reasoning: bool = False,
               batch_size: int = 100) -> dict[str, Any]:
     """Import a Letta agent file. Returns what was written, per agent, and what was skipped and why."""
+    if type(batch_size) is not int or batch_size < 1:
+        raise ValueError("batch_size must be a positive integer")
     data = _load(path_or_dict)
     fmt, agents = _agents(data)
     kw: dict[str, Any] = {}
     if readers is not _UNSET:
-        kw["readers"] = readers
-    if audience is not None:
+        if readers is None or isinstance(readers, str) or audience is not None:
+            raise ValueError("pass a list of reader tokens or an audience")
+        kw["readers"] = list(readers)
+    if audience not in (None, "self"):
         kw["audience"] = audience
     summaries = []
     for agent, blocks in agents:
@@ -193,9 +200,11 @@ def import_af(path_or_dict: str | os.PathLike[str] | dict[str, Any], client: Sma
 
         docs: list[dict[str, Any]] = []
         passages = list(agent.get("passages") or []) + list(agent.get("archival_memory") or [])
-        if agent is not data:  # multi-entity layout: top-level passages name their agent
+        # Only an explicit agent id can link a top-level passage to a multi-agent export.
+        agent_id = agent.get("id")
+        if agent is not data and isinstance(agent_id, str) and agent_id.strip():
             passages += [x for x in data.get("passages") or []
-                         if isinstance(x, dict) and x.get("agent_id") == agent.get("id")]
+                         if isinstance(x, dict) and x.get("agent_id") == agent_id]
         for n, p in enumerate(passages):
             text = p.get("text") if isinstance(p, dict) else p if isinstance(p, str) else None
             if not isinstance(text, str) or not text.strip():

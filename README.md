@@ -37,7 +37,6 @@ What makes it different, in one line each:
 bun install --frozen-lockfile --ignore-scripts
 bun run build
 bun packages/server/bin/smartware.js doctor --self
-bun packages/server/bin/smartware.js serve
 ```
 
 For the commands below, `smartware` means `bun packages/server/bin/smartware.js` or the CLI from a verified release.
@@ -53,25 +52,40 @@ Set the absolute path to your checkout in the client configuration.
   "env": { "SMARTWARE_PRINCIPAL": "you", "SMARTWARE_TENANT": "personal" } } } }
 ```
 
-**A server for an app or a team (HTTP binding and MCP Streamable HTTP on one port):**
+**Run a local server** for HTTP and Streamable HTTP. In the repository root, create a key for Alice and start
+the server in the background. The key file stores only a hash. Keep this terminal open for the example.
 
 ```bash
-smartware keys add --keys keys.json --id alice --tenant acme --groups sales     # prints a token once; only its hash is kept
-smartware serve --http 8787 --keys keys.json --store /var/lib/smartware/smartware.db        # or --oidc-issuer https://idp... for OAuth
+demo_token="$(bun packages/server/bin/smartware.js keys add --keys keys.json --id alice --tenant acme --groups sales)"
+bun packages/server/bin/smartware.js serve --http 8787 --keys keys.json --store demo.db &
+server_pid=$!
 ```
 
-**From code:**
+**Try the client** by saving this as `example.ts` in the repository root. In an app with the client installed,
+import from `@technodotventures/smartware-client` instead.
 
 ```ts
-import { SmartwareClient } from "@technodotventures/smartware-client";
-const memory = new SmartwareClient({ url: "http://127.0.0.1:8787", getToken: () => process.env.SMARTWARE_TOKEN! });
+import { SmartwareClient } from "./packages/client/dist/index.js";
+
+const memory = new SmartwareClient({ url: "http://127.0.0.1:8787", token: process.env.SMARTWARE_TOKEN });
 await memory.remember("Alice prefers oat-milk flat whites", { kind: "preference" });   // private to the writer by default
 const pack = await memory.recall("What coffee does Alice like?", { budgetTokens: 1500 });
+for (const item of pack.items) console.log(item.text);
+```
+
+Once the server is ready, run the example in the same terminal. Then stop the server and export the same store.
+
+```bash
+SMARTWARE_TOKEN="$demo_token" bun example.ts
+unset demo_token
+kill "$server_pid"
+wait "$server_pid"
+bun packages/server/bin/smartware.js export --store demo.db --tenant acme --out acme.smartware
 ```
 
 Adapters include LangGraph stores, Vercel AI SDK middleware, Mastra tools and processors, and a Letta importer.
-Moving in: `smartware import-from mcp-memory|mem0|letta <file> --tenant <t> --as <user>` reads the other project's file as
-data. Moving out: `smartware export --tenant <t> --out acme.smartware` writes a lossless bundle any Smartware engine can import.
+Use `smartware import-from mcp-memory|mem0|letta <file> --store demo.db --tenant acme --as alice` to read another
+project's file as data. See [operations](docs/OPERATIONS.md) for production authentication, stores and backups.
 
 ## The kit
 
@@ -114,7 +128,8 @@ python3 -m pip install -r requirements-dev.txt  # Python 3.12+ in a virtual envi
 bun run typecheck             # check and build all workspaces
 bun run lint                  # Oxlint, warnings fail the build
 bun run lint:py               # Ruff
-bun test                      # 100+ TypeScript tests
+bun test                      # engine, server, clients, adapters and connectors on Bun
+bun run test:node             # the same suite on Node 22.13 or later
 bun run test:py               # oracle suite, oracle suite against the TS engine, Python client
 bun run check:schemas         # verify the wire schemas
 bun run check:release         # the release gate

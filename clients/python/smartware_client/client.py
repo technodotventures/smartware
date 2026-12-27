@@ -59,7 +59,7 @@ AUDIENCES = ("self", "tenant")
 DEFAULT_RECALL_BUDGET = 2000
 
 _UNSET: Any = object()
-TimeLike = str | _dt.datetime | None
+TimeLike = str | _dt.date | None
 DegradedHook = Callable[[str, list[str]], None]
 
 
@@ -71,8 +71,10 @@ def _iso(t: TimeLike) -> str | None:
         if t.tzinfo is None:
             t = t.replace(tzinfo=_dt.UTC)
         return t.astimezone(_dt.UTC).isoformat()
+    if isinstance(t, _dt.date):
+        return t.isoformat()
     if isinstance(t, str) and t.strip():
-        return t
+        return t.strip()
     raise TypeError("times are ISO 8601 strings or datetime objects")
 
 
@@ -190,13 +192,19 @@ class SmartwareClient:
         except Exception:
             log.exception("smartware on_degraded hook raised")
 
-    def _next_key(self, step: str | None) -> str | None:
+    def _next_key(self, step: str | int | None) -> str | None:
         if self._run_id is None:
             return None
-        if step is None:
-            with self._step_lock:
+        with self._step_lock:
+            if step is None:
                 self._step += 1
-                step = str(self._step)
+                step = self._step
+            elif type(step) is int and step >= 0:
+                self._step = max(self._step, step)
+            elif not isinstance(step, str) or not step:
+                raise ValueError("step must be a non-negative integer or a non-empty name")
+            elif re.fullmatch(r"[1-9][0-9]{0,15}", step):
+                self._step = max(self._step, int(step))
         return f"run:{self._run_id}:{step}"
 
     # ------------------------------------------------------------------ everyday verbs
@@ -207,7 +215,7 @@ class SmartwareClient:
                known_at: TimeLike = None) -> ContextPack:
         """Recall a budgeted, cited context pack for ``query``.
 
-        In a run, ``as_of`` defaults to the run's pinned time. ``scope`` limits recall to a scope path and the paths
+        In a run, ``as_of`` must match the run's pinned time. ``scope`` limits recall to a scope path and the paths
         under it. ``kinds`` is a list (restrict) or a map of kind to item quota.
         """
         if not isinstance(query, str) or not query.strip():
@@ -218,6 +226,8 @@ class SmartwareClient:
             budget["items"] = budget_items
         body: Json = {"query": query, "budget": budget}
         at = as_of_time(as_of) if as_of is not None else self._as_of
+        if self._as_of is not None and at != self._as_of:
+            raise InvalidParameterError("invalid_parameter", "a run pins as_of once. Start another run for a different time")
         if at is not None:
             body["as_of"] = at
         if known_at is not None:
@@ -241,7 +251,7 @@ class SmartwareClient:
                  claim: Json | None = None, thread: str | None = None, idempotency_key: str | None = None,
                  mode: str | None = None, scope: str | None = None, meta: Json | None = None,
                  if_version: int | None = None, allow_reingest: bool = False,
-                 step: str | None = None) -> RememberResult:
+                 step: str | int | None = None) -> RememberResult:
         """Store one record, a memory dict (``MemoryInput``), or a list of either.
 
         Readers default to you alone (``["principal:<you>"]``). Pass ``readers=[...]`` to name access tokens, or
@@ -261,9 +271,11 @@ class SmartwareClient:
                 raise ValueError("readers=None means everyone in the tenant; say audience='tenant' if you mean it")
             if audience is not None:
                 raise ValueError("pass readers or audience, not both")
-            if isinstance(readers, str) or not all(isinstance(r, str) for r in readers):
+            if isinstance(readers, str):
                 raise TypeError("readers is a list of access tokens such as 'principal:bob' or 'group:sales'")
             readers = list(readers)
+            if not all(isinstance(r, str) for r in readers):
+                raise TypeError("readers must contain only strings")
         mems: list[Json] = []
         for raw in items:
             m = dict(raw)
@@ -473,9 +485,12 @@ class ChangeFeed:
         while True:
             out = self._c._call("GET", ["changes"], "changes", query={"cursor": self.cursor, "limit": self._limit},
                                 retry=True)
-            nxt = int(out.get("cursor", self.cursor))
-            yield from out.get("changes") or []
-            if nxt <= self.cursor:
+            start = self.cursor
+            nxt = int(out.get("cursor", start))
+            for change in out.get("changes") or []:
+                self.cursor = int(change["cursor"])
+                yield change
+            if nxt <= start:
                 return
             self.cursor = nxt
 
@@ -597,7 +612,7 @@ class Advanced:
 
     def import_(self, bundle: Json) -> Json:
         """Import a bundle (tenant administrators only). Records are data: nothing in a bundle is evaluated."""
-        if not isinstance(bundle, dict) or not isinstance(bundle.get("memories.jsonl", ""), str):
+        if not isinstance(bundle, dict) or not isinstance(bundle.get("memories.jsonl"), str):
             raise InvalidParameterError("invalid_parameter", "bundle needs memories.jsonl")
         body = {k: v for k, v in bundle.items() if k in ("manifest", "memories.jsonl", "edges.jsonl")}
         return self._c._call("POST", ["import"], "import", body=body)

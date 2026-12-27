@@ -35,7 +35,7 @@ test("metrics: greedy skip packing, evidence recall and MRR", () => {
 });
 
 test("runEval: Smartware and baselines on a tiny set", async () => {
-  const sets = await readSet(set);
+  const sets = readSet(set);
   const { summary, rows } = await runEval(sets, { systems: ["smartware", "bm25", "dense"], encoder: "hashing", ranker: "auto", k: 50, qaBudget: 2000, concurrency: 2 });
   assert.equal(summary.questions, 2);
   assert.equal(summary.systems.smartware["recall@1000"].mean, 1);
@@ -63,10 +63,34 @@ test("reader and judge through an OpenAI-compatible API, with the gold-evidence 
   process.env.SMARTWARE_EVAL_TEST_KEY = "test-key-not-real";
   try {
     const reader = modelFrom(`openai:fake-model@http://127.0.0.1:${srv.address().port}/v1`, "SMARTWARE_EVAL_TEST_KEY");
-    const { summary, rows } = await runEval(await readSet(set), { systems: ["smartware", "bm25"], encoder: "hashing", ranker: "auto", k: 50, reader, qaBudget: 2000, concurrency: 2 });
+    const { summary, rows } = await runEval(readSet(set), { systems: ["smartware", "bm25"], encoder: "hashing", ranker: "auto", k: 50, reader, qaBudget: 2000, concurrency: 2 });
     assert.equal(seenAuth, "Bearer test-key-not-real");
     assert.equal(summary.systems.ceiling.qa.mean, 1);
     assert.equal(summary.systems.smartware.qa.mean, 1);
     assert.ok(rows.every((r) => !JSON.stringify(r).includes("test-key-not-real")));
   } finally { srv.close(); }
+});
+
+const offline = { systems: ["bm25"], encoder: "hashing", ranker: "auto", k: 10, qaBudget: 500, concurrency: 1 };
+
+test("eval streams bounded input and never retains private context in results", async () => {
+  const path = join(dir, "stream.jsonl");
+  const [h] = await Array.fromAsync(readSet(set));
+  writeFileSync(path, JSON.stringify(h) + "\nmalformed line\n");
+  const result = await runEval(readSet(path, 1), offline);
+  assert.equal(result.summary.questions, 1);
+  assert.ok(!JSON.stringify(result).includes("Biscuit"));
+  await assert.rejects(runEval(readSet(path), offline), /line 2: invalid/);
+  await assert.rejects(runEval(readSet(path, 0), offline), /positive integer/);
+  await assert.rejects(runEval(readSet(join(dir, "missing")), offline), /ENOENT/);
+});
+
+test("eval rejects unpairable data before grading, and rejects ambiguous judge text", async () => {
+  const [h] = await Array.fromAsync(readSet(set));
+  const reader = { name: "stub", complete: async () => "beagle" };
+  const judge = { name: "stub", complete: async () => "CORRECT or WRONG" };
+  await assert.rejects(runEval([h, h], offline), /duplicate haystack/);
+  await assert.rejects(runEval([{ ...h, memories: [] }], offline), /evidence/);
+  await assert.rejects(runEval([{ ...h, memories: mems.concat(mems) }], offline), /unique id/);
+  await assert.rejects(runEval([h], { ...offline, reader, judge }), /invalid verdict/);
 });

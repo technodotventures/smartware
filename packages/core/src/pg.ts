@@ -49,11 +49,13 @@ export function parsePgUrl(url: string, env: NodeJS.ProcessEnv = process.env): P
   };
 }
 
-/** The URL with any password removed, for logs. */
+/** Keep only the connection location in logs. A query string or fragment can contain credentials too. */
 export function redactPgUrl(url: string): string {
   try {
     const u = new URL(url);
     if (u.password) u.password = "***";
+    u.search = "";
+    u.hash = "";
     return u.toString();
   } catch {
     return "postgres://(unparseable)";
@@ -122,8 +124,19 @@ export class PgConnection {
 
   static async connect(cfg: PgConfig): Promise<PgConnection> {
     const c = new PgConnection(cfg);
-    await c.open();
-    return c;
+    // Cover startup and TLS negotiation too. A TCP peer can accept without ever answering.
+    const timeout = setTimeout(() => {
+      c.sock?.destroy(new Error(`connect to ${cfg.host}:${cfg.port} timed out`));
+    }, cfg.connectTimeoutMs);
+    try {
+      await c.open();
+      return c;
+    } catch (e) {
+      c.sock?.destroy();
+      throw e;
+    } finally {
+      clearTimeout(timeout);
+    }
   }
 
   get closed(): boolean { return this.dead !== null; }
@@ -138,9 +151,9 @@ export class PgConnection {
     const cfg = this.cfg;
     let sock: Socket | TLSSocket = await new Promise<Socket>((ok, fail) => {
       const s = netConnect({ host: cfg.host, port: cfg.port });
-      const t = setTimeout(() => { s.destroy(); fail(new Error(`connect to ${cfg.host}:${cfg.port} timed out`)); }, cfg.connectTimeoutMs);
-      s.once("connect", () => { clearTimeout(t); ok(s); });
-      s.once("error", (e) => { clearTimeout(t); fail(e); });
+      this.sock = s;
+      s.once("connect", () => ok(s));
+      s.once("error", fail);
     });
     sock.setNoDelay(true);
     if (cfg.sslmode !== "disable") {
@@ -150,6 +163,7 @@ export class PgConnection {
       const answer = await new Promise<string>((ok, fail) => {
         sock.once("data", (d) => ok(d.subarray(0, 1).toString("latin1")));
         sock.once("error", fail);
+        sock.once("close", () => fail(new Error("postgres connection closed during TLS negotiation")));
       });
       if (answer === "S") {
         // as libpq: "require" with a root certificate given verifies the chain (verify-ca)
@@ -160,7 +174,9 @@ export class PgConnection {
         if (mode === "verify-ca") opts.checkServerIdentity = () => undefined;
         sock = await new Promise<TLSSocket>((ok, fail) => {
           const t = tlsConnect(opts, () => ok(t));
+          this.sock = t;
           t.once("error", fail);
+          t.once("close", () => fail(new Error("postgres connection closed during TLS negotiation")));
         });
         this.tls = true;
       } else if (cfg.sslmode === "require" || cfg.sslmode === "verify-ca" || cfg.sslmode === "verify-full") {
@@ -377,6 +393,7 @@ function errorFields(b: Buffer): Record<string, string> {
   while (i < b.length && b[i] !== 0) {
     const k = String.fromCharCode(b[i]!);
     const end = b.indexOf(0, i + 1);
+    if (end < 0) break; // a truncated error cannot advance the field cursor
     f[k] = b.subarray(i + 1, end).toString("utf8");
     i = end + 1;
   }
@@ -425,11 +442,14 @@ export function markUnavailable(e: unknown): Error {
 export class PgPool {
   private idle: PgConnection[] = [];
   private busy = 0;
-  private waiting: Array<(c: PgConnection | Error) => void> = [];
+  private closed = false;
+  private waiting: PromiseWithResolvers<PgConnection>[] = [];
   private reaper: ReturnType<typeof setTimeout> | null = null;
   private lastUsed = new WeakMap<PgConnection, number>();
   /** Idle connections are closed after `idleMs` (default 30 s), so a quiet process holds none. */
-  constructor(readonly cfg: PgConfig, readonly max = 4, readonly idleMs = 30_000) {}
+  constructor(readonly cfg: PgConfig, readonly max = 4, readonly idleMs = 30_000) {
+    if (!Number.isSafeInteger(max) || max < 1) throw new Error("pool size must be a positive integer");
+  }
 
   async with<T>(fn: (c: PgConnection) => Promise<T>): Promise<T> {
     let c: PgConnection;
@@ -456,6 +476,7 @@ export class PgPool {
   }
 
   private async take(): Promise<PgConnection> {
+    if (this.closed) throw new Error("postgres pool closed");
     for (;;) {
       const c = this.idle.pop();
       if (!c) break;
@@ -464,32 +485,40 @@ export class PgPool {
     if (this.busy < this.max) {
       this.busy++;
       try {
-        return await PgConnection.connect(this.cfg);
+        const c = await PgConnection.connect(this.cfg);
+        if (!this.closed) return c;
+        await c.close();
+        throw new Error("postgres pool closed");
       } catch (e) {
         this.busy--;
+        // Fail fast if the server is down. Otherwise offer the freed slot to the oldest caller.
+        if (!this.busy) this.rejectWaiting(e);
+        else this.waiting.shift()?.resolve(this.take());
         throw e;
       }
     }
-    return new Promise((ok, fail) => this.waiting.push((c) => {
-      if (c instanceof Error) return fail(c);
-      this.busy++;
-      ok(c);
-    }));
+    const waiter = Promise.withResolvers<PgConnection>();
+    this.waiting.push(waiter);
+    return waiter.promise;
   }
 
   private give(c: PgConnection) {
+    const waiter = this.waiting.shift();
+    if (waiter && !c.closed) { waiter.resolve(c); return; } // still busy
     this.busy--;
+    if (this.closed) { void c.close(); return; }
     if (c.closed) {
-      const w = this.waiting.shift();
-      if (w) { this.busy++; PgConnection.connect(this.cfg).then((n) => { this.busy--; w(n); }, (e) => { this.busy--; w(e); }); }
+      waiter?.resolve(this.take());
       return;
     }
-    const w = this.waiting.shift();
-    if (w) { w(c); return; }
     c.hold(false);
     this.idle.push(c);
     this.lastUsed.set(c, Date.now());
     this.scheduleReap();
+  }
+
+  private rejectWaiting(error: unknown) {
+    for (const waiter of this.waiting.splice(0)) waiter.reject(error);
   }
 
   private scheduleReap() {
@@ -509,6 +538,8 @@ export class PgPool {
   }
 
   async close() {
+    this.closed = true;
+    this.rejectWaiting(new Error("postgres pool closed"));
     if (this.reaper) { clearTimeout(this.reaper); this.reaper = null; }
     for (const c of this.idle.splice(0)) await c.close();
   }

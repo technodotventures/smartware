@@ -363,7 +363,10 @@ async function runSync(c: Connector, opt: SyncOptions): Promise<SyncReport> {
     const members = g.members.map((m) => c.principalResolver(m)).filter((x): x is string => typeof x === "string" && !!x);
     groups.set(g.group, [...new Set(members)].sort());
   }
-  const deletions = (pulled.deletions ?? []).filter((d) => !seenIds.has(d));
+  const deletions = pulled.deletions ?? [];
+  if (!Array.isArray(deletions) || deletions.some((id) => typeof id !== "string" || !id || seenIds.has(id))) {
+    throw new Error("deletions must contain non-empty source ids absent from the pulled items");
+  }
 
   let sinceSave = 0;
   const save = (withCursor: boolean) => {
@@ -387,6 +390,27 @@ async function runSync(c: Connector, opt: SyncOptions): Promise<SyncReport> {
     state.binding = { tenant: me.tenant, principal: me.id, generation: randomUUID() };
     save(false);
   }
+  const publishGroups = () => {
+    if (!opt.membershipPath) return;
+    mkdirSync(dirname(opt.membershipPath), { recursive: true });
+    writeJsonAtomic(opt.membershipPath, { format: 1, connector: c.name, tenant: me.tenant, updated_at: new Date().toISOString(), groups: state.groups });
+  };
+  // Revoke access before writing fresh content. Add members only after stale records have been removed.
+  const changedGroups = [...groups].filter(([group, members]) =>
+    JSON.stringify(state.groups[group]) !== JSON.stringify(members));
+  let revoked = false;
+  for (const [group, members] of changedGroups) {
+    const previous = state.groups[group];
+    if (previous) {
+      const next = new Set(members);
+      const retained = previous.filter((id) => next.has(id));
+      if (retained.length < previous.length) {
+        state.groups[group] = retained;
+        revoked = true;
+      }
+    }
+  }
+  if (revoked) publishGroups();
   const generation = state.binding.generation;
   const writeKey = (st: ItemState, p: Prepared) => `${generation}:${st.id}:${st.n + 1}:${p.hash.slice(0, 12)}${p.acl.slice(0, 8)}`;
 
@@ -492,17 +516,12 @@ async function runSync(c: Connector, opt: SyncOptions): Promise<SyncReport> {
     if (++sinceSave >= 50) save(false);
   }
 
-  for (const [group, members] of groups) {
-    if (JSON.stringify(state.groups[group] ?? null) !== JSON.stringify(members)) {
-      state.groups[group] = members;
-      report.groupsChanged++;
-      log("group", { group, members: members.length });
-    }
+  report.groupsChanged = changedGroups.length;
+  for (const [group, members] of changedGroups) {
+    state.groups[group] = members;
+    log("group", { group, members: members.length });
   }
-  if (opt.membershipPath) {
-    mkdirSync(dirname(opt.membershipPath), { recursive: true });
-    writeJsonAtomic(opt.membershipPath, { format: 1, connector: c.name, tenant: me.tenant, updated_at: new Date().toISOString(), groups: state.groups });
-  }
+  publishGroups();
 
   save(true);
   report.lag = lagReport(runLag);

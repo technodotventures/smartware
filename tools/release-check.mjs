@@ -18,7 +18,7 @@ const output = process.argv[2] === "--out" ? resolve(process.argv[3]) : null;
 const fails = [];
 const fail = (m) => fails.push(m);
 const LIFECYCLE = ["preinstall", "install", "postinstall", "prepare", "prepublish", "prepublishOnly", "prepack", "postpack",
-  "preuninstall", "uninstall", "postuninstall"];
+  "preuninstall", "uninstall", "postuninstall", "publish", "postpublish", "preprepare", "postprepare"];
 const DEV_ALLOW = new Set(["typescript", "@types/node", "oxlint", "zod"]);
 
 const pkgDirs = ["packages/core", "packages/server", "packages/client", "packages/connectors",
@@ -27,8 +27,16 @@ const pkgDirs = ["packages/core", "packages/server", "packages/client", "package
 // ---- packages
 const root = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
 for (const k of Object.keys(root.scripts ?? {})) if (LIFECYCLE.includes(k)) fail(`root package.json: lifecycle script "${k}"`);
-for (const d of Object.keys({ ...root.dependencies })) fail(`root package.json: runtime dependency ${d}`);
-for (const d of Object.keys({ ...root.devDependencies })) if (!DEV_ALLOW.has(d)) fail(`root package.json: dev dependency ${d} not in the allowlist`);
+const expectedDirs = new Set(pkgDirs);
+for (const pattern of root.workspaces) {
+  for (const path of new Bun.Glob(pattern + "/package.json").scanSync({ cwd: ROOT })) {
+    const dir = path.slice(0, -"/package.json".length);
+    if (!expectedDirs.delete(dir)) fail(`${dir}: unexpected or duplicate workspace`);
+  }
+}
+for (const dir of expectedDirs) fail(`${dir}: expected workspace is missing`);
+for (const d of Object.keys({ ...root.dependencies, ...root.optionalDependencies, ...root.peerDependencies })) fail(`root package.json: runtime dependency ${d}`);
+for (const d of Object.keys(root.devDependencies ?? {})) if (!DEV_ALLOW.has(d)) fail(`root package.json: dev dependency ${d} not in the allowlist`);
 const components = [];
 const workspaces = new Map(pkgDirs.map((dir) => {
   const pkg = JSON.parse(readFileSync(join(ROOT, dir, "package.json"), "utf8"));
@@ -87,9 +95,10 @@ for (const f of tracked) {
 }
 
 // ---- credentials in tracked files
-const SECRET = [[/-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/, "private key"], [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, "AWS key"],
+const SECRET = [[/\bsmartware_[A-Za-z0-9_-]{32}(?![A-Za-z0-9_-])/, "Smartware token"],
+  [/\bgithub_pat_[A-Za-z0-9_]{40,}/, "GitHub token"], [/-----BEGIN (?:RSA |EC |OPENSSH |DSA |PGP )?PRIVATE KEY-----/, "private key"], [/\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/, "AWS key"],
   [/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{36,}\b/, "GitHub token"], [/\bsk-ant-[A-Za-z0-9_-]{30,}\b/, "Anthropic key"],
-  [/\bsk-(?:proj-)?[A-Za-z0-9]{32,}\b/, "OpenAI key"], [/\bxox[abprs]-[0-9A-Za-z-]{20,}\b/, "Slack token"], [/\bnpm_[A-Za-z0-9]{36}\b/, "npm token"]];
+  [/\bsk-(?:proj-|svcacct-|admin-)?[A-Za-z0-9_-]{32,}/, "OpenAI key"], [/\bxox[abprs]-[0-9A-Za-z-]{20,}\b/, "Slack token"], [/\bnpm_[A-Za-z0-9]{36}\b/, "npm token"]];
 const SECRET_ALLOW = /(^|\/)test(s)?\/|secrets\.ts$|release-check\.mjs$|test_.*\.py$/;
 for (const f of tracked) {
   if (SECRET_ALLOW.test(f) || /\.(png|jpg|gz|db|swenc|pkl)$/.test(f)) continue;

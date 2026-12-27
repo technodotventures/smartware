@@ -9,3 +9,20 @@ dist-release/
 
 # benchmark data fetched by .loopy/setup.sh (dev machines keep it in ../vendor instead)
 /vendor/
+
+# Local credentials, stores and exports
+.env
+.env.*
+!.env.example
+keys.json
+keys.json.pending
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.smartware
+.venv/
+.ruff_cache/
+.DS_Store
