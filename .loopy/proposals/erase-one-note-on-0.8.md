@@ -1,6 +1,7 @@
 # Decision: let the owner erase one note on 0.8
 
-Status: **needs the Operator's approval.** Nothing in 0.8 has been changed. This was tried in a private copy of 0.8.1 only.
+Status: **needs the Operator's approval.** Nothing in 0.8 has been changed. This was tried in a separate copy of 0.8.1 only.
+The trial code and its checks are in [this patch](erase-one-note-on-0.8.trial.patch). It is not for use.
 
 **Recommendation: approve a separate, owner-only `erase` for 0.8 and release it as 0.9.0. Leave `forget` as it is. Move to 2.0
 later, as its own project.**
@@ -29,7 +30,7 @@ can't honestly tell someone their note is gone for good.
 The note's text, author, source and exact time are removed. Its id, type, scope, date, place in the chain and old hash stay. A later,
 hashed record says it was erased. The checker accepts a blank record only if it has exactly this shape and that later record names it.
 
-**Passed:** all 41 checks, and all 752 existing 0.8 tests.
+**Passed:** all 43 checks, and all 752 existing 0.8 tests.
 
 - The words were gone from evidence, claims, search, pages, git history, queue, logs and databases. This held after a restart,
   a full index rebuild, and an export and restore.
@@ -48,12 +49,13 @@ hashed record says it was erased. The checker accepts a blank record only if it 
   data folder so they can be deleted. Restoring an old copy brings the note back.
 - **Other notes are not searched.** If the same words were typed in another note, or in the reason for a forget, they stay.
 - **If another program has the database open,** erasing reports "not finished" and completes on the next open.
-- **It blocks other work briefly:** 0.8 seconds with 5,000 notes. Larger stores were not measured.
+- **It blocks other work briefly:** about 1 second with 5,000 notes. Larger stores were not measured.
 - **Older versions** open an erased folder, but their checker will report the blank record as a break.
 - **Not tested:** real power loss, Windows, vector search, and real user folders.
 
 **Also found, in published 0.8.0:** saving several notes at once with an `operation_id` breaks the chain. 60 saves all got the
-same place in it. No notes were lost, and saving one at a time is fine. Fix this in the same release. Stores that already have
+same place in it. No notes were lost, and saving one at a time is fine. A [one-line fix with a test](save-at-once-on-0.8.fix.patch) is ready
+for review. It is separate and doesn't depend on erase. It covers saves within one process, not two processes sharing a folder. Stores that already have
 the break will still fail the check, though erasing works on them.
 
 ## Route B: what is missing
@@ -96,7 +98,7 @@ not-included list, ADR-0001 §2.5, the record schema and the README's append-onl
 ## If the answer is yes
 
 1. Build it properly in the 0.8 repository, with the checks above as permanent tests.
-2. Fix saving at the same time, and add the random key to new saves.
+2. Review the save-at-once fix, and add the random key to new saves.
 3. Have someone else review it, then try it on copies of real folders.
 4. Release as 0.9.0. In apps, say "forget" for hiding and "erase for good" only for this.
 

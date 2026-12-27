@@ -1,0 +1,733 @@
+TRIAL ONLY. NOT APPROVED. NOT FOR USE.
+
+Lets the owner erase one note on Smartware 0.8. It changes the spec's promise, so it needs the Operator's approval first.
+Why, results and limits: erase-one-note-on-0.8.md, next to this file.
+
+Applies to: v0.8.1, commit e0e1f1863ceaf6544629ed56b862be36ba9cf2d0, of github.com/technodotventures/smartware-legacy
+Try it:     git apply erase-one-note-on-0.8.trial.patch && npm ci && npx tsc && node trial/erase-checks.mjs
+Missing:    the record schema, docs, review, and the "not tested" items on the page.
+
+diff --git a/src/core.ts b/src/core.ts
+index ec1642c..17618ce 100644
+--- a/src/core.ts
++++ b/src/core.ts
+@@ -68,6 +68,8 @@ import type { MutationFence } from './ops_log/commit.js';
+ import { ensurePrivateDirectory } from './storage/private-fs.js';
+ import { FenceStore } from './storage/fence.js';
+ 
++import { openFingerprintIndex, defaultFingerprintIndexPath } from './compile_queue/fingerprint.js';
++import { handleErase, resumeErasures, erasurePending, type EraseDeps, type EraseParams, type EraseResult } from './protocol/erase_record.js';
+ import { handleObserve, type ObserveParams, type ObserveResult, type ObserveCommitHooks } from './protocol/observe.js';
+ import {
+   handleQuery,
+@@ -443,6 +445,14 @@ export class SmartwareCore {
+     // PR-14: tell the ClaimStore where the L1 JSONL canonical lives. Every
+     // subsequent insertClaim will also append a versioned record.
+     store.setDataDir(options.dataDir);
++    layer0.catchUp(core.evidenceDir);
++    if (erasurePending(core.dataDir)) {
++      const fp = openFingerprintIndex(core.dataDir, defaultFingerprintIndexPath(core.dataDir));
++      core.fingerprintIndex = fp;
++      resumeErasures(core.eraseDeps());
++      fp.close();
++      core.fingerprintIndex = null;
++    }
+     // Finalize only exact intent-backed canonical artifacts before derived
+     // indices catch up. Ambiguous operations remain untouched for Dream/manual
+     // review; startup never invents a completion decision.
+@@ -1111,7 +1121,7 @@ export class SmartwareCore {
+     const events: SmartwareActivityEvent[] = [];
+ 
+     for (const obs of readAll(this.evidenceDir)) {
+-      if (obs.status !== 'accepted') continue;
++      if (obs.status !== 'accepted' || obs.erased) continue;
+       if (options.scope && obs.scope !== options.scope) continue;
+       if (!options.scope && !mayRead(obs.scope)) continue;
+       if (types.size > 0 && !types.has(obs.type)) continue;
+@@ -1592,6 +1602,23 @@ export class SmartwareCore {
+     });
+   }
+ 
++  private eraseDeps(semanticStore: SemanticRecordStore | null = null, crashAt?: string): EraseDeps {
++    const q = this.compileQueue as unknown as { db: import('better-sqlite3').Database } | null;
++    return {
++      dataDir: this.dataDir, evidenceDir: this.evidenceDir, opsDir: this.opsDir, wikiDir: this.wikiDir, config: this.getConfig(),
++      layer0: this.layer0, store: this.store, searchIndex: this.searchIndex, semanticStore, fingerprintIndex: this.fingerprintIndex, crashAt,
++      queue: q && {
++        remove: ids => { for (const id of ids) q.db.prepare('DELETE FROM compile_jobs WHERE observation_id = ?').run(id); },
++        requeue: (id, scope) => { q.db.prepare('DELETE FROM compile_jobs WHERE observation_id = ?').run(id); this.compileQueue!.enqueue(id, scope); },
++      },
++    };
++  }
++  /** PROTOTYPE */
++  async erase(params: EraseParams, options: { semanticStore?: SemanticRecordStore | null; crashAt?: string } = {}): Promise<EraseResult> {
++    this.fenceGuard('erase');
++    return handleErase(params, this.eraseDeps(options.semanticStore ?? null, options.crashAt));
++  }
++
+   /**
+    * Legal hold release (ADR-0009): lifts a scope's hold so erasure and the
+    * retention sweep resume. Owner-only; idempotent per operation_id.
+@@ -2008,6 +2035,7 @@ export {
+ export type { CascadePreviewPayload, PreviewLookup } from './preview_store/index.js';
+ export * from './layer4/context-planning.js';
+ export * from './protocol/observe.js';
++export { verifyEvidence } from './protocol/erase_record.js';
+ export * from './protocol/query.js';
+ export * from './protocol/compile.js';
+ export * from './protocol/read.js';
+diff --git a/src/layer0/index.ts b/src/layer0/index.ts
+index 65d9bb0..ca73182 100644
+--- a/src/layer0/index.ts
++++ b/src/layer0/index.ts
+@@ -146,7 +146,7 @@ export class Layer0Index {
+       `).run(
+         obs.id,
+         obs.type,
+-        obs.status,
++        obs.erased ? 'erased' : obs.status,
+         obs.source.app,
+         obs.source.source_id ?? null,
+         obs.source.actor.id,
+@@ -174,6 +174,10 @@ export class Layer0Index {
+     const body = event.content.body as Record<string, unknown>;
+     const targetKind = (body['target_kind'] as string | undefined) ?? 'observation';
+ 
++    if (event.type === 'erasure' && Array.isArray(body['target_ids'])) {
++      for (const id of body['target_ids'] as string[]) this.stmt("UPDATE observations SET effective_status = 'erased' WHERE id = ?").run(id);
++      return;
++    }
+     // ── Scope-level mutations (FORGET.SCOPE, spec §10) ──────────────────────
+     // One audit observation carries the mutation for an ENTIRE scope. Replay
+     // applies it as a bulk derived-status update, which is what makes
+diff --git a/src/layer0/integrity.ts b/src/layer0/integrity.ts
+index b164ae5..d4f305d 100644
+--- a/src/layer0/integrity.ts
++++ b/src/layer0/integrity.ts
+@@ -2,6 +2,7 @@
+ 
+ import { createHash } from 'node:crypto';
+ import type { Observation } from './types.js';
++import { expandErased } from './log.js';
+ 
+ /**
+  * Compute SHA-256 of the observation, covering everything EXCEPT the hash itself
+@@ -52,13 +53,24 @@ export function assignIntegrity(
+  * Verify the per-writer hash chain for a sequence of observations.
+  * Returns { valid, brokenAt } where brokenAt is the 0-based index of the first broken link.
+  */
+-export function verifyChain(observations: Observation[]): { valid: boolean; brokenAt?: number } {
++/** An erased record is accepted only if it holds nothing but its place, and a hashed marker elsewhere in the log names it. */
++function isMarkedErasure(obs: Observation, log: Observation[]): boolean {
++  if (!obs.erased) return false;
++  const { id, version, type, scope, integrity } = obs, { operation_id, day } = obs.erased;
++  const { hash, writer_id, sequence, previous_hash } = integrity;
++  const bare = { id, version, type, scope, erased: { operation_id, day }, integrity: { hash, writer_id, sequence, previous_hash } } as Observation;
++  if (stableStringify(expandErased(bare)) !== stableStringify(obs) || !/^\d{4}-\d\d-\d\d$/.test(day)) return false;
++  return log.some(m => m.type === 'erasure' && m.operation_id === obs.erased!.operation_id && computeHash(m) === m.integrity.hash
++    && ((m.content.body as { target_ids?: string[] }).target_ids ?? []).includes(obs.id));
++}
++
++export function verifyChain(observations: Observation[], log: Observation[] = observations): { valid: boolean; brokenAt?: number } {
+   for (let i = 0; i < observations.length; i++) {
+     const obs = observations[i];
+ 
+     // Verify this observation's hash matches recomputed hash
+     const recomputed = computeHash(obs);
+-    if (recomputed !== obs.integrity.hash) {
++    if (recomputed !== obs.integrity.hash && !isMarkedErasure(obs, log)) {
+       return { valid: false, brokenAt: i };
+     }
+ 
+diff --git a/src/layer0/log.ts b/src/layer0/log.ts
+index a7cf06d..afaf465 100644
+--- a/src/layer0/log.ts
++++ b/src/layer0/log.ts
+@@ -38,6 +38,15 @@ export function appendObservationAt(evidenceDir: string, date: string, obs: Obse
+   }
+ }
+ 
++/** An erased line stores only its place in the chain. Give readers the usual shape, with nothing in it. */
++export function expandErased(o: Observation): Observation {
++  if (!o.erased || o.content) return o;
++  const at = `${o.erased.day}T00:00:00.000Z`;
++  return { ...o, status: 'accepted', visibility: 'private', content: { format: 'text/plain', body: '' }, idempotency: null,
++    source: { app: 'erased', app_version: '', source_id: null, actor: { type: 'system', id: 'erased', display_name: '' }, captured_at: at, observed_at: at },
++    provenance: { parent_ids: [], supersedes: [], context: '' }, policy: { retention: 'forever', retention_duration: null, sensitive: false, pii_detected: false } };
++}
++
+ /**
+  * Read all observations from a single day's file.
+  */
+@@ -47,7 +56,7 @@ export function readFile(evidenceDir: string, date: string): Observation[] {
+   const lines = readFileSync(path, 'utf-8').split('\n').filter(Boolean);
+   return lines.map((line, i) => {
+     try {
+-      return JSON.parse(line) as Observation;
++      return expandErased(JSON.parse(line) as Observation);
+     } catch {
+       throw new Error(`Malformed JSONL at ${path}:${i + 1}`);
+     }
+diff --git a/src/layer0/types.ts b/src/layer0/types.ts
+index 59d2f0d..d720f2f 100644
+--- a/src/layer0/types.ts
++++ b/src/layer0/types.ts
+@@ -94,6 +94,8 @@ export interface Observation {
+     captured_at: string;   // ISO 8601
+     observed_at: string;   // ISO 8601
+   };
++  /** Text removed by ERASE. The hash is kept as a link only. */
++  erased?: { operation_id: string; day: string };
+   scope: string;
+   visibility: Visibility;
+   content: {
+diff --git a/src/ops_log/recovery.ts b/src/ops_log/recovery.ts
+index 776e044..352e598 100644
+--- a/src/ops_log/recovery.ts
++++ b/src/ops_log/recovery.ts
+@@ -184,7 +184,7 @@ function isExactObservationIntent(
+     .filter(candidate => candidate.integrity.writer_id === observation.integrity.writer_id)
+     .sort((left, right) => left.integrity.sequence - right.integrity.sequence);
+   const position = writerChain.findIndex(candidate => candidate.id === observation.id);
+-  return position >= 0 && verifyChain(writerChain.slice(0, position + 1)).valid;
++  return position >= 0 && verifyChain(writerChain.slice(0, position + 1), allObservations).valid;
+ }
+ 
+ /** Does `version` exactly match the release artifact a REVISE intent describes? */
+@@ -251,7 +251,7 @@ function isExactForgetAudit(
+     .filter(candidate => candidate.integrity.writer_id === observation.integrity.writer_id)
+     .sort((left, right) => left.integrity.sequence - right.integrity.sequence);
+   const position = writerChain.findIndex(candidate => candidate.id === observation.id);
+-  return position >= 0 && verifyChain(writerChain.slice(0, position + 1)).valid;
++  return position >= 0 && verifyChain(writerChain.slice(0, position + 1), allObservations).valid;
+ }
+ 
+ /**
+@@ -283,7 +283,7 @@ function isExactForgetScopeAudit(
+     .filter(candidate => candidate.integrity.writer_id === observation.integrity.writer_id)
+     .sort((left, right) => left.integrity.sequence - right.integrity.sequence);
+   const position = writerChain.findIndex(candidate => candidate.id === observation.id);
+-  return position >= 0 && verifyChain(writerChain.slice(0, position + 1)).valid;
++  return position >= 0 && verifyChain(writerChain.slice(0, position + 1), allObservations).valid;
+ }
+ 
+ /** The scope a scope-level audit/marker observation targets. */
+diff --git a/src/protocol/erase_record.ts b/src/protocol/erase_record.ts
+new file mode 100644
+index 0000000..9d47c61
+--- /dev/null
++++ b/src/protocol/erase_record.ts
+@@ -0,0 +1,222 @@
++// THROWAWAY PROTOTYPE. ERASE: remove one observation's text for good, keeping its place in the hash chain.
++import { closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, unlinkSync, writeFileSync, writeSync } from 'node:fs';
++import { execFileSync } from 'node:child_process';
++import { join, relative } from 'node:path';
++import Database from 'better-sqlite3';
++import type { Actor, Observation } from '../layer0/types.js';
++import type { Layer0Index } from '../layer0/index.js';
++import { assignIntegrity, verifyChain } from '../layer0/integrity.js';
++import { appendObservation, readAll } from '../layer0/log.js';
++import { computePayloadHash } from '../layer0/idempotency.js';
++import type { ClaimStore } from '../layer1/store.js';
++import { iterAllClaimVersions } from '../layer1/jsonl.js';
++import { observationToIndexRow, syncSearchFromClaims, type SearchIndex } from '../layer3/search.js';
++import type { SemanticRecordStore } from '../layer3/semantic-store.js';
++import { isScopeHeld, POD_SELF_SCOPE, type SmartwareConfig } from '../config.js';
++import { requireOwner, ProtocolError } from '../auth/middleware.js';
++import { appendCommittedOpLogEntry, OPERATION_ID_PATTERN, readAllOpLogEntries } from '../ops_log/index.js';
++import { SMARTWARE_VERSION } from '../version.js';
++
++export interface EraseParams { actor: Actor; observation_id: string; operation_id: string }
++export interface EraseResult { observations: string[]; claims: string[]; pages: string[]; audit_observation_id: string; exports_to_delete: string[] }
++export interface EraseDeps {
++  dataDir: string; evidenceDir: string; opsDir: string; wikiDir: string; config: SmartwareConfig;
++  layer0: Layer0Index; store: ClaimStore; searchIndex: SearchIndex; semanticStore?: SemanticRecordStore | null;
++  queue: { remove(ids: string[]): void; requeue(id: string, scope: string): void } | null;
++  fingerprintIndex: { removeByClaimIds(ids: string[]): number } | null;
++  crashAt?: string; // test seam
++}
++/** Written before anything changes, and holds ids only, so a crash can be finished on the next open. */
++interface Journal { operation_id: string; actor: Actor; scope: string; observations: string[]; claims: string[]; survivors: string[]; pages: string[]; marker: Observation }
++
++const journalDir = (dataDir: string) => join(dataDir, 'operations', 'erasing');
++
++/** The one shape verification accepts without its text. Everything that is not needed to keep the chain is gone. */
++export function erasedStub(obs: Observation, operationId: string) {
++  return { id: obs.id, version: obs.version, type: obs.type, scope: obs.scope, erased: { operation_id: operationId, day: obs.source.captured_at.slice(0, 10) }, integrity: obs.integrity };
++}
++
++/** Overwrite lines where they stand. Nothing moves, so another process appending at the same time loses nothing. */
++function overwriteLines(dir: string, replace: (record: Record<string, unknown>) => string | null): number {
++  if (!existsSync(dir)) return 0;
++  let changed = 0;
++  for (const file of readdirSync(dir).filter((f) => f.endsWith('.jsonl'))) {
++    const path = join(dir, file);
++    const bytes = readFileSync(path);
++    const fd = openSync(path, 'r+');
++    try {
++      for (let start = 0; start < bytes.length;) {
++        let end = bytes.indexOf(10, start);
++        if (end < 0) end = bytes.length;
++        const line = bytes.subarray(start, end);
++        if (line.length) {
++          const next = replace(JSON.parse(line.toString('utf8')) as Record<string, unknown>);
++          if (next !== null) {
++            const text = Buffer.from(next);
++            if (text.length > line.length) throw new Error('the replacement is longer than the line');
++            writeSync(fd, Buffer.concat([text, Buffer.alloc(line.length - text.length, next === '' ? 10 : 32)]), 0, line.length, start);
++            changed++;
++          }
++        }
++        start = end + 1;
++      }
++      fsyncSync(fd);
++    } finally { closeSync(fd); }
++  }
++  return changed;
++}
++
++/** Everything made from the note: claims that cite it, and corrections or extractions that repeat it. */
++function closure(target: string, deps: EraseDeps) {
++  const all = [...readAll(deps.evidenceDir)], versions = [...iterAllClaimVersions(deps.dataDir)];
++  const observations = new Set([target]), claims = new Set<string>();
++  for (let size = -1; size !== observations.size + claims.size;) {
++    size = observations.size + claims.size;
++    for (const v of versions) if (v.derived_from.some((id) => observations.has(id))) claims.add(v.claim_id);
++    for (const c of deps.store.getAllClaims()) {
++      if (c.supporting_evidence.some((id) => observations.has(id)) || observations.has(c.extraction_event_id)) claims.add(c.id);
++    }
++    for (const o of all) {
++      if (o.type !== 'correction' && o.type !== 'claim_extracted') continue;
++      const body = o.content.body as Record<string, unknown>;
++      if (claims.has(String(body?.['target_claim_id'])) || o.provenance.parent_ids.some((id) => observations.has(id))) observations.add(o.id);
++    }
++  }
++  const survivors = new Set<string>(); // other notes behind the same claims: they are read again afterwards
++  for (const v of versions) if (claims.has(v.claim_id)) for (const id of v.derived_from) if (!observations.has(id)) survivors.add(id);
++  return { observations: [...observations], claims: [...claims], survivors: [...survivors] };
++}
++
++function markdown(dir: string): string[] {
++  if (!existsSync(dir)) return [];
++  return readdirSync(dir, { withFileTypes: true }).flatMap((e) => e.name === '.git' ? []
++    : e.isDirectory() ? markdown(join(dir, e.name)) : e.name.endsWith('.md') ? [join(dir, e.name)] : []);
++}
++
++export function handleErase(params: EraseParams, deps: EraseDeps): EraseResult {
++  requireOwner(params.actor.id, deps.config);
++  if (!OPERATION_ID_PATTERN.test(params.operation_id)) throw new ProtocolError('invalid_parameter', 'operation_id is required');
++  const done = [...readAllOpLogEntries(deps.opsDir)].find((e) => e.operation_id === params.operation_id);
++  if (done) {
++    if ((done.op as string) !== 'erase' || done.details?.['target_id'] !== params.observation_id) throw new ProtocolError('conflict', 'operation_id was used for something else');
++    return done.details!['result'] as EraseResult;
++  }
++  const target = [...readAll(deps.evidenceDir)].find((o) => o.id === params.observation_id);
++  if (!target) throw new ProtocolError('not_found', `Observation '${params.observation_id}' not found`);
++  if (target.erased) throw new ProtocolError('terminal_state', 'already erased');
++  if (isScopeHeld(deps.config, target.scope)) throw new ProtocolError('legal_hold_open', 'release the hold first');
++
++  const plan = closure(target.id, deps);
++  // Pages are compiled from claims, so any page in this scope may repeat the text. They are rebuilt by the next compile.
++  const pages = markdown(deps.wikiDir).filter((path) => {
++    const raw = readFileSync(path, 'utf8');
++    return raw.split('\n').some((l) => l.startsWith('scope:') && l.includes(target.scope)) || [...plan.claims, ...plan.observations].some((id) => raw.includes(id) || path.includes(id.replace('claim_', '')));
++  }).map((path) => relative(deps.wikiDir, path));
++  const now = new Date().toISOString(), sequence = deps.layer0.getLastSequence() + 1, writer = deps.config.writer_id;
++  const previous = deps.layer0.getLatestHashForWriter(writer);
++  const marker = assignIntegrity({
++    id: `obs_${computePayloadHash({ type: 'erasure', operation_id: params.operation_id })}`, version: SMARTWARE_VERSION, operation_id: params.operation_id, actor_id: params.actor.id,
++    type: 'erasure', status: 'accepted',
++    source: { app: 'mcp-client', app_version: SMARTWARE_VERSION, source_id: null, actor: params.actor, captured_at: now, observed_at: now },
++    scope: POD_SELF_SCOPE, visibility: 'private',
++    content: { format: 'application/json', body: { target_kind: 'observation', target_ids: plan.observations } },
++    provenance: { parent_ids: [], supersedes: [], context: 'erase' }, idempotency: null,
++    policy: { retention: 'forever', retention_duration: null, sensitive: false, pii_detected: false },
++  } as Omit<Observation, 'integrity'>, writer, sequence, previous);
++  const journal: Journal = { operation_id: params.operation_id, actor: params.actor, scope: target.scope, ...plan, pages, marker };
++  mkdirSync(journalDir(deps.dataDir), { recursive: true, mode: 0o700 });
++  const path = join(journalDir(deps.dataDir), `${params.operation_id}.json`), fd = openSync(path, 'w', 0o600);
++  try { writeFileSync(fd, JSON.stringify(journal)); fsyncSync(fd); } finally { closeSync(fd); }
++  return finish(journal, params.observation_id, deps);
++}
++
++/** Every step can run twice. */
++function finish(j: Journal, targetId: string, deps: EraseDeps): EraseResult {
++  const crash = (at: string) => { if (deps.crashAt === at) throw new Error(`crash at ${at}`); };
++  crash('journal');
++  if (![...readAll(deps.evidenceDir)].some((o) => o.id === j.marker.id)) appendObservation(deps.evidenceDir, j.marker);
++  deps.layer0.insertOrSkip(j.marker);
++  deps.layer0.applyMutationEvent(j.marker);
++  deps.searchIndex.indexObservation(observationToIndexRow(j.marker, { status: 'accepted' }));
++  crash('marker');
++  const obs = new Set(j.observations), claims = new Set(j.claims);
++  overwriteLines(deps.evidenceDir, (r) => obs.has(String(r['id'])) && !r['erased'] ? JSON.stringify(erasedStub(r as unknown as Observation, j.operation_id)) : null);
++  crash('evidence');
++  overwriteLines(join(deps.dataDir, 'claims'), (r) => claims.has(String(r['claim_id'])) ? '' : null);
++  crash('claims');
++  // Compile receipts hold a plain hash of each claim's text. Without them the other notes behind a claim are read again.
++  overwriteLines(deps.opsDir, (r) => {
++    const text = JSON.stringify(r['details'] ?? {});
++    return r['op'] === 'reflect.auto' && (j.claims.some((id) => text.includes(id)) || [...j.observations, ...j.survivors].some((id) => text.includes(id)))
++      ? JSON.stringify({ ...r, details: { erased: true } }) : null;
++  });
++
++  const secure = (db: Database.Database, tables: string[]) => {
++    db.pragma('secure_delete = ON');
++    for (const t of tables) db.prepare(`INSERT INTO ${t}(${t}, rank) VALUES ('secure-delete', 1)`).run();
++  };
++  const main = deps.store.getDB();
++  secure(main, []); secure(deps.layer0.getDB(), []); secure(deps.searchIndex.getDB(), ['search_index', 'claim_search_index', 'observation_search_index']);
++  const json = JSON.stringify(j.claims);
++  main.transaction(() => {
++    main.prepare('DELETE FROM claims WHERE id IN (SELECT value FROM json_each(?))').run(json);
++    main.prepare('DELETE FROM claim_relations WHERE source_claim_id IN (SELECT value FROM json_each(?)) OR target_claim_id IN (SELECT value FROM json_each(?))').run(json, json);
++    main.prepare('DELETE FROM entities WHERE scope = ? AND id NOT IN (SELECT subject_id FROM claims)').run(j.scope);
++  })();
++  const l0 = deps.layer0.getDB().prepare("UPDATE observations SET app = 'erased', source_id = NULL, actor_id = 'erased', actor_type = 'system', captured_at = substr(captured_at, 1, 10), observed_at = substr(captured_at, 1, 10), idempotency_actor_id = NULL, idempotency_key = NULL, payload_hash = NULL WHERE id = ?");
++  for (const id of j.observations) { l0.run(id); deps.searchIndex.removeObservation(id); }
++  deps.searchIndex.removePagesByScope(j.scope);
++  syncSearchFromClaims(deps.store, deps.searchIndex, j.scope);
++  deps.fingerprintIndex?.removeByClaimIds(j.claims);
++  deps.queue?.remove(j.observations);
++  deps.semanticStore?.reset({ scope: j.scope });
++  // Full-text indexes keep a deleted word inside their own segments until those are merged.
++  for (const t of ['search_index', 'claim_search_index', 'observation_search_index']) deps.searchIndex.getDB().exec(`INSERT INTO ${t}(${t}) VALUES ('optimize')`);
++  crash('indexes');
++
++  for (const page of j.pages) if (existsSync(join(deps.wikiDir, page))) unlinkSync(join(deps.wikiDir, page));
++  if (existsSync(join(deps.wikiDir, '.git')) && j.pages.length) {
++    const git = (...args: string[]) => execFileSync('git', ['-C', deps.wikiDir, ...args], { stdio: 'pipe', env: { ...process.env, FILTER_BRANCH_SQUELCH_WARNING: '1' } }).toString();
++    try { git('add', '-A'); git('commit', '-qm', 'smartware: erased'); } catch { /* nothing to commit */ }
++    // Take these pages out of every commit, then drop the old objects. Other pages keep their history.
++    git('filter-branch', '-f', '--index-filter', `git rm -q --cached --ignore-unmatch -- ${j.pages.map((p) => `'${p.replaceAll("'", "'\\''")}'`).join(' ')}`, '--', '--all');
++    for (const ref of git('for-each-ref', '--format=%(refname)', 'refs/original').split('\n').filter(Boolean)) git('update-ref', '-d', ref);
++    git('reflog', 'expire', '--expire=now', '--all'); git('gc', '-q', '--prune=now');
++  }
++  crash('pages');
++  for (const id of j.survivors) { const row = [...readAll(deps.evidenceDir)].find((o) => o.id === id); if (row) deps.queue?.requeue(id, row.scope); }
++
++  // The databases: first erase rewrites old free space once, then each log is emptied.
++  for (const file of ['smartware.db', 'indices/fingerprints.db', 'indices/compile.db', 'indices/ops.db', 'indices/previews.db'].map((f) => join(deps.dataDir, f))) {
++    if (!existsSync(file)) continue;
++    const db = new Database(file); db.pragma('secure_delete = ON');
++    try {
++      db.exec('VACUUM');
++      const [state] = db.pragma('wal_checkpoint(TRUNCATE)') as Array<{ busy: number }>;
++      if (state?.busy) throw new Error('busy');
++    } catch (error) {
++      // The plan stays on disk, so the next open finishes the job. Never report success with text left in a file.
++      throw new ProtocolError('erase_incomplete' as never, `another process is using ${relative(deps.dataDir, file)}: ${(error as Error).message}`);
++    } finally { db.close(); }
++  }
++  const exportsRoot = join(deps.dataDir, 'exports');
++  const exports_to_delete = existsSync(exportsRoot) ? readdirSync(exportsRoot).filter((e) => {
++    const f = join(exportsRoot, e, 'observations.jsonl'); return existsSync(f) && readFileSync(f, 'utf8').split('\n').some((l) => j.observations.some((id) => l.includes(id)) && !l.includes('"erased":{'));
++  }) : [];
++  const result: EraseResult = { observations: j.observations, claims: j.claims, pages: j.pages, audit_observation_id: j.marker.id, exports_to_delete };
++  if (![...readAllOpLogEntries(deps.opsDir)].some((e) => e.operation_id === j.operation_id)) {
++    appendCommittedOpLogEntry(deps.opsDir, { operation_id: j.operation_id, actor_id: j.actor.id, timestamp: j.marker.source.captured_at, op: 'erase' as never, details: { target_id: targetId, result } });
++  }
++  unlinkSync(join(journalDir(deps.dataDir), `${j.operation_id}.json`));
++  return result;
++}
++
++export const erasurePending = (dataDir: string) => existsSync(journalDir(dataDir)) && readdirSync(journalDir(dataDir)).length > 0;
++export function resumeErasures(deps: EraseDeps): number {
++  const dir = journalDir(deps.dataDir);
++  if (!existsSync(dir)) return 0;
++  const files = readdirSync(dir).filter((f) => f.endsWith('.json'));
++  for (const f of files) { const j = JSON.parse(readFileSync(join(dir, f), 'utf8')) as Journal; finish(j, j.observations[0]!, deps); }
++  return files.length;
++}
++export const verifyEvidence = (evidenceDir: string) => { const all = [...readAll(evidenceDir)]; return verifyChain(all, all); };
+diff --git a/trial/erase-checks.mjs b/trial/erase-checks.mjs
+new file mode 100644
+index 0000000..89a02ab
+--- /dev/null
++++ b/trial/erase-checks.mjs
+@@ -0,0 +1,285 @@
++// TRIAL, NOT APPROVED, NOT FOR USE. Checks for the erase trial. Run `npx tsc`, then `node trial/erase-checks.mjs`.
++// It uses only made-up notes, in temporary folders that it deletes.
++import { spawn } from 'node:child_process';
++import { randomUUID } from 'node:crypto';
++import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
++import { tmpdir } from 'node:os';
++import { join } from 'node:path';
++import { inflateSync } from 'node:zlib';
++import { ulid } from 'ulid';
++import { SmartwareCore, verifyEvidence } from '../dist/core.js';
++import { computePayloadHash } from '../dist/layer0/idempotency.js';
++import { SMARTWARE_VERSION } from '../dist/version.js';
++
++const OWNER = { type: 'person', id: 'user:owner', display_name: 'Owner' };
++const NOTE = 'ZANZIBARQUUX', FIX = 'FIXEDQUUX', KEPT = 'KEEPWORDQUUX';
++const root = mkdtempSync(join(tmpdir(), 'erase-checks-'));
++const newDir = () => mkdtempSync(join(root, 'store-'));
++const open = (dataDir) => SmartwareCore.open({ dataDir, ownerId: OWNER.id });
++const op = () => `op_${ulid()}`;
++const today = () => new Date().toISOString().slice(0, 10);
++
++let passed = 0, failed = 0;
++function check(name, ok, detail = '') {
++  if (ok) passed++; else failed++;
++  console.log(ok ? 'ok  ' : 'FAIL', name, ok ? '' : detail);
++}
++const info = (...text) => console.log('    ', ...text);
++
++const files = (dir) => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]));
++/** Every file that holds a word, in any letter case. Git objects are unpacked first. */
++function where(dir, word) {
++  return files(dir).filter((path) => {
++    let bytes = readFileSync(path);
++    if (path.includes('/.git/objects/')) { try { bytes = inflateSync(bytes); } catch { /* a pack or index file */ } }
++    return bytes.toString('latin1').toLowerCase().includes(word.toLowerCase());
++  }).map((path) => path.slice(dir.length + 1));
++}
++const left = (dir) => [NOTE, FIX].flatMap((word) => where(dir, word).map((file) => `${word} in ${file}`));
++const checkGone = (name, dir) => check(name, left(dir).length === 0, left(dir).join('; '));
++const records = (dir, kind) => readdirSync(join(dir, kind)).filter((f) => f.endsWith('.jsonl'))
++  .flatMap((f) => readFileSync(join(dir, kind, f), 'utf8').split('\n').filter((l) => l.trim()).map((l) => JSON.parse(l)));
++const chain = (dir) => verifyEvidence(join(dir, 'evidence'));
++const checkChain = (name, dir) => check(name, chain(dir).valid, JSON.stringify(chain(dir)));
++
++const save = (core, body, extra = {}) => core.observe({ actor: OWNER, type: 'message', scope: 'self', content: { format: 'text/plain', body }, app: 'app', ...extra });
++const erase = (core, id, operation_id = op(), options) => core.erase({ actor: OWNER, observation_id: id, operation_id }, options);
++const drain = (core, limit) => core.drainCompileQueue({ useLLM: false, ...(limit ? { limit } : {}) });
++const compile = (core) => core.compile({ actor: OWNER, scope: 'self' });
++const findsKept = async (core) => JSON.stringify(await core.query({ actor: OWNER, query: `orchard ${KEPT}`, scopes: ['self'], scope: 'self' })).includes(KEPT);
++
++async function seed(dir) {
++  const core = await open(dir);
++  const kept = await save(core, `Decision: the orchard project uses ${KEPT} as its database.`);
++  const note = await save(core, `Decision: the harbour project uses ${NOTE} as its database.`, { idempotency_key: randomUUID() });
++  await save(core, 'Decision: the garden project uses OTHERQUUX as its database.');
++  await drain(core);
++  await compile(core);
++  return { core, kept, note };
++}
++
++async function mainPath() {
++  const dir = newDir();
++  let { core, kept, note } = await seed(dir);
++  const claim = records(dir, 'claims').find((c) => JSON.stringify(c).includes(NOTE));
++  await core.correct({ actor: OWNER, target_claim_id: claim.claim_id, reason: 'wrong', corrected_object: { type: 'text', value: `${FIX} instead` } });
++  await compile(core);
++  await core.forget({ actor: OWNER, target: { type: 'observation', id: note.id }, mode: 'tombstone', reason: 'x', operation_id: op() });
++  core.close();
++  core = await open(dir);
++  check('after forget and a restart, the note and its correction are still there', where(dir, NOTE).length > 5 && where(dir, FIX).length > 2, left(dir).join('; '));
++
++  const before = records(dir, 'evidence').length, operation = op();
++  const result = await erase(core, note.id, operation);
++  checkGone('gone from every file while running', dir);
++  checkChain('chain still verifies', dir);
++  check('no record lost', records(dir, 'evidence').length === before + 1);
++  check('the same operation again returns the same result', JSON.stringify(await erase(core, note.id, operation)) === JSON.stringify(result));
++  check('the kept note is still found', await findsKept(core));
++
++  await save(core, 'Decision: a later note uses LATERQUUX.');
++  await drain(core);
++  await compile(core);
++  checkGone('later saves and a recompile keep it out', dir);
++  checkChain('chain verifies after later saves', dir);
++  core.close();
++  checkGone('gone after close', dir);
++  core = await open(dir);
++  checkGone('gone after restart', dir);
++  const recovery = core.lastRecoveryReport();
++  check('clean recovery', recovery.requiresManualReview.length === 0 && recovery.pendingOperations.length === 0, JSON.stringify(recovery));
++  core.close();
++
++  for (const f of readdirSync(dir)) if (f.startsWith('smartware.db')) rmSync(join(dir, f));
++  rmSync(join(dir, 'indices'), { recursive: true });
++  core = await open(dir);
++  await drain(core);
++  checkGone('gone after wiping and rebuilding every index', dir);
++  check('the kept note survives the rebuild', await findsKept(core));
++  check('the erased note is not listed', !core.listActivity({ actor: OWNER, scope: 'self', limit: 50 }).some((e) => e.id === note.id));
++  check('no plain hash of the claim text is left', where(dir, claim.fingerprint).length === 0, where(dir, claim.fingerprint).join('; '));
++
++  const log = join(dir, 'evidence', readdirSync(join(dir, 'evidence')).find((f) => f.endsWith('.jsonl')));
++  const original = readFileSync(log, 'utf8');
++  const caught = (name, change) => {
++    const lines = original.split('\n').filter(Boolean).map((l) => JSON.parse(l));
++    change(lines, lines.findIndex((l) => l.erased));
++    writeFileSync(log, `${lines.map((l) => JSON.stringify(l)).join('\n')}\n`);
++    check(name, !chain(dir).valid);
++    writeFileSync(log, original);
++  };
++  caught('blanking a record without a marker is caught', (l, erased) => {
++    const i = l.findIndex((r) => r.id === kept.id);
++    l[i] = { ...l[erased], id: l[i].id, integrity: l[i].integrity };
++  });
++  caught('putting text into an erased record is caught', (l, erased) => { l[erased].content = { format: 'text/plain', body: 'fake' }; });
++  caught('adding any other field to an erased record is caught', (l, erased) => { l[erased].note = 'fake'; });
++  caught('removing an erased record is caught', (l, erased) => { l.splice(erased, 1); });
++  caught('removing the marker is caught', (l) => { l.splice(l.findIndex((r) => r.type === 'erasure'), 1); });
++  caught('editing another record is caught', (l) => { l[0].content.body += 'x'; });
++
++  const pack = await core.exportScope({ actor: OWNER, scope: 'self', operation_id: op() });
++  core.close();
++  const target = newDir(), restored = await open(target);
++  await restored.restoreScope({ actor: OWNER, package_dir: pack.path, operation_id: op() });
++  await drain(restored);
++  checkGone('gone after export and restore', target);
++  check('the kept note is restored', where(target, KEPT).length > 0);
++  restored.close();
++}
++
++async function crashes() {
++  for (const crashAt of ['journal', 'marker', 'evidence', 'claims', 'indexes', 'pages']) {
++    const dir = newDir(), { core, note } = await seed(dir);
++    let crashed = false;
++    await erase(core, note.id, op(), { crashAt }).catch(() => { crashed = true; });
++    const copy = newDir(); // the files exactly as the crash left them
++    cpSync(dir, copy, { recursive: true });
++    core.close();
++    const again = await open(copy);
++    await drain(again);
++    const markers = records(copy, 'evidence').filter((r) => r.type === 'erasure').length;
++    check(`crash after ${crashAt}: finished on the next open`, crashed && left(copy).length === 0 && chain(copy).valid && markers === 1, left(copy).join('; '));
++    again.close();
++  }
++}
++
++async function sharedFact() {
++  const dir = newDir(), body = 'Decision: the boat project uses SHAREDQUUX as its database.';
++  let core = await open(dir);
++  const one = await save(core, body, { app: 'one' }), two = await save(core, body, { app: 'two' });
++  await drain(core);
++  await compile(core);
++  await erase(core, one.id);
++  core.close();
++  core = await open(dir);
++  await drain(core);
++  const claims = records(dir, 'claims');
++  check('the same fact from another note comes back, citing only that note', claims.some((c) => c.derived_from.includes(two.id)) && claims.every((c) => !c.derived_from.includes(one.id)));
++  core.close();
++}
++
++async function permissions() {
++  const core = await open(newDir()), scope = 'client:a#1';
++  core.ensureScopes([{ id: scope, parent: null, visibility_default: 'scope' }]);
++  const note = await save(core, 'held text', { scope });
++  await core.forgetScope({ actor: OWNER, scope, reason: 'offboarding', operation_id: op() });
++  check('refused under a legal hold', await erase(core, note.id).then(() => false, (e) => e.code === 'legal_hold_open'));
++  const other = await save(core, 'another note');
++  const stranger = { type: 'agent', id: 'agent:x', display_name: 'x' };
++  check('refused for anyone but the owner', await core.erase({ actor: stranger, observation_id: other.id, operation_id: op() }).then(() => false, (e) => e.code === 'permission_denied' || /owner/i.test(e.message)));
++  core.close();
++}
++
++async function backupsAndRetries() {
++  const dir = newDir(), core = await open(dir), idempotency_key = randomUUID();
++  const again = () => save(core, `Decision: retry uses ${NOTE}.`, { idempotency_key });
++  const note = await again();
++  await drain(core);
++  const old = await core.exportScope({ actor: OWNER, scope: 'self', operation_id: op() });
++  const result = await erase(core, note.id);
++  check('an older export that still has the text is named', result.exports_to_delete.length === 1);
++  rmSync(old.path, { recursive: true });
++  checkGone('gone once that export is deleted', dir);
++  await again();
++  checkGone('a late retry of the same save does not bring it back', dir);
++  core.close();
++}
++
++async function size(n) {
++  const dir = newDir(), core = await open(dir);
++  let middle;
++  for (let i = 0; i < n; i++) {
++    const note = await save(core, `Decision: project ${i} uses tool${i}.`);
++    if (i === n >> 1) middle = note;
++  }
++  await drain(core, n);
++  await compile(core);
++  const start = performance.now();
++  await erase(core, middle.id);
++  info(`one erase in a store of ${n} notes: ${(performance.now() - start).toFixed(0)} ms`);
++  checkChain(`chain verifies with ${n} notes`, dir);
++  core.close();
++}
++
++async function atTheSameTime() {
++  const dir = newDir(), { core, note } = await seed(dir), log = join(dir, 'evidence', `${today()}.jsonl`);
++  // Another process adds raw lines to the same file while this one saves and erases.
++  const other = spawn(process.execPath, ['-e', `
++    const fs = require('fs'), file = process.argv[1], line = fs.readFileSync(file, 'utf8').split('\\n')[0];
++    let i = 0;
++    const timer = setInterval(() => {
++      for (let k = 0; k < 5; k++) fs.appendFileSync(file, JSON.stringify({ ...JSON.parse(line), id: 'obs_ext' + i++ }) + '\\n');
++      if (i >= 1500) clearInterval(timer);
++    }, 1);`, log]);
++  const stopped = new Promise((resolve) => other.on('close', resolve));
++  const jobs = [];
++  for (let i = 0; i < 60; i++) {
++    jobs.push(save(core, `Concurrent note number ${i}`));
++    if (i === 30) jobs.push(erase(core, note.id));
++  }
++  await Promise.all(jobs);
++  await stopped;
++  const all = records(dir, 'evidence'), external = all.filter((r) => r.id.startsWith('obs_ext'));
++  check('saves at the same time, from this and another process: none lost', external.length === 1500 && all.filter((r) => JSON.stringify(r).includes('Concurrent note number')).length === 60, `${external.length}`);
++  writeFileSync(log, `${all.filter((r) => !r.id.startsWith('obs_ext')).map((r) => JSON.stringify(r)).join('\n')}\n`);
++  checkChain('chain verifies after saves at the same time', dir);
++  await drain(core);
++  checkGone('gone after saves at the same time', dir);
++  core.close();
++}
++
++async function databaseInUse() {
++  const dir = newDir(), { core, note } = await seed(dir);
++  const reader = spawn(process.execPath, ['--input-type=module', '-e', `
++    import Database from 'better-sqlite3';
++    const db = new Database(process.argv[1]);
++    db.exec('BEGIN'); db.prepare('SELECT count(*) FROM claims').get(); console.log('reading');
++    process.stdin.on('end', () => { db.exec('COMMIT'); db.close(); }).resume();`, join(dir, 'smartware.db')], { stdio: ['pipe', 'pipe', 'inherit'], cwd: join(import.meta.dirname, '..') });
++  await new Promise((resolve) => reader.stdout.once('data', resolve));
++  check('says it is not finished while another process reads the database', await erase(core, note.id).then(() => false, (e) => e.code === 'erase_incomplete'));
++  const stopped = new Promise((resolve) => reader.on('close', resolve));
++  reader.stdin.end();
++  await stopped;
++  core.close();
++  const again = await open(dir);
++  check('and finishes on the next open', left(dir).length === 0 && chain(dir).valid, left(dir).join('; '));
++  again.close();
++}
++
++/** Can someone with the files work out a short note from the id that is left? */
++async function guessing() {
++  for (const idempotency_key of [undefined, randomUUID()]) {
++    const dir = newDir(), core = await open(dir);
++    const note = await save(core, 'The gate code is 4417', idempotency_key ? { idempotency_key } : {});
++    await drain(core);
++    await erase(core, note.id);
++    core.close();
++    const start = performance.now();
++    let found = null;
++    for (let n = 0; n < 10000 && !found; n++) {
++      const body = `The gate code is ${String(n).padStart(4, '0')}`;
++      const id = computePayloadHash({ actor_id: OWNER.id, type: 'message', scope: 'self', visibility: 'scope', source_id: null, app: 'app', app_version: SMARTWARE_VERSION, observed_at: null, parent_ids: [], informed_by: [], sensitive: false, pii_detected: false, retention: 'forever', idempotency_key: null, content: { format: 'text/plain', body }, claims: [] });
++      if (`obs_${id}` === note.id) found = body;
++    }
++    info(`guess a note saved ${idempotency_key ? 'with a random key' : 'without a key'}: ${found ?? 'not found'} (${(performance.now() - start).toFixed(0)} ms)`);
++    if (idempotency_key) check('the random key is gone too', where(dir, idempotency_key).length === 0);
++  }
++}
++
++try {
++  await mainPath();
++  await crashes();
++  await sharedFact();
++  await permissions();
++  await backupsAndRetries();
++  await size(1000);
++  await size(5000);
++  await atTheSameTime();
++  await databaseInUse();
++  await guessing();
++} finally {
++  rmSync(root, { recursive: true, force: true });
++}
++console.log(`${passed} passed, ${failed} failed`);
++process.exitCode = failed ? 1 : 0;
