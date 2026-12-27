@@ -146,6 +146,21 @@ test("the CLI exports and imports bundles", async (context) => {
   assert.ok(existsSync(join(d, "dst.db")));
 });
 
+test("import-from mcp-memory does not bring back a purged entity, and still adds the rest", async () => {
+  const s = open(null);
+  const alice = new Principal("alice", [], "acme");
+  const file = (observations) => JSON.stringify({ type: "entity", name: "Priya", entityType: "person", observations });
+  await importMcpMemory(s, alice, file(["Vegetarian"]));
+  const [observation] = (await s.list({ kinds: ["observation"], thread: "entity:Priya" }, alice)).memories;
+  await s.forget({ ids: ["entity:Priya", observation.id], mode: "purge" }, alice);
+  const again = await importMcpMemory(s, alice, file(["Vegetarian", "Prefers trains"]));
+  assert.equal(again.created_entities, 0);
+  assert.equal(again.added_observations, 1);
+  assert.equal(again.skipped.length, 2);
+  assert.deepEqual((await s.list({}, alice)).memories.map((m) => m.content), ["Prefers trains"]);
+  await s.close();
+});
+
 test("import-from mcp-memory: entities, observations and relations; re-import adds only what is new", async () => {
   const s = open(null);
   const alice = new Principal("alice", [], "acme");

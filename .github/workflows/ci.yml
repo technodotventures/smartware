@@ -70,8 +70,8 @@ jobs:
       - run: bun run build
       - name: Postgres store, leases, forwarding, backup
         run: |
-          bun test --timeout 30000 packages/server/test/pg.test.js
-          node --test packages/server/test/pg.test.js
+          bun test --timeout 30000 packages/server/test/pg.test.js packages/server/test/erase.test.js
+          node --test packages/server/test/pg.test.js packages/server/test/erase.test.js
       - name: oracle conformance suite against the product engine on Postgres
         run: SMARTWARE_BRIDGE_PG="$SMARTWARE_TEST_PG" python3 tools/bridge/run_suite.py -q
       - name: persistence and differential fuzz on Postgres

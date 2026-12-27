@@ -1,0 +1,76 @@
+{
+  "since": "2026-12-20T00:00:00+00:00",
+  "read_at": "2026-12-27T13:41:31+00:00",
+  "projects": [
+    {
+      "repo": "letta-ai/letta",
+      "licence": "Apache-2.0",
+      "licence_as_expected": true,
+      "releases": [],
+      "commits": 0,
+      "matched": 0,
+      "withheld_as_hostile": 0
+    },
+    {
+      "repo": "vectorize-io/hindsight",
+      "licence": "MIT",
+      "licence_as_expected": true,
+      "releases": [
+        "integrations/coding-agents/v0.10.0",
+        "integrations/hermes/v2.1.0",
+        "integrations/hermes/v2.1.1",
+        "integrations/coding-agents/v0.10.1",
+        "v1.4.0",
+        "integrations/hermes/v2.1.2",
+        "v1.4.1",
+        "integrations/hermes/v2.1.3",
+        "integrations/agent-framework/v0.2.0"
+      ],
+      "commits": 47,
+      "matched": 3,
+      "withheld_as_hostile": 0
+    },
+    {
+      "repo": "MemTensor/MemOS",
+      "licence": "Apache-2.0",
+      "licence_as_expected": true,
+      "releases": [],
+      "commits": 0,
+      "matched": 0,
+      "withheld_as_hostile": 0
+    },
+    {
+      "repo": "langchain-ai/langmem",
+      "licence": "MIT",
+      "licence_as_expected": true,
+      "releases": [],
+      "commits": 0,
+      "matched": 0,
+      "withheld_as_hostile": 0
+    },
+    {
+      "repo": "basicmachines-co/basic-memory",
+      "licence": "AGPL-3.0",
+      "licence_as_expected": true,
+      "releases": [],
+      "commits": 7,
+      "matched": 0,
+      "withheld_as_hostile": 0
+    }
+  ],
+  "not_read": [
+    {
+      "repo": "mem0ai/mem0",
+      "why": "not read yet: a person turns this on"
+    },
+    {
+      "repo": "getzep/graphiti",
+      "why": "not read yet: a person turns this on"
+    },
+    {
+      "repo": "topoteretes/cognee",
+      "why": "not read yet: a person turns this on"
+    }
+  ],
+  "signals": 2
+}

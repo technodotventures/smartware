@@ -800,11 +800,27 @@ class Engine:
         if p.ranker in ("linear", "gbdt"):
             cov = final[ranked[0]] if ranked else 0.0
         else:
-            cov = min(1.0, (final[ranked[0]] if ranked else 0) / (1 + p.f_cover + p.f_actor + p.f_role))
+            cov = self._evidence(cand, list(dict.fromkeys(terms(q))), mask, ud)
         if ti.window:
             notes.append(f"time:{ti.window[0].date()}..{ti.window[1].date()}")
         return ContextPack(items, sum(i.tokens for i in items), req.budget_tokens, round(float(cov), 3),
                            self._snapshot(req.principal.tenant), notes)
+
+    def _evidence(self, cand: list[int], qterms: list[str], mask: np.ndarray, cosine: np.ndarray) -> float:
+        """Coverage for the rank-fusion ranker, whose scores only order the candidates: the best one always scores the
+        same, however poor. This asks instead how much of the question one record accounts for, weighing each word by
+        how rare it is among the admissible records. An encoder that matches by meaning may vouch with its cosine."""
+        nadm = int(mask.sum())
+        df = [self.bm.df(t, mask) for t in qterms]
+        weights = [math.log(1 + (nadm - d + 0.5) / (d + 0.5)) for d in df]
+        total, best = sum(weights), 0.0
+        by_meaning = not str(getattr(self.emb, "name", "")).startswith("hashing")
+        for k in cand:
+            if total > 0:
+                best = max(best, sum(w for t, w in zip(qterms, weights) if t in self.unit_terms[k]) / total)
+            if by_meaning:
+                best = max(best, float(cosine[k]))
+        return min(1.0, best)
 
     def _dot(self, M: np.ndarray, v: np.ndarray) -> np.ndarray:
         if not self.p.exact_dot:

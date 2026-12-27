@@ -55,6 +55,7 @@ export function parseFlags(argv: string[]): { pos: string[]; f: Flags } {
         " default-tenant require-scopes dev rate membership membership-connector membership-tenant allowed-origin metrics-token-env preload no-preload"),
     keys: pos[1] === "add" ? "keys id tenant groups write-scope read-only label" : pos[1] === "revoke" ? "keys id label tenant" : "keys",
     backup: `${store} out`,
+    scrub: store,
     export: `${engine} tenant out render no-audit`,
     import: `${engine} tenant`,
     "import-from": `${engine} tenant as readers include-reasoning`,
@@ -258,6 +259,8 @@ const HELP = `smartware ${VERSION}: the Smartware memory kit
   smartware keys list --keys <keys.json>
   smartware keys revoke --keys <keys.json> --id <principal> [--tenant <tenant>] [--label <name>]
   smartware backup [--store <db>|postgres://...] --out <file.db>      a consistent SQLite copy (also from Postgres)
+  smartware scrub [--store <db>|postgres://...]              rewrite the store without anything deleted (needed on Postgres
+      after a purge; locks each table while it runs)
   smartware export [--store <db>] --tenant <t> --out <bundle.smartware|dir> [--render] [--no-audit]
       A lossless bundle (spec 8.3): manifest.json with hashes, memories.jsonl, edges.jsonl, audit.jsonl, render/ Markdown.
   smartware import <bundle.smartware|dir> [--store <db>] --tenant <t>
@@ -358,6 +361,15 @@ export async function main(argv: string[]) {
       await store.backupTo!(resolve(out));
     } finally { await store.close(); }
     process.stdout.write(`backed up ${store.location} to ${resolve(out)} (a SQLite file any smartware can open)\n`);
+    return;
+  }
+  if (cmd === "scrub") {
+    requireSnapshotSource(f);
+    const store = openStore(f)!;
+    let done: boolean;
+    try { done = await store.scrub(); } finally { await store.close(); }
+    if (!done) throw new Error("some deleted content may still be there, because something else has the store open or a transaction running; run this again when that ends");
+    process.stdout.write(`rewrote ${store.location} without its deleted content\n`);
     return;
   }
   if (cmd === "export") {

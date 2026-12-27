@@ -1,0 +1,7 @@
+# Source adapter: what changed in open-source memory projects, turned into experiments we can measure.
+# Contract (Loopy SPEC section 5): `pull --since <cursor>` prints one Signal per line. See README.md here.
+kind: source
+command: python3 .loopy/adapters/oss-memory/pull.py
+inputs:
+  watch: .loopy/adapters/oss-memory/watch.json
+  themes: .loopy/adapters/oss-memory/themes.json

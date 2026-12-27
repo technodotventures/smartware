@@ -1,0 +1,350 @@
+{
+ "background": [
+  "Maren prefers window seats on trains because she gets queasy in the middle of the carriage.",
+  "We decided to drop the weekly newsletter for Larkspur and send one update per release instead.",
+  "Odalys is taking over the icon set from Fenwick starting with the spring release.",
+  "Calder said the client in Dunmore wants invoices split by department from now on.",
+  "The boiler makes a clicking sound when the pressure falls under one bar; top it up with the grey lever.",
+  "Tovik lost his second front tooth at school and swallowed it by accident.",
+  "Brisa runs the Tuesday standup while I am on the early shift with the kids.",
+  "Our staging server gets wiped every Sunday night, so never keep demo accounts there.",
+  "Ilse recommended the lentil place behind the old post office for team lunches.",
+  "I paid the deposit for the cabin in Hollin Bay, 180 euros, balance due on arrival.",
+  "The Larkspur pilot with the swimming school starts with two instructors and about forty parents.",
+  "Ansel wants fewer meetings and suggested written updates on Thursdays.",
+  "My knee hurts after running downhill; the physio told me to shorten my stride.",
+  "Grandma Wilda moved to the ground floor flat because of the stairs.",
+  "To restart the office printer, hold the green button for ten seconds and then reload the lower tray.",
+  "Fenwick is colour blind, so charts should never rely on red versus green alone.",
+  "Maren's sister is visiting for the long weekend and sleeping on the sofa bed.",
+  "We picked Quillstone as the code name for the reporting module.",
+  "The swim bag needs goggles, towel, the blue cap and a snack for the ride home.",
+  "Noor asked for the onboarding slides to be cut to under ten pages.",
+  "I am trying to drink less coffee, no more than two cups and none after lunch.",
+  "The car failed inspection because of a worn rear brake hose; the garage replaced it the same day.",
+  "Calder negotiated a longer payment term with the hosting supplier, forty five days instead of thirty.",
+  "Odalys works from her parents' farm every August and has patchy internet there.",
+  "Next door's hedge trimming crew needs access through our side gate in early March.",
+  "We agreed that bugs reported by paying customers go ahead of anything from internal testing.",
+  "Tovik is scared of balloons, so tell people before birthday parties.",
+  "Brisa found a cheaper supplier for the conference stickers, matte finish, delivered in a week.",
+  "My brother Jarek sold his motorbike and is looking for a used van.",
+  "The bread recipe works better with a longer cold rise, about eighteen hours in the fridge.",
+  "Ilse presented the quarterly numbers and churn was slightly down for small studios.",
+  "We stopped offering free setup calls because they took Noor nearly two days a week.",
+  "The downstairs radiator needs bleeding every autumn; the key is on the hook by the meter.",
+  "Ansel broke his wrist climbing and types with one hand until the cast comes off.",
+  "Meeting with the Dunmore council moved online because of the train strike.",
+  "Maren finished the watercolor course and wants to frame two of the harbour paintings.",
+  "Our calendar sync ran twice on Monday and created duplicate bookings for three studios.",
+  "Wilda likes crossword books with large print and hates being given flowers.",
+  "I set the savings transfer to go out the day after payday rather than at month end.",
+  "The dentist says I grind my teeth and suggested a night guard.",
+  "Fenwick wants to rewrite the search page before adding any filters.",
+  "Tovik's class is doing a project about owls and he needs an empty shoebox.",
+  "We visited Pellworth last summer and the ferry queue took nearly two hours.",
+  "Calder does not eat pork and Brisa avoids gluten, so order lunches accordingly.",
+  "Noor is our contact for anything about refunds or angry customers.",
+  "The attic light switch is wired backwards, down means on.",
+  "Jarek and his wife are expecting a baby in the autumn.",
+  "The new office chairs arrived with one missing armrest, and the shop is sending a replacement.",
+  "Petrus at the hardware shop cuts wood for free if you buy the boards there.",
+  "I promised Maren we would paint the bathroom before her parents come.",
+  "Larkspur's mobile version hides the export button on small screens, which confused two testers.",
+  "Team budget for training is 600 per person each year and does not roll over.",
+  "Ilse is allergic to cats, so we meet at the cafe rather than at Fenwick's place.",
+  "The recycling truck comes on alternate Wednesdays, glass goes in the separate crate.",
+  "Odalys sketched three logos and everybody liked the one with the small bird.",
+  "Brisa's train from Ostrand is always late on Fridays, so do not schedule her before ten.",
+  "I need to renew my library card in person with proof of address.",
+  "The kids' screen time rule is one hour on school days, more flexible at weekends.",
+  "We rejected the chat widget idea since nobody on the team can staff it in the evening.",
+  "Ansel recommended a podcast about lighthouse keepers for the long drive.",
+  "My blood test showed low iron, so I am eating more beans and spinach.",
+  "The Quillstone prototype loads slowly with more than a thousand rows.",
+  "Maren keeps the spare batteries in the biscuit tin on top of the fridge.",
+  "Swimming lessons for Tovik are at the Easton pool, lane four, and parents wait upstairs.",
+  "Calder will visit the Pellworth studio owners to collect feedback in person.",
+  "Our logo files live in the shared folder called brand kit, not in the old archive.",
+  "I returned the hiking boots because the left one rubbed my heel.",
+  "Noor had the idea of recording short help videos instead of writing long articles.",
+  "The kitchen tap drips unless you turn the handle fully to the left.",
+  "Wilda taught Tovik to play dominoes and he now wants to play every evening.",
+  "We moved the retrospective to the last Friday so that Odalys can join.",
+  "Fenwick's band plays at the brewery on the first Thursday of each month.",
+  "Electricity went up this winter, about 40 more than the same month last year.",
+  "Brisa wrote the emergency checklist for outages and pinned it in the support channel.",
+  "Rosehip tea helps my throat more than the lozenges do.",
+  "The landlord for the office wants two months of notice before any renovation.",
+  "Ilse leaves at three on Wednesdays to coach a youth handball team.",
+  "Jarek still owes me for the concert tickets from June, 55 in total.",
+  "Larkspur customers can cancel a class up to twelve hours ahead without a fee.",
+  "Maren wants to try camping but only somewhere with proper showers.",
+  "I learned that the old router overheats if the cupboard door is closed.",
+  "Ansel suggested we test the payment form with a foreign card before launch.",
+  "Tovik eats peas only when they are still frozen.",
+  "The Dunmore contract includes a clause about storing data inside the country.",
+  "Our neighbour Benna feeds the plants when we travel, and we bring her cheese.",
+  "Odalys prefers feedback as comments in the design file, not by voice message.",
+  "Do not use bleach on the wooden counter, just warm water and a drop of oil.",
+  "Calder thinks the enterprise plan is too cheap and wants to revisit it after summer.",
+  "The physio exercises are three sets of ten, morning and evening, with the yellow band.",
+  "Noor speaks Portuguese and handled the call with the surf school.",
+  "We bought a second hand cargo bike and the left pedal squeaks.",
+  "Fenwick forgot to renew the test certificate and the demo page showed a warning for a day.",
+  "Maren reads crime novels in winter and nothing but travel books in summer.",
+  "The school asked parents to label all jackets after a mix up in the cloakroom.",
+  "Brisa proposed a bug bash with pizza the week before each big release.",
+  "I booked a massage voucher for my mother and need to print it.",
+  "The conference in Ostrand accepted our talk about booking systems for small studios.",
+  "Ilse suggested tracking how many trial users come back in their second week.",
+  "The shed roof leaks near the back corner, a bucket is there for now.",
+  "Tovik's best friend Emrik moved to another town but they still video call on Sundays.",
+  "Ansel is learning to bake and brings failed croissants to the office.",
+  "Our old accountant retired, and the new one prefers scanned receipts over photos.",
+  "Petrus said oak needs at least two coats of oil outdoors.",
+  "Wilda's hearing aid batteries last about a week, buy the small orange packs.",
+  "Decided against a second car; we will use the car share for big shopping trips.",
+  "Odalys and Fenwick disagree about dark mode, so we postponed it to next year.",
+  "The pilot studio asked for a waiting list feature before anything else.",
+  "My favourite pen is the thin black gel one, the blue version smudges.",
+  "Calder's daughter plays the cello and has a recital in the town hall.",
+  "The plumber said the pipes under the sink are fine but the seal should be changed yearly.",
+  "Noor keeps a list of studio owners who are happy to give references.",
+  "Maren gets migraines from strong perfume, so no scented candles in the bedroom.",
+  "We changed the default booking length from sixty to forty five minutes after customer feedback.",
+  "The walk to Hollin Bay lighthouse takes about ninety minutes with the kids.",
+  "Jarek helped me hang the shelves and one is slightly crooked.",
+  "Brisa is studying for a project management exam and takes Thursday afternoons off.",
+  "Our tent is missing two pegs and the repair kit is almost empty.",
+  "Ilse thinks the pricing page has too many words and wants a simple table.",
+  "The cat flap from the previous owners is still there, blocked with foam.",
+  "I want to learn enough Italian to order dinner without pointing.",
+  "Fenwick prefers tea over coffee, strong, no sugar, in the chipped green mug.",
+  "The server costs jumped because image backups were stored twice.",
+  "Tovik got a certificate for swimming twenty five metres without stopping.",
+  "Ansel will write the release notes this time, Brisa checks the tone.",
+  "Clean the coffee machine with vinegar only in the small tank, never the big one.",
+  "Benna's grandson fixes bicycles in his garage for a small fee.",
+  "We agreed on no phones at dinner, grown ups included.",
+  "Dunmore council has seven departments, and each one books rooms differently.",
+  "Maren's favourite cake is almond with orange, not chocolate.",
+  "I felt dizzy on the ladder and should not clean the gutters alone.",
+  "The Quillstone name is internal only, customers will see it as Reports.",
+  "Odalys asked for a larger monitor and Calder approved the purchase.",
+  "Noor will be on holiday when the price change goes out, so Brisa covers support.",
+  "Bring cash to the Saturday market, the cheese stall takes no cards.",
+  "The ferry to Pellworth does not run in strong wind, check the harbour board first.",
+  "Emrik's parents lent us a roof box and want it back before Easter.",
+  "Ilse keeps minutes for the partner calls and shares them the next morning.",
+  "My running goal is a ten kilometre race without walking.",
+  "Ansel proposed naming test accounts after vegetables so nobody confuses them with real ones.",
+  "The upstairs smoke alarm chirps when its battery is low, it takes the square kind.",
+  "Wilda wants to be collected by car for family lunches, never by taxi.",
+  "We trimmed the sign up form to four fields and more people finished it.",
+  "Fenwick found that most visitors to the help page search for the word invoice.",
+  "The babysitter prefers messages to phone calls and needs two days of warning.",
+  "Calder is training for a bike tour across the hills with his old classmates.",
+  "Red wine stain on the rug came out with sparkling water and salt.",
+  "Brisa has a standing desk and offered her old one to whoever wants it.",
+  "Tovik wants an owl themed room, starting with the curtains.",
+  "The handball team that Ilse coaches needs a sponsor for new shirts.",
+  "Jarek recommended a wool rug for the hallway because the floor is freezing there."
+ ],
+ "saved": [
+  {
+   "id": "s01",
+   "note": "Maren is allergic to penicillin, she found out after a rash last year.",
+   "ask": "What is Maren allergic to?"
+  },
+  {
+   "id": "s02",
+   "note": "The launch of Larkspur version two is now planned for 14 May.",
+   "ask": "When is the Larkspur version two launch planned?"
+  },
+  {
+   "id": "s03",
+   "note": "Wilda's birthday is on 3 November and she turns eighty this year.",
+   "ask": "when is wilda's birthday"
+  },
+  {
+   "id": "s04",
+   "note": "Our office wifi guest network is called Pinecone and visitors ask Brisa for access.",
+   "ask": "What's the guest wifi called at the office?"
+  },
+  {
+   "id": "s05",
+   "note": "Calder agreed to a price of 4,200 for the Dunmore project.",
+   "ask": "How much did Calder agree on for the Dunmore project?"
+  },
+  {
+   "id": "s06",
+   "note": "Spare house key is with Benna, in an envelope behind her clock.",
+   "ask": "Who has our spare house key?"
+  },
+  {
+   "id": "s07",
+   "note": "Tovik's parent teacher evening is Tuesday at half past five in room 12.",
+   "ask": "what room is Tovik's parent teacher evening in?"
+  },
+  {
+   "id": "s08",
+   "note": "We chose the hotel Silver Heron for the Ostrand conference because it is next to the station.",
+   "ask": "Which hotel did we choose for the Ostrand conference?"
+  },
+  {
+   "id": "s09",
+   "note": "Ansel's cast comes off on 22 February.",
+   "ask": "When does Ansel get his cast off?"
+  },
+  {
+   "id": "s10",
+   "note": "The lawnmower takes the 95 petrol without any oil mixed in.",
+   "ask": "which petrol does the lawnmower take"
+  },
+  {
+   "id": "s11",
+   "note": "Quillstone will be released to five studios first and to everyone else a month later.",
+   "ask": "How many studios get Quillstone first?"
+  },
+  {
+   "id": "s12",
+   "note": "Odalys's shoe size is 39, for the team hiking gift.",
+   "ask": "Odalys size?"
+  },
+  {
+   "id": "s13",
+   "note": "Fenwick is getting married to Liora in September at a vineyard.",
+   "ask": "What's happening with Fenwick this autumn?"
+  },
+  {
+   "id": "s14",
+   "note": "Noor quit her old job at the travel agency because the night shifts wrecked her sleep.",
+   "ask": "Why did Noor leave her previous employer?"
+  },
+  {
+   "id": "s15",
+   "note": "Ilse takes her coffee black with a pinch of cinnamon.",
+   "ask": "How does Ilse like her drink?"
+  },
+  {
+   "id": "s16",
+   "note": "Jarek landed a job as a crane operator in Vesterholm.",
+   "ask": "what does my brother do for work now?"
+  },
+  {
+   "id": "s17",
+   "note": "Brisa will be away from 8 to 19 July, hiking in the mountains.",
+   "ask": "Can I plan something with Brisa mid July?"
+  },
+  {
+   "id": "s18",
+   "note": "My locker at the Easton pool is number 217.",
+   "ask": "What was my pool locker again?"
+  },
+  {
+   "id": "s19",
+   "note": "Tovik's teacher this year is Mrs Averin and she prefers paper notes over messages.",
+   "ask": "Who teaches Tovik?"
+  },
+  {
+   "id": "s20",
+   "note": "Calder's new assistant is called Junia and she handles all his travel.",
+   "ask": "Who do I talk to about Calder's trips?"
+  },
+  {
+   "id": "s21",
+   "note": "The Hollin Bay cabin has no heating upstairs, so pack thick sleeping bags.",
+   "ask": "anything I should bring to Hollin Bay?"
+  },
+  {
+   "id": "s22",
+   "note": "Liora makes jewellery and sells it at the harbour fair.",
+   "ask": "Remind me what Liora does"
+  },
+  {
+   "id": "s23",
+   "note": "The meeting with the bank about the mortgage is on Thursday at nine.",
+   "ask": "When do we talk to them about the home loan?"
+  },
+  {
+   "id": "s24",
+   "note": "I parked on level minus three, next to the yellow pillar.",
+   "ask": "Where did I leave the car?"
+  },
+  {
+   "id": "s25",
+   "note": "We are getting a rescue greyhound named Biscuit at the end of the month.",
+   "ask": "What's our new dog called?"
+  },
+  {
+   "id": "s26",
+   "note": "I lent my drill to Petrus and he has had it since Sunday.",
+   "ask": "who borrowed my power tool"
+  },
+  {
+   "id": "s27",
+   "note": "My doctor put me on vitamin D, one capsule every Monday.",
+   "ask": "How often do I take those supplements?"
+  },
+  {
+   "id": "s28",
+   "note": "We went with Tamberlane to print the brochures since their paper samples felt nicest.",
+   "ask": "Which company is making our leaflets?"
+  },
+  {
+   "id": "s29",
+   "note": "Dinner on Saturday is at seven at the little Georgian restaurant by the canal.",
+   "ask": "What are the plans for the weekend evening?"
+  },
+  {
+   "id": "s30",
+   "note": "The kids can't have nuts in their packed lunch, a boy in the class reacts badly.",
+   "ask": "Any food we have to leave out of the school lunchbox?"
+  },
+  {
+   "id": "s31",
+   "note": "Passwords for the family accounts are written in the red notebook in my desk drawer.",
+   "ask": "Tell me where I keep our logins"
+  },
+  {
+   "id": "s32",
+   "note": "The gutter man wants 260 to do both sides of the roof.",
+   "ask": "give me the quote for clearing out the leaves up there"
+  }
+ ],
+ "unrelated": [
+  "How do volcanoes form?",
+  "What is the capital of Mongolia?",
+  "Who invented the telescope?",
+  "How long should I boil a soft egg?",
+  "What is the difference between a crocodile and an alligator?",
+  "Can you explain how compound interest works?",
+  "Which planet has the most moons?",
+  "How do I remove a splinter safely?",
+  "What is a good opening move in chess?",
+  "how tall is the average giraffe",
+  "What does the word ephemeral mean?",
+  "When did we last change the vacuum cleaner bag?",
+  "What time is my haircut?",
+  "Which gym did I sign up for?",
+  "Where did I put my passport?",
+  "What was the name of the wine we had on our anniversary?",
+  "What is Maren's blood type?",
+  "When is Calder's birthday?",
+  "What car does Brisa drive?",
+  "Where did Odalys go to university?",
+  "How much does Ansel earn?",
+  "What is Noor's home address?",
+  "Who is the main competitor of Larkspur?",
+  "What did Fenwick think of the last film we watched?",
+  "Which medicine does Wilda take for her heart?",
+  "What instrument does Tovik want to learn?",
+  "What is the opening time of the Easton pool on public holidays?",
+  "What programming language is Quillstone written in?",
+  "How old is Ilse's husband?",
+  "What floor is the Dunmore council reception on?",
+  "What is Benna's last name?",
+  "Is Jarek's new van diesel or electric?"
+ ]
+}

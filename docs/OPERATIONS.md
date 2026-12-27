@@ -102,11 +102,52 @@ Use the same `--store` for serving, backup and export. With no flag the CLI uses
   running it again writes nothing new, and anything forgotten since stays forgotten.
 - The Python oracle reads and writes the same store file (one writer at a time).
 
+## What a purge clears
+
+`forget` with `mode: "purge"` removes the record, its older versions, records derived from it, its index entries and cached
+embeddings, and feedback about it. `redact` clears the same text but keeps the empty record.
+
+| Where the text was | SQLite | Postgres |
+| --- | --- | --- |
+| Tables and indexes | Overwritten with zeros in the same call | Hidden at once, still in the table files until `smartware scrub` |
+| Write-ahead log | Emptied in the same call | **Not covered.** Ages out as the server recycles its log |
+| Free space in the file | Overwritten. A store from before this feature is rewritten once, on its first purge | Cleared by `smartware scrub` |
+
+If text may still be on disk, the answer has `"degraded": ["erasure"]`. The purge itself has worked.
+
+- **SQLite:** another program was reading the file. The engine tries again after each write and when it next opens the store.
+- **Postgres:** always. Run `smartware scrub --store postgres://...` at a quiet time. It rewrites the tables one at a time and
+  locks each while it does, so requests wait. It exits with an error if an open transaction still holds deleted rows.
+
+**No purge can reach these.** Delete or expire them yourself:
+
+- backups, exported bundles, file system snapshots, and Postgres replicas and archived logs
+- old blocks kept inside an SSD, and swap. Use full-disk encryption
+- records that only say the same thing. A record that was superseded is a separate record: purge it too
+- the `reason` sent with a forget, which stays in the audit log. Don't quote the text there
+
+**The marker.** A purge leaves the record's id, its creator, who could read it, and a keyed hash of its text. A retry, a sync or a copy
+from someone who could read or wrote the record is refused with 403. To put it back on purpose, upsert it under its own id, or set
+`allow_reingest`. To purge without leaving the hash, set `allow_reingest` on the `forget`.
+
+- An id can be used again by someone else. Each block keeps its own creator and readers, so the first owner's text stays blocked
+  and the new owner is told nothing about it. The new owner also doesn't see the old record's entries in the change feed, and
+  deleting the new record leaves alone what was derived from the old one.
+- Markers written before this was fixed kept one set of access details per id. They still work, but if two people had already
+  purged the same id, the first one's details are gone and can't be recovered.
+- `redact` keeps the same keyed hash on the empty record, so a later purge still blocks the text.
+- The key is in the store. Someone with only the hash can't test guesses, but someone with the whole store file can.
+- An upsert under the same id counts as a restore. So a first save that was delayed until after the purge brings the record back.
+  Send `if_version` on updates: a late one is then refused.
+- Importing a bundle also counts as a restore. An old bundle brings back what was purged since, so purge it again.
+
 ## Sizing
 See [results/PERFORMANCE.md](../results/PERFORMANCE.md). Up to about 10,000 units per tenant, recall stays under about
 100 ms on two cores. Split very large tenants by scope.
 
 ## Releasing
+
+[COMPATIBILITY.md](COMPATIBILITY.md) says what a release may change, how to deprecate something and how to roll back.
 
 Releases go out from a `v*` tag through `.github/workflows/release.yml`, with two human gates: a reviewer approves
 the `release` environment on GitHub, then a maintainer approves each staged version on npmjs.com with a security key.

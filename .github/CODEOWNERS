@@ -6,6 +6,8 @@
 /bench/                       @techno-optimus @rohamgoudarz
 /baselines/                   @techno-optimus @rohamgoudarz
 /tests/                       @techno-optimus @rohamgoudarz
+/packages/*/test/              @techno-optimus @rohamgoudarz
+/docs/COMPATIBILITY.md         @techno-optimus @rohamgoudarz
 /spec/                        @techno-optimus @rohamgoudarz
 /schema/                      @techno-optimus @rohamgoudarz
 /policy/                      @techno-optimus @rohamgoudarz

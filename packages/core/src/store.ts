@@ -7,6 +7,7 @@
 import { backup, DatabaseSync, type StatementSync } from "node:sqlite";
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
+import { pyDumps } from "./pyjson.js";
 
 /** Publish a complete private file. Only the writer that created the staging file may replace or remove it. */
 export function writeJsonAtomic(path: string, value: unknown, beforeRename?: () => void) {
@@ -81,6 +82,8 @@ export interface StoreDelta {
   wseqFloor?: number;
   edgesDel: string[];
   vectorsDel: string[];
+  /** Feedback on these records goes too: a draft or a note can quote them. */
+  feedbackDel: Array<{ tenant: string; iid: string }>;
   memories: Array<{ iid: string; tenant: string; ord: number; record: string }>;
   deleted: string[];
   claims: Array<{ tenant: string; key: string; iids: string[] }>;
@@ -98,7 +101,7 @@ export interface StoreDelta {
 }
 
 export function emptyDelta(): StoreDelta {
-  return { meta: {}, edgesDel: [], vectorsDel: [], memories: [], deleted: [], claims: [], dedupAdd: [], dedupDel: [], idem: [],
+  return { meta: {}, edgesDel: [], vectorsDel: [], feedbackDel: [], memories: [], deleted: [], claims: [], dedupAdd: [], dedupDel: [], idem: [],
     blocked: [], edges: [], tombstones: [], changes: [], audit: [], jobs: [], feedback: [], counters: [] };
 }
 
@@ -124,6 +127,11 @@ export interface Store {
   putVector(encoder: string, sha: string, v: Float32Array): Promise<void>;
   /** A consistent copy of the whole store into a new SQLite file. */
   backupTo?(path: string): Promise<void>;
+  /** Clear what deleted rows left behind in the store's own files. Called after every purge and redaction. False means
+   * some of it may still be there: the store could not finish now, or (Postgres) an operator has to run `scrub`. */
+  erase(): Promise<boolean>;
+  /** The thorough, slow version for an operator: rewrites the store's files without anything deleted. */
+  scrub(): Promise<boolean>;
   /** Tenant leases, for stores shared by several processes. */
   leases?: TenantLeases;
   close(): Promise<void> | void;
@@ -146,11 +154,19 @@ export interface TenantLeases {
 
 const COL: Record<string, string> = { memories: "iid", edges: "id", tombstones: "iid" };
 
+/** How a stored feedback body names its target. Quotes inside a value are escaped, so text a caller wrote cannot match.
+ * The same test works on every store, and does not depend on its JSON functions. */
+export function targetText(iid: string): string {
+  return `"target": ${pyDumps(iid)}`;
+}
+
 export class SqliteStore implements Store {
   readonly kind = "sqlite";
   readonly db: DatabaseSync;
   get location(): string { return this.path; }
   private readonly st = new Map<string, StatementSync>();
+  /** Another connection was reading, so the write-ahead log still holds erased text. Retried after each write. */
+  private erasePending = false;
 
   constructor(readonly path: string) {
     const isNew = path !== ":memory:" && !existsSync(path);
@@ -160,10 +176,41 @@ export class SqliteStore implements Store {
     // -wal and -shm files the same permissions)
     if (isNew) chmodSync(path, 0o600);
     this.db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA busy_timeout=5000;");
+    // Zero deleted and replaced content in the file, not only unlink it. ON, not FAST: FAST leaves old versions behind.
+    this.db.exec("PRAGMA secure_delete=ON;");
     this.db.exec(DDL);
     const row = this.q("SELECT value FROM smartware_meta WHERE key='schema'").get() as Row | undefined;
     if (!row) this.q("INSERT INTO smartware_meta VALUES ('schema', ?)").run(SCHEMA);
     else if (row.value !== SCHEMA) throw new Error(`${path}: store schema ${row.value}, this engine reads ${SCHEMA}`);
+    if (isNew) this.q("INSERT INTO smartware_meta VALUES ('erases', '1')").run();
+    this.truncateLog(0); // a crash between a purge and its erase leaves the text in the log
+  }
+
+  /** Move the write-ahead log into the database and empty it. False if another connection holds it open. */
+  private truncateLog(waitMs: number): boolean {
+    if (this.path === ":memory:") return true;
+    this.db.exec(`PRAGMA busy_timeout=${waitMs}`);
+    try {
+      this.erasePending = Number((this.db.prepare("PRAGMA wal_checkpoint(TRUNCATE)").get() as Row).busy) !== 0;
+    } catch (e) {
+      if (!/locked|busy/i.test(String((e as Error).message))) throw e;
+      this.erasePending = true;
+    } finally {
+      this.db.exec("PRAGMA busy_timeout=5000");
+    }
+    return !this.erasePending;
+  }
+
+  async erase(): Promise<boolean> {
+    // A file written before deletes were zeroed can hold old copies in its free space. Rewrite it once.
+    if (!this.q("SELECT 1 FROM smartware_meta WHERE key='erases'").get()) return this.scrub();
+    return this.truncateLog(250);
+  }
+
+  async scrub(): Promise<boolean> {
+    this.db.exec("VACUUM");
+    this.q("INSERT OR REPLACE INTO smartware_meta VALUES ('erases', '1')").run();
+    return this.truncateLog(5000);
   }
 
   private q(sql: string): StatementSync {
@@ -246,6 +293,7 @@ export class SqliteStore implements Store {
 
   async flush(d: StoreDelta): Promise<void> {
     this.flushSync(d);
+    if (this.erasePending) this.truncateLog(0);
   }
 
   flushSync(d: StoreDelta) {
@@ -254,6 +302,7 @@ export class SqliteStore implements Store {
       for (const [k, v] of Object.entries(d.meta)) this.q("INSERT OR REPLACE INTO smartware_meta VALUES (?, ?)").run(k, v);
       for (const id of d.edgesDel ?? []) this.q("DELETE FROM edges WHERE id = ?").run(id);
       for (const hash of d.vectorsDel) this.q("DELETE FROM vectors WHERE text_sha = ?").run(hash);
+      for (const f of d.feedbackDel) this.q("DELETE FROM feedback WHERE tenant = ? AND instr(body, ?) > 0").run(f.tenant, targetText(f.iid));
       // deletes before inserts, so an id purged and then re-used inside one verb ends up present
       for (const i of d.deleted) this.q("DELETE FROM memories WHERE iid = ?").run(i);
       for (const m of d.memories) this.q("INSERT OR REPLACE INTO memories VALUES (?, ?, ?, ?)").run(m.iid, m.tenant, m.ord, m.record);

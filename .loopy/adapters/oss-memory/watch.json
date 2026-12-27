@@ -1,0 +1,12 @@
+{
+  "projects": [
+    { "repo": "letta-ai/letta", "licence": "Apache-2.0", "enabled": true },
+    { "repo": "vectorize-io/hindsight", "licence": "MIT", "enabled": true },
+    { "repo": "MemTensor/MemOS", "licence": "Apache-2.0", "enabled": true },
+    { "repo": "langchain-ai/langmem", "licence": "MIT", "enabled": true },
+    { "repo": "basicmachines-co/basic-memory", "licence": "AGPL-3.0", "enabled": true },
+    { "repo": "mem0ai/mem0", "enabled": false, "why": "not read yet: a person turns this on" },
+    { "repo": "getzep/graphiti", "enabled": false, "why": "not read yet: a person turns this on" },
+    { "repo": "topoteretes/cognee", "enabled": false, "why": "not read yet: a person turns this on" }
+  ]
+}

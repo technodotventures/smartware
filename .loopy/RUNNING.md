@@ -23,7 +23,20 @@ python3 .loopy/evaluators/sealed.py      # the test split; report time only, and
 
 A change is kept only if dev recall@1000 rises by at least 0.1, neither benchmark and no budget
 falls by more than its tolerance, latency stays within 5 ms, parity holds and the repo's CI
-passes. A gain above 2 points, or any change to a ranker's data, waits for a person.
+passes. `consumers` is required too: it uses Smartware the way real products do (`bun test tests/consumers`),
+so a change that would break one is reverted however much recall it gains. A gain above 2 points, or any change to a ranker's data,
+waits for a person.
+
+[GATE-PROOF.md](GATE-PROOF.md) shows the gate keeping a good change and refusing broken ones.
+
+## Learn from other projects
+
+```bash
+python3 .loopy/adapters/oss-memory/pull.py --since <last run> --out .loopy/signals/
+```
+
+This lists what changed in open-source memory projects as experiments we can measure. Run it before listen, by hand for now.
+It treats what it reads as data and never reads their code: see its [README](adapters/oss-memory/README.md).
 
 ## Run a cycle by hand with any coding agent
 

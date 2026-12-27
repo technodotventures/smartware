@@ -84,6 +84,8 @@ class Side:
             for k, v in o.items():
                 if k in ("request_id",):
                     continue
+                if k == "degraded" and env["SMARTWARE_BRIDGE_PG"] and isinstance(v, list):
+                    v = [x for x in v if x != "erasure"]  # Postgres cannot clear deleted rows itself, and says so
                 if k in ("snapshot", "sha256"):
                     out[k] = "<x>"
                     continue
