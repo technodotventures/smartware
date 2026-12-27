@@ -174,6 +174,21 @@ class RecallSemantics(unittest.TestCase):
         kinds = [i["kind"] for i in p["items"]]
         self.assertLessEqual(kinds.count("event"), 2)
         self.assertLessEqual(kinds.count("fact"), 1)
+        for empty in ([], {}):
+            self.assertFalse(recall(self.s, ALICE, "pricing", kinds=empty)["items"])
+
+    def test_standing_context_and_expansion_share_one_quota(self):
+        self.s.remember({"memories": [
+            {"id": "standing", "kind": "fact", "content": "Team instructions", "load": "on_scope",
+             "thread": "pricing", "seq": 1},
+            {"id": "quote", "kind": "fact", "content": "Pricing for the quarterly renewal"},
+            ev("Pricing for the quarterly renewal is unchanged", id="event", thread="pricing", seq=2),
+        ]}, ALICE)
+        r = recall(self.s, ALICE, "quarterly pricing renewal", kinds={"fact": 1, "event": 1}, granularity="thread")
+        self.assertTrue(r["items"][0]["standing"])
+        self.assertEqual([i["memory_ids"] for i in r["items"]], [["standing"], ["event"]])
+        r = recall(self.s, ALICE, "quarterly pricing renewal", kinds={"fact": 0, "event": 1}, granularity="thread")
+        self.assertEqual([i["memory_ids"] for i in r["items"]], [["event"]])
 
     def test_M23_M24_M25_M39_M40_M44_M53_capabilities_declare_everything(self):
         c = self.s.capabilities()

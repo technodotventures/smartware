@@ -69,10 +69,10 @@ import json
 import math
 import re
 from collections import defaultdict
-from datetime import UTC
 
 import numpy as np
 
+from bench.data import as_utc
 from bench.system import Item, System
 from smartware.text import STOPWORDS, sentences, words
 
@@ -315,7 +315,7 @@ class Graphiti(System):
 
     def _fact_item(self, u: int, score: float) -> Item:
         unit = self.units[u]
-        va = unit["ts"].replace(tzinfo=UTC) if unit["ts"].tzinfo is None else unit["ts"]
+        va = as_utc(unit["ts"])
         text = json.dumps({"fact": unit["text"], "valid_at": str(va), "invalid_at": "Present"}, ensure_ascii=False)
         return Item(list(unit["episodes"]), text, float(score), {"type": "fact"})
 

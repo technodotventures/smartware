@@ -13,6 +13,7 @@ import { randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Gateway, httpBase } from "./http.js";
 
 type Json = Record<string, any>;
 type Who = "alice" | "bob" | "admin" | "auditor" | "other";
@@ -79,6 +80,8 @@ export const CHECKS: Check[] = [
       eq(errCode(f), "invalid_parameter", "wrong type");
       const g = await c.call("alice", "POST", v1(c, "recall"), { query: "x", budget: { tokens: "many" } });
       eq(errCode(g), "invalid_parameter", "wrong budget type");
+      const h = await c.call("alice", "GET", v1(c, "changes?bogus=1"));
+      eq(errCode(h), "unsupported_parameter", "unknown query parameter");
     } },
   { id: "empty-query", level: "L1", musts: ["M18"], title: "an empty query is an error, never 'everything'",
     fn: async (c) => {
@@ -374,6 +377,7 @@ export const CHECKS: Check[] = [
 export interface DoctorResult { url: string; level: string | null; checks: Array<{ id: string; level: string; musts: string[]; title: string; status: "pass" | "fail" | "skip"; error?: string; ms: number }> }
 
 export async function runChecks(url: string, tenant: string, tokens: Partial<Record<Who, string>>, otherTenant: string | null, only?: string[]): Promise<DoctorResult> {
+  url = httpBase(url);
   if (only) {
     for (const key of only) if (!CHECKS.some(ch => ch.id === key || ch.level === key)) throw new Error(`unknown doctor check ${key}`);
   }
@@ -420,7 +424,6 @@ function print(r: DoctorResult) {
 
 export async function selfTest(f: Record<string, any>): Promise<DoctorResult> {
   const { HashingEncoder, Service, SqliteStore, chooseRanker } = await import("@technodotventures/smartware-core");
-  const { Gateway } = await import("./http.js");
   const { Authenticator, KeyStore } = await import("./auth.js");
   const { Log } = await import("./log.js");
   const dir = mkdtempSync(join(tmpdir(), "smartware-doctor-"));
@@ -433,8 +436,8 @@ export async function selfTest(f: Record<string, any>): Promise<DoctorResult> {
   const enc = new HashingEncoder();
   const svc = new Service(enc, { params: chooseRanker("auto", enc.name).params, store: f.memory ? null : new SqliteStore(join(dir, "smartware.db")) });
   const gw = new Gateway(svc, new Authenticator(ks, null), { host: "127.0.0.1", port: 0, mcp: { toolsets: ["safe"], defaultReaders: "self" } }, new Log("silent"));
-  await gw.listen();
   try {
+    await gw.listen();
     return await runChecks(gw.url, "doctor", tokens, "elsewhere", f.only ? String(f.only).split(",") : undefined);
   } finally {
     await gw.close();
@@ -457,14 +460,16 @@ export async function doctor(pos: string[], f: Record<string, any>): Promise<num
   else {
     const url = pos[0];
     if (!url) { process.stderr.write("usage: smartware doctor <url> --tenant <t> --token alice=ENV ... | smartware doctor --self\n"); return 2; }
-    if (f.principals) return integration(url, f);
+    if (f.principals) return integration(httpBase(url), f);
     const tokens: Partial<Record<Who, string>> = {};
     let otherTenant: string | null = null;
     for (const spec of ([] as string[]).concat(f.token ?? [])) {
-      const [who, rest] = String(spec).split("=", 2) as [Who, string];
-      if (!["alice", "bob", "admin", "auditor", "other"].includes(who) || !rest || tokens[who]) throw new Error("expected a unique --token role=ENV");
-      const [env, ot] = rest.split("@");
-      const tok = process.env[env!];
+      const match = /^(alice|bob|admin|auditor|other)=([A-Za-z_][A-Za-z0-9_]*)(?:@(.+))?$/.exec(spec);
+      if (!match) throw new Error("expected --token role=ENV or --token other=ENV@tenant");
+      const who = match[1] as Who, env = match[2]!, ot = match[3];
+      if (tokens[who]) throw new Error("expected a unique --token role=ENV");
+      if ((who === "other") !== Boolean(ot)) throw new Error("only --token other requires @tenant");
+      const tok = process.env[env];
       if (!tok) { process.stderr.write(`environment variable ${env} is not set\n`); return 2; }
       tokens[who] = tok;
       if (ot) otherTenant = ot;
@@ -482,7 +487,10 @@ export async function doctor(pos: string[], f: Record<string, any>): Promise<num
 async function integration(url: string, f: Record<string, any>): Promise<number> {
   const { Service, Principal, loadEncoder, chooseRanker, replayVisible } = await import("@technodotventures/smartware-core");
   const spec = JSON.parse(readFileSync(String(f.principals), "utf8")) as { tenant: string; principals: Array<{ name: string; token_env: string; id: string; groups: string[] }>; queries: string[] };
-  if (!spec.tenant || !Array.isArray(spec.principals) || !spec.principals.length || !Array.isArray(spec.queries) ||
+  const text = (v: unknown) => typeof v === "string" && v.trim().length > 0;
+  if (!text(spec?.tenant) || !Array.isArray(spec.principals) || !spec.principals.length ||
+      spec.principals.some(p => !text(p?.name) || !text(p.id) || !text(p.token_env) || !Array.isArray(p.groups) || !p.groups.every(text)) ||
+      !Array.isArray(spec.queries) ||
       !spec.queries.length || spec.queries.some((q) => typeof q !== "string" || !q.trim())) {
     throw new Error("integration checks require a tenant, principals and non-empty queries");
   }
@@ -506,31 +514,31 @@ async function integration(url: string, f: Record<string, any>): Promise<number>
     if (!tok) { process.stderr.write(`${p.token_env} not set\n`); return 2; }
     const pr = new Principal(p.id, p.groups, spec.tenant);
     const clean = new Service(enc, { params });
-    const visible = replayVisible(clean.engine, pr, exp["memories.jsonl"]);
-    // the export must hold everything this principal can see, or the comparison is meaningless
-    let seen = 0, cursor: number | null = 0;
-    while (cursor !== null) {
-      const page: any = await get(tok, `/v1/${tenant}/memories?limit=1000&cursor=${cursor}`);
-      if (!Array.isArray(page.memories) || (page.cursor !== null && (!Number.isSafeInteger(page.cursor) || page.cursor <= cursor))) {
-        throw new Error("invalid or stalled memories page");
+    try {
+      const visible = replayVisible(clean.engine, pr, exp["memories.jsonl"]);
+      // the export must hold everything this principal can see, or the comparison is meaningless
+      const ids = new Set(visible.map(m => m.id.endsWith("~" + spec.tenant) ? m.id.slice(0, -spec.tenant.length - 1) : m.id));
+      let cursor: number | null = 0;
+      while (cursor !== null) {
+        const page: any = await get(tok, `/v1/${tenant}/memories?limit=1000&cursor=${cursor}`);
+        if (!Array.isArray(page.memories) || (page.cursor !== null && (!Number.isSafeInteger(page.cursor) || page.cursor <= cursor))) {
+          throw new Error("invalid or stalled memories page");
+        }
+        if (page.memories.some((m: Json) => !ids.has(m.id))) {
+          process.stderr.write(`the admin export does not cover every record readable by ${p.name}: check the principal mapping and export token\n`);
+          return 2;
+        }
+        cursor = page.cursor;
       }
-      seen += page.memories.length;
-      cursor = page.cursor;
-    }
-    const visibleNow = visible.filter((d) => d.status === "active" || d.status === "superseded").length;
-    if (seen > visibleNow) {
-      process.stderr.write(`the admin export holds fewer records than ${p.name} can read (${visibleNow} < ${seen}): use a token in the "*" group\n`);
-      return 2;
-    }
-    for (const q of spec.queries) {
-      const server = await get(tok, `/v1/${tenant}/recall`, { query: q, as_of: asOf, budget: { tokens: 2000 } });
-      const local = await clean.recall({ query: q, as_of: asOf, budget: { tokens: 2000 } }, pr);
-      const a = packKey(server), b = packKey(local);
-      const ok = JSON.stringify(a) === JSON.stringify(b);
-      if (!ok) fails++;
-      process.stdout.write(`  ${ok ? "PASS" : "FAIL"}  ${p.name.padEnd(12)} ${q.slice(0, 60)}${ok ? "" : `  (server ${a.length} items vs clean ${b.length})`}\n`);
-    }
-    await clean.close();
+      for (const q of spec.queries) {
+        const server = await get(tok, `/v1/${tenant}/recall`, { query: q, as_of: asOf, budget: { tokens: 2000 } });
+        const local = await clean.recall({ query: q, as_of: asOf, budget: { tokens: 2000 } }, pr);
+        const a = packKey(server), b = packKey(local);
+        const ok = JSON.stringify(a) === JSON.stringify(b);
+        if (!ok) fails++;
+        process.stdout.write(`  ${ok ? "PASS" : "FAIL"}  ${p.name.padEnd(12)} ${q.slice(0, 60)}${ok ? "" : `  (server ${a.length} items vs clean ${b.length})`}\n`);
+      }
+    } finally { await clean.close(); }
   }
   process.stdout.write(fails ? `removal equivalence violated in ${fails} case(s): check how principals and readers are mapped\n` : "removal equivalence holds for every principal and query\n");
   return fails ? 1 : 0;

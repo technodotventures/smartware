@@ -215,6 +215,7 @@ export function verifyBundle(files: BundleFiles): Json {
   for (const [name, want] of Object.entries(listed)) {
     const b = files.get(name);
     if (!b) throw new Error(`manifest lists ${name}, which is missing`);
+    if (want?.bytes !== undefined && want.bytes !== b.length) throw new Error(`${name} does not match its manifest byte count`);
     if (typeof want?.sha256 !== "string" || sha256(b) !== want.sha256) throw new Error(`${name} does not match its manifest hash`);
   }
   const count = (name: string) => {
@@ -225,7 +226,7 @@ export function verifyBundle(files: BundleFiles): Json {
   };
   const memories = count("memories.jsonl");
   if (manifest.count !== memories || manifest.counts?.memories !== memories || manifest.counts.edges !== count("edges.jsonl") ||
-      (listed["audit.jsonl"] && manifest.counts.audit !== count("audit.jsonl")) || !Array.isArray(manifest.tombstones) ||
+      manifest.counts.audit !== (listed["audit.jsonl"] ? count("audit.jsonl") : 0) || !Array.isArray(manifest.tombstones) ||
       manifest.counts.tombstones !== manifest.tombstones.length) throw new Error("bundle counts do not match the manifest");
   return manifest;
 }

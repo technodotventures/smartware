@@ -18,6 +18,15 @@
    "items": {
     "type": "string"
    }
+  },
+  "ids": {
+   "type": "array",
+   "items": {
+    "type": "string"
+   },
+   "minItems": 1,
+   "maxItems": 200,
+   "description": "Source message IDs for model-backed extraction instead of scope or threads"
   }
  },
  "required": [],

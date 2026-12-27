@@ -12,7 +12,7 @@ import { existsSync } from "node:fs";
 import { chatModelFrom, chooseRanker, listReview, loadEncoder, PgStore, Principal, restoreReview, reviewMemories,
   Service, SqliteStore, type Store } from "@technodotventures/smartware-core";
 import { Authenticator, JwtVerifier, KeyStore } from "./auth.js";
-import { Gateway } from "./http.js";
+import { Gateway, httpBase } from "./http.js";
 import { McpServer, type McpOptions, type Subscription, stdioPrincipal } from "./mcp.js";
 import { Log } from "./log.js";
 import { startReview } from "./review.js";
@@ -64,6 +64,17 @@ export function parseFlags(argv: string[]): { pos: string[]; f: Flags } {
   const cmd = pos[0] ?? "";
   const allowed = new Set(["help", "version", "log-level", ...(Object.hasOwn(flags, cmd) ? flags[cmd]!.split(" ") : [])]);
   for (const key of Object.keys(f)) if (!allowed.has(key)) throw new Error(`unsupported option --${key} for ${cmd || "smartware"}`);
+  for (const key of ["lease-s", "idle-tenant-s", "pool"]) {
+    if (f[key] !== undefined && (!Number.isSafeInteger(Number(f[key])) || Number(f[key]) < 1)) {
+      throw new Error(`--${key} must be a positive integer`);
+    }
+  }
+  if (cmd === "serve") {
+    if (f.memory && f.store) throw new Error("--memory and --store exclude each other");
+    if (f.preload && f["no-preload"]) throw new Error("--preload and --no-preload exclude each other");
+    if (!f["extract-model"] && (f["extract-key-env"] || f["extract-body"])) throw new Error("extraction options require --extract-model");
+    if (!f.membership && (f["membership-tenant"] || f["membership-connector"])) throw new Error("membership options require --membership");
+  }
   const arity = cmd === "import-from" ? 3 : cmd === "keys" || cmd === "import" || (cmd === "doctor" && !f.setup && !f.self) ? 2 : 1;
   if (pos.length > arity) throw new Error(`unexpected positional argument to ${cmd}`);
   return { pos, f };
@@ -75,7 +86,13 @@ const rulesFlag = (f: Flags): "draft" | "user-stated" => {
   if (v !== "draft" && v !== "user-stated") throw new Error("--rules must be draft or user-stated");
   return v;
 };
-const list = (f: Flags, k: string): string[] => ([] as any[]).concat(f[k] ?? []).flatMap((x: any) => String(x).split(",")).filter(Boolean);
+function list(f: Flags, key: string): string[] {
+  const value = f[key];
+  if (value === undefined) return [];
+  const entries = (Array.isArray(value) ? value : [String(value)]).flatMap(v => v.split(",").map(part => part.trim()));
+  if (entries.includes("")) throw new Error(`--${key} contains an empty entry`);
+  return entries;
+}
 
 function defaultStore(): string {
   return process.env.SMARTWARE_STORE ?? join(homedir(), ".smartware", "smartware.db");
@@ -154,10 +171,13 @@ async function serveHttp(svc: Service, f: Flags, log: Log, stopReview: () => Pro
   const keys = new KeyStore(s(f, "keys", process.env.SMARTWARE_KEYS) ?? null);
   const issuer = s(f, "oidc-issuer", process.env.SMARTWARE_OIDC_ISSUER);
   const port = Number(f.http);
-  if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error("invalid HTTP port");
+  if (!/^\d+$/.test(String(f.http)) || !Number.isInteger(port) || port > 65535) throw new Error("invalid HTTP port");
   const host = s(f, "host", "127.0.0.1")!;
-  const publicUrl = s(f, "public-url", process.env.SMARTWARE_PUBLIC_URL);
-  const jwt = issuer ? new JwtVerifier({ issuer, audience: list(f, "oidc-audience").length ? list(f, "oidc-audience") : [`${publicUrl ?? `http://${host}:${port}`}/mcp`],
+  const configuredUrl = s(f, "public-url", process.env.SMARTWARE_PUBLIC_URL);
+  const publicUrl = configuredUrl ? httpBase(configuredUrl) : undefined;
+  const audience = list(f, "oidc-audience");
+  const localHost = host.includes(":") ? `[${host}]` : host;
+  const jwt = issuer ? new JwtVerifier({ issuer, audience: audience.length ? audience : [`${publicUrl ?? `http://${localHost}:${port}`}/mcp`],
     jwks: s(f, "jwks"), principalClaim: s(f, "principal-claim"), groupsClaim: s(f, "groups-claim"), tenantClaim: s(f, "tenant-claim"),
     defaultTenant: s(f, "default-tenant"), requiredScopes: f["require-scopes"] ? { read: "smartware:read", write: "smartware:write" } : undefined }) : null;
   let dev: Principal | null = null;
@@ -196,7 +216,14 @@ async function serveHttp(svc: Service, f: Flags, log: Log, stopReview: () => Pro
     void svc.preload((t, ms) => log.info("tenant warmed", { tenant: t, ms })).catch((e) => log.warn("preload failed", { err: String(e) }));
   }
   log.info("smartware http ready", { url: gw.url, mcp: `${gw.url}/mcp`, store: svc.store?.location ?? "(memory)", auth: [keys.size ? "keys" : "", jwt ? "oidc" : "", dev ? "dev" : ""].filter(Boolean) });
-  const stop = async () => { log.info("shutting down"); await gw.close(); await stopReview(); await svc.close(); process.exit(0); };
+  const stop = async () => {
+    process.off("SIGTERM", stop);
+    process.off("SIGINT", stop);
+    log.info("shutting down");
+    await gw.close();
+    await stopReview();
+    await svc.close();
+  };
   process.on("SIGTERM", stop);
   process.on("SIGINT", stop);
 }
@@ -232,12 +259,13 @@ const HELP = `smartware ${VERSION}: the Smartware memory kit
   smartware import-from mcp-memory|mem0|letta <file> [--store <db>] --tenant <t> --as <principal> [--readers self|tenant|<tokens>] [--include-reasoning]
       Reads another project's memory file as data and writes it as Smartware records owned by --as (readable by them only,
       unless --readers says otherwise). Running it twice writes nothing new.
+  smartware doctor --setup [--keys <file>] [--tenant <scratch-tenant>]
   smartware doctor --self                                   run every conformance check against a scratch in-process server
   smartware doctor <url> --tenant <t> --token alice=ENV_A --token bob=ENV_B --token admin=ENV_C --token auditor=ENV_D
              [--token other=ENV_E@<other-tenant>] [--only L1,L2,...|<check ids>] [--json report.json]
   smartware doctor <url> --principals <principals.json> --admin <ENV> [--as-of <iso>] [--encoder <spec>]
   smartware eval --data <set.swbench.jsonl> [--systems smartware,bm25,dense] [--encoder ...] [--reader openai:<model>@<url>|anthropic:<model>]
-           [--reader-key-env SMARTWARE_EVAL_KEY] [--judge ...] [--qa-budget 2000] [--limit N] [--out <dir>]     (docs/EVAL.md)
+           [--reader-key-env SMARTWARE_EVAL_KEY] [--judge ...] [--qa-budget 2000] [--concurrency 8] [--limit N] [--out <dir>]     (docs/EVAL.md)
 `;
 
 export async function main(argv: string[]) {
@@ -272,13 +300,6 @@ export async function main(argv: string[]) {
     return;
   }
   if (cmd === "serve") {
-    if (f.memory && f.store) throw new Error("--memory and --store exclude each other");
-    if (f.preload && f["no-preload"]) throw new Error("--preload and --no-preload exclude each other");
-    for (const key of ["lease-s", "idle-tenant-s", "pool"]) {
-      if (f[key] !== undefined && (!Number.isSafeInteger(Number(f[key])) || Number(f[key]) < 1)) {
-        throw new Error(`--${key} must be a positive integer`);
-      }
-    }
     const minutes = Number(f["review-minutes"]);
     const tenant = s(f, "review-tenant"), id = s(f, "review-as");
     if (Object.keys(f).some(k => k.startsWith("review-")) &&
@@ -362,13 +383,15 @@ export async function main(argv: string[]) {
     const format = pos[1], src = pos[2], tenant = s(f, "tenant"), as = s(f, "as");
     if (!format || !src || !tenant || !as) throw new Error("usage: smartware import-from mcp-memory|mem0|letta <file> --tenant <t> --as <principal>");
     const { readFileSync, statSync } = await import("node:fs");
-    if (statSync(src).size > 512 << 20) throw new Error("file is over 512 MiB");
+    const file = statSync(src);
+    if (!file.isFile()) throw new Error("import-from needs a regular file");
+    if (file.size > 512 << 20) throw new Error("file is over 512 MiB");
     const rd = s(f, "readers", "self");
     const readers = rd === "self" ? undefined : rd === "tenant" ? null : list(f, "readers");
     const svc = buildService(f, log);
     try {
       const { importFrom } = await import("./importers.js");
-      const out = await importFrom(format, svc, new Principal(as, [], tenant), readFileSync(src, "utf8"), { readers, includeReasoning: f["include-reasoning"] === true });
+      const out = await importFrom(format, svc, new Principal(as, [], tenant), new TextDecoder("utf-8", { fatal: true }).decode(readFileSync(src)), { readers, includeReasoning: f["include-reasoning"] === true });
       process.stdout.write(JSON.stringify(out, null, 2) + "\n");
     } finally { await svc.close(); }
     return;

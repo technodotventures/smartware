@@ -1,5 +1,34 @@
 import "./flow.js";
 import "./cycles.js";
+
+// The page can render and respond while the optional web fonts download.
+document.getElementById("fonts").media = "all";
+const menu = document.querySelector(".menu");
+const nav = document.querySelector(".nav");
+const sections = document.getElementById("sections");
+function setMenu(open) {
+  menu.setAttribute("aria-expanded", String(open));
+  menu.textContent = open ? "Close" : "Menu";
+}
+menu.hidden = false;
+menu.addEventListener("click", () => {
+  const open = menu.getAttribute("aria-expanded") === "false";
+  setMenu(open);
+  if (open) sections.querySelector("a").focus();
+});
+document.addEventListener("click", (event) => {
+  if (!menu.contains(event.target)) setMenu(false);
+});
+document.addEventListener("focusin", (event) => {
+  if (!nav.contains(event.target)) setMenu(false);
+});
+nav.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && menu.getAttribute("aria-expanded") === "true") {
+    setMenu(false);
+    menu.focus();
+  }
+});
+
 const ICONS = {
   memory: ["########", "########", "........", "########", "........", "######..", "........", "####...."],
   session: ["###..###", "#......#", "#......#", "...##...", "...##...", "#......#", "#......#", "###..###"],
@@ -239,12 +268,12 @@ tabs.forEach((tab, i) => {
 
 document.addEventListener("click", async (event) => {
   const button = event.target.closest("button.copy");
-  if (!button || button.disabled) return;
+  if (!button || button.getAttribute("aria-disabled") === "true") return;
   const label = button.textContent;
-  const { badge, alt, copy } = button.dataset;
-  button.disabled = true;
+  const { badge, alt, copy, source } = button.dataset;
+  button.setAttribute("aria-disabled", "true");
   try {
-    let text = copy;
+    let text = source ? document.getElementById(source).textContent : copy;
     if (badge) {
       const response = await fetch("badges/" + badge + ".svg");
       if (!response.ok) throw new Error("Badge unavailable");
@@ -257,9 +286,10 @@ document.addEventListener("click", async (event) => {
   } catch {
     button.textContent = "Copy failed";
   } finally {
+    document.getElementById("copy-status").textContent = button.textContent;
     setTimeout(() => {
       button.textContent = label;
-      button.disabled = false;
+      button.removeAttribute("aria-disabled");
     }, 1400);
   }
 });

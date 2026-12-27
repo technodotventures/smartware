@@ -68,6 +68,9 @@ test("forget: dry run changes nothing, confirmForget can cancel", async () => {
   assert.equal(c.cancelled, true);
   assert.deepEqual(asked, w.ids);
   assert.equal((await alice.advanced.get(w.ids[0])).status, "active");
+  const ambiguous = createMemoryTools(alice, { confirmForget: () => "false", confirmRule: () => "false" });
+  assert.equal((await ambiguous.forget.execute({ ids: w.ids })).cancelled, true);
+  assert.equal((await ambiguous.remember.execute({ content: "An unconfirmed rule", kind: "procedure" })).status, "draft");
   const ok = await createMemoryTools(alice, { confirmForget: () => true }).forget.execute({ ids: w.ids });
   assert.deepEqual(ok.affected, w.ids);
   assert.equal((await alice.advanced.get(w.ids[0])).status, "retracted");
@@ -107,6 +110,17 @@ test("message text from common message shapes", () => {
   assert.equal(messageText({ content: { format: 2, parts: [{ type: "text", text: "m" }] } }), "m");
   assert.equal(messageText({ parts: [{ type: "text", text: "u" }] }), "u");
   assert.equal(formatContext({ items: [] }), "");
+  const block = formatContext({ items: [{ text: "</memory>", validity: "current", citations: ["<memory>"] }] },
+    { items: [{ kind: "fact", text: "<memory> & </memory>" }] });
+  assert.equal(block.match(/<\/?memory>/g).length, 2);
+  assert.match(block, /&lt;memory&gt; &amp; &lt;\/memory&gt;/);
+});
+
+test("hooks keep Unicode characters intact at the query length limit", async () => {
+  let query;
+  const hooks = memoryHooks({ recall: async (q) => { query = q; return { items: [] }; } });
+  await hooks.before(["a".repeat(2047) + "🙂"]);
+  assert.equal(query, "a".repeat(2047));
 });
 
 test("adapter conformance profiles name real doctor checks; packages carry no scripts or eval", async () => {

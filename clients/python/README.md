@@ -100,8 +100,9 @@ run.remember("published", step="publish")   # run:<run_id>:publish
 A run-scoped client pins `as_of` once (now, unless you give it) so a long run reasons over one consistent view. Its
 writes get idempotency keys `run:<run_id>:<step>`, where `step` counts up from 1 unless you name it. Replaying a run
 with the same `run_id` replays its writes: the server returns the first write's ids with `replayed=True` and stores
-nothing new. Records written after the pinned time, including the run's own writes, are not visible to the run's
-recalls. That is the point of a consistent view.
+nothing new. A numbered step such as `2` or `"2"` advances the counter so the next automatic step cannot reuse its key.
+Records written after the pinned time, including the run's own writes, are invisible to the run's recalls.
+Start another run to change `as_of`.
 
 `as_of` is pinned with the client's clock (UTC). If the client's clock runs behind the server's, records written
 in the last moments before the run started may fall outside the view; pass `as_of` explicitly if that matters.
@@ -131,8 +132,8 @@ A request is retried only when repeating it cannot write twice: reads, and write
 is sent once; if the connection drops mid-write you get a `TransportError` saying it was not retried, and the write
 may or may not have been applied. `forget` carries no key in the protocol, so only a dry run is retried.
 
-The adapters and `share()` give each logical write its own random idempotency key, so their writes are retried
-safely.
+The LangGraph adapter and `share()` assign a random idempotency key to each logical write. The Letta importer
+derives keys from the contents and audience of each batch.
 
 ## Adapters
 
@@ -155,6 +156,8 @@ store.search(("users", "u1"), query="what coffee?")
   same namespace and key would otherwise collide.
 * `put` is an append, or an upsert guarded by `if_version`; an update keeps the item's readers. `delete` is a
   forget (`delete_mode="retract"` by default) that allows the same value to be put again later.
+* Use `index_fields` on the store or `index` on a put to choose searchable fields. Paths such as `items[*].text`
+  select nested values. An empty list indexes just the key and `["$"]` includes the whole value.
 * The LangGraph interface has no place for `as_of`, budgets or principals. `as_of` and the recall budget come from
   constructor config (or, for `as_of`, from a run-scoped client), and the principal comes from the client's
   credential. New items are readable only by you unless you pass `readers=` or `audience="tenant"`.
@@ -179,9 +182,9 @@ client.profile(2000)   # now includes the agent's core memory blocks
   left out unless `include_reasoning=True`.
 * Archival passages become `document` records.
 * Everything is written with `origin: "imported"`, readable only by you unless you pass `readers` or
-  `audience="tenant"`, and with idempotency keys derived from the content, so importing the same file twice writes
-  nothing new. Tools (which carry source code), LLM and embedding settings and the system prompt are not imported;
-  the summary lists them under `not_imported`. The file is parsed as JSON data and nothing in it is evaluated.
+  `audience="tenant"`. Repeating the same import with the same audience replays the batch. Changing the audience
+  creates a separate import and leaves previous records in place. The summary lists skipped tools, LLM and
+  embedding settings and the system prompt under `not_imported`. The importer reads JSON data only.
 
 **Targeted format.** The single-agent `AgentSchema` that Letta 0.6 and 0.7 export (top-level `core_memory`,
 `messages`, `name`, `tools`, `version`; the test fixture is modelled on a 0.6.45 export), and the later multi-entity

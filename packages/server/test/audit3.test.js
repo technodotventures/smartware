@@ -368,7 +368,7 @@ test("re-importing a bundle whose engine ids collide with another tenant's is id
   const s = open(join(testDirectory(context), "db.sqlite"));
   const r = await s.remember({ memories: [{ content: "Alice moved to Lisbon in May" }, { content: "Bob likes tea" }, { content: "gone soon" }] }, P("alice", [], "src"));
   await s.forget({ ids: [r.ids[2]], mode: "purge" }, P("alice", [], "src"));
-  const b = await exportBundle(s, "src");
+  const b = await exportBundle(s, "src", { audit: false });
   const sw = (buf) => Buffer.from(buf.toString().split("\n").map((l) => (l.trim() ? JSON.stringify({ ...JSON.parse(l), tenant: "dst" }) : l)).join("\n"));
   const mem = sw(b.get("memories.jsonl")), edges = sw(b.get("edges.jsonl"));
   const man = JSON.parse(b.get("manifest.json"));

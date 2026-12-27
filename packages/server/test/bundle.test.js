@@ -96,7 +96,11 @@ test("inconsistent manifest metadata fails before import", async () => {
   await seed(source);
   const files = await exportBundle(source, "acme");
   const man = JSON.parse(files.get("manifest.json"));
-  for (const change of [{ tenant: null }, { format: "wrong" }, { count: 0 }, { sha256: "stale" }, { counts: {} }, { tombstones: [] }]) {
+  const wrongSize = structuredClone(man.files);
+  wrongSize["memories.jsonl"].bytes++;
+  const missingAudit = { ...man.files };
+  delete missingAudit["audit.jsonl"];
+  for (const change of [{ files: wrongSize }, { files: missingAudit }, { tenant: null }, { format: "wrong" }, { count: 0 }, { sha256: "stale" }, { counts: {} }, { tombstones: [] }]) {
     files.set("manifest.json", Buffer.from(JSON.stringify({ ...man, ...change })));
     await assert.rejects(importBundle(destination, "acme", files));
     assert.equal(destination.engine.mem.size, 0);
@@ -185,7 +189,8 @@ test("import-from mem0: memories land in user, agent and run scopes, private by 
   assert.deepEqual(m1.meta.mem0, { src: "chat" });
   const r2 = await importMem0(s, alice, JSON.stringify(exp));
   assert.equal((await s.list({ scope: "mem0" }, alice)).memories.length, 2);
-  assert.deepEqual(r2.written, 2); // replayed: the same ids, nothing new
+  assert.equal(r2.deduplicated, 2);
+  assert.equal(r2.written, 2); // replayed: the same ids, nothing new
 });
 
 test("import-from letta: the same mapping as the Python importer", async () => {
@@ -205,6 +210,8 @@ test("import-from letta: the same mapping as the Python importer", async () => {
   assert.ok(JSON.stringify(p).includes("Priya"));
   const again = await importLetta(s, alice, readFileSync(FIXTURE, "utf8"));
   assert.deepEqual(again.agents[0].event_ids, a.event_ids);
+  assert.equal(a.deduplicated, 0);
+  assert.equal(again.agents[0].deduplicated, 9);
   await assert.rejects(importLetta(s, alice, JSON.stringify({ hello: "world" })), /not a Letta agent file/);
 });
 
@@ -215,4 +222,31 @@ test("the CLI imports from other formats", (context) => {
   assert.equal(out.created_entities, 1);
   const out2 = JSON.parse(execFileSync(process.execPath, [BIN, "import-from", "letta", FIXTURE, "--store", join(d, "s.db"), "--tenant", "acme", "--as", "alice", "--readers", "tenant"], { encoding: "utf8" }));
   assert.equal(out2.agents[0].event_ids.length, 5);
+});
+
+test("MCP imports distinguish formatted documents from indented JSON Lines and validate before writing", async () => {
+  const s = open(null), a = new Principal("alice", [], "acme");
+  const entity = { type: "entity", name: "A", observations: ["one"] };
+  const lines = JSON.stringify(entity) + "\n  " + JSON.stringify({ ...entity, name: "B" });
+  await assert.rejects(importMcpMemory(s, a, lines + '\n{"type":"unknown"}'), /entity or relation/);
+  await assert.rejects(importMcpMemory(s, a, '{"entities":[],"relations":{}}'), /expected arrays/);
+  assert.equal((await importMcpMemory(s, a, lines)).created_entities, 2);
+  const doc = '{"entities":[\n' + JSON.stringify(entity) + '\n]}';
+  assert.equal((await importMcpMemory(s, a, doc)).created_entities, 0);
+  await s.close();
+});
+
+test("Letta keeps each public reply and assigns passages only to explicitly matching agents", async () => {
+  const s = open(null), a = new Principal("alice", [], "acme");
+  const tool_calls = [{ message: "one" }, "null", '{"message":"two"}'].map(args => ({
+    function: { name: "send_message", arguments: args },
+  }));
+  const data = JSON.stringify({
+    agents: [{ name: "A", messages: [{ role: "assistant", content: "private", tool_calls }] }, { name: "B", id: "b" }],
+    passages: [{ text: "unassigned" }, { text: "assigned", agent_id: "b" }],
+  });
+  const { agents } = await importLetta(s, a, data);
+  assert.deepEqual(agents.map(agent => agent.document_ids.length), [0, 1]);
+  assert.equal((await s.get(agents[0].event_ids, a)).memories[0].content, "one\ntwo");
+  await s.close();
 });

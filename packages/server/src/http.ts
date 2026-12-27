@@ -10,6 +10,15 @@ import { Log } from "./log.js";
 
 type Json = Record<string, any>;
 
+/** Endpoints can appear in logs, reports and resource metadata. */
+export function httpBase(raw: string): string {
+  const url = URL.parse(raw);
+  if (!url || !["http:", "https:"].includes(url.protocol) || url.username || url.password || /[?#]/.test(url.href)) {
+    throw new Error("expected an HTTP(S) base URL without credentials, query or fragment");
+  }
+  return url.href.replace(/\/+$/, "");
+}
+
 export interface HttpOptions {
   host: string;
   port: number;
@@ -40,7 +49,7 @@ export function routeTemplate(method: string, parts: string[]): string {
     if (verb === undefined) return `${method} /v1`;
     const known = ["capabilities", "whoami", "recall", "remember", "forget", "feedback", "reflect", "profile", "link", "import",
       "memories", "history", "threads", "changes", "audit", "jobs", "export", "edges"];
-    if (!known.includes(verb)) return `${method} /v1/:tenant/other`;
+    if (parts.length > 5 || !known.includes(verb)) return `${method} /v1/:tenant/other`;
     const rest = parts.slice(3).map((x, i) => (i === 0 ? ":id" : ["neighbours", "edges", "history", "approve"].includes(x) ? x : ":x"));
     return `${method} /v1/:tenant/${[verb, ...rest].join("/")}`;
   }
@@ -52,10 +61,10 @@ export function routeTemplate(method: string, parts: string[]): string {
 
 class Bucket {
   tokens: number;
-  at = Date.now();
+  at = performance.now();
   constructor(readonly rps: number, readonly burst: number) { this.tokens = burst; }
   take(): boolean {
-    const now = Date.now();
+    const now = performance.now();
     this.tokens = Math.min(this.burst, this.tokens + ((now - this.at) / 1000) * this.rps);
     this.at = now;
     if (this.tokens < 1) return false;
@@ -104,6 +113,30 @@ function ifMatch(req: IncomingMessage): number | undefined {
   return version;
 }
 
+// Query strings are part of the verb contract too. Never drop a filter or
+// choose between duplicate values (especially a destructive DELETE mode).
+function queryParams(url: URL, method: string | undefined, parts: string[]): Record<string, string> {
+  const params: Record<string, string> = Object.create(null);
+  if (!url.search) return params;
+  const verb = parts[2];
+  let allowed: string[] = [];
+  if (method === "GET" && parts.length === 3) {
+    if (verb === "memories") allowed = ["kind", "thread", "scope", "limit", "cursor"];
+    if (verb === "history") allowed = ["subject", "predicate"];
+    if (verb === "changes") allowed = ["cursor", "limit"];
+  } else if (method === "GET" && verb === "memories" && parts.length === 5 && parts[4] === "neighbours") {
+    allowed = ["before", "after"];
+  } else if (method === "DELETE" && verb === "memories" && parts.length === 4) {
+    allowed = ["mode"];
+  }
+  for (const [name, value] of url.searchParams) {
+    if (!allowed.includes(name)) throw new SmartwareError("unsupported_parameter", "unknown query parameter");
+    if (name in params) throw new SmartwareError("invalid_parameter", `duplicate query parameter ${name}`);
+    params[name] = value;
+  }
+  return params;
+}
+
 function isWrite(req: IncomingMessage, parts: string[]): boolean {
   if (req.method !== "POST") return req.method === "DELETE" || req.method === "PUT";
   if (parts[0] === "mcp") {
@@ -117,6 +150,7 @@ function isWrite(req: IncomingMessage, parts: string[]): boolean {
 export class Gateway {
   readonly server: Server;
   private buckets = new Map<string, Bucket>();
+  private nextSweep = 0;
   private failBuckets = new Map<string, Bucket>();
   private streams = new Set<() => void>();
   private approvals = new Map<string, { expires: number; digest: string }>();
@@ -186,7 +220,7 @@ export class Gateway {
       });
       req.on("end", () => {
         if (!n) return ok({});
-        try { ok(JSON.parse(Buffer.concat(chunks).toString("utf8"))); } catch { fail(new SmartwareError("invalid_parameter", "body is not valid JSON")); }
+        try { ok(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)))); } catch { fail(new SmartwareError("invalid_parameter", "body is not valid JSON")); }
       });
       req.on("error", fail);
     });
@@ -206,7 +240,17 @@ export class Gateway {
     if (!r) return true;
     const k = `${pr.tenant}\0${pr.id}`;
     let b = this.buckets.get(k);
-    if (!b) this.buckets.set(k, (b = new Bucket(r.rps, r.burst)));
+    if (!b) {
+      // Discard only fully replenished buckets so active principals keep their limits.
+      if (this.buckets.size >= 10_000 && performance.now() >= this.nextSweep) {
+        const now = performance.now();
+        this.nextSweep = now + 60_000;
+        for (const [id, bucket] of this.buckets) {
+          if (now - bucket.at >= 1000 * bucket.burst / bucket.rps) this.buckets.delete(id);
+        }
+      }
+      this.buckets.set(k, (b = new Bucket(r.rps, r.burst)));
+    }
     return b.take();
   }
 
@@ -362,6 +406,12 @@ export class Gateway {
 
   // ------------------------------------------------------------ Smartware HTTP binding
   private async v1(req: IncomingMessage, res: ServerResponse, url: URL, parts: string[], pr: Principal): Promise<number> {
+    const q = queryParams(url, req.method, parts);
+    const conditional = (req.method === "POST" && parts.length === 3 && parts[2] === "remember") ||
+      (req.method === "DELETE" && parts.length === 4 && parts[2] === "memories");
+    if (req.headers["if-match"] !== undefined && !conditional) {
+      throw new SmartwareError("unsupported_parameter", "If-Match is only supported for remember and memory deletion");
+    }
     if (req.method === "GET" && parts.length === 2 && parts[1] === "whoami") { // tenant-free: lets a client discover its tenant
       this.send(res, 200, { id: pr.id, tenant: pr.tenant, groups: [...pr.groups].sort(), tokens: [...pr.tokens()].sort(),
         write_scopes: pr.writeScopes });
@@ -369,12 +419,12 @@ export class Gateway {
     }
     if (parts.length < 3) throw new SmartwareError("not_found", url.pathname);
     if (parts[1] !== pr.tenant) throw new SmartwareError("forbidden", "tenant mismatch");
-    const s = this.svc, verb = parts[2]!, m = req.method, q = Object.fromEntries(url.searchParams);
+    const s = this.svc, verb = parts[2]!, m = req.method;
     const ok = (body: Json, headers: Record<string, string> = {}) => { this.send(res, 200, body, headers); return 200; };
     const intQ = (k: string, d: number) => {
       if (q[k] === undefined) return d;
-      if (!/^-?\d+$/.test(q[k]!)) throw new SmartwareError("invalid_parameter", `${k} must be an integer`);
-      return parseInt(q[k]!, 10);
+      if (!/^-?\d+$/.test(q[k]!) || !Number.isSafeInteger(Number(q[k]))) throw new SmartwareError("invalid_parameter", `${k} must be an integer`);
+      return Number(q[k]);
     };
     if (m === "GET" && verb === "capabilities" && parts.length === 3) return ok(await s.capabilities(pr));
     if (m === "GET" && verb === "whoami" && parts.length === 3) { // extension x-whoami: who the token resolves to
@@ -393,8 +443,8 @@ export class Gateway {
     }
     if (verb === "memories") {
       if (m === "GET" && parts.length === 3) {
-        return ok(await s.list({ ...(q.kind ? { kinds: q.kind.split(",") } : {}), ...(q.thread ? { thread: q.thread } : {}),
-          ...(q.scope ? { scope: q.scope } : {}), limit: intQ("limit", 100), cursor: intQ("cursor", 0) }, pr));
+        return ok(await s.list({ ...(q.kind !== undefined ? { kinds: q.kind.split(",") } : {}), ...(q.thread !== undefined ? { thread: q.thread } : {}),
+          ...(q.scope !== undefined ? { scope: q.scope } : {}), limit: intQ("limit", 100), cursor: intQ("cursor", 0) }, pr));
       }
       const id = parts[3];
       if (id === undefined) throw new SmartwareError("not_found", url.pathname);
@@ -410,7 +460,12 @@ export class Gateway {
         if (!r.memories.length || !r.memories[0].claim) throw new SmartwareError("not_found", id);
         return ok(await s.history(r.memories[0].claim.subject, r.memories[0].claim.predicate, pr));
       }
-      if (m === "POST" && parts.length === 5 && parts[4] === "approve") return ok(await s.approve(id, pr));
+      if (m === "POST" && parts.length === 5 && parts[4] === "approve") {
+        const body = await this.body(req, this.opt.maxBody ?? 1 << 20);
+        if (!body || typeof body !== "object" || Array.isArray(body)) throw new SmartwareError("invalid_parameter", "body must be an object");
+        if (Object.keys(body).length) throw new SmartwareError("unsupported_parameter", "approve accepts no fields");
+        return ok(await s.approve(id, pr));
+      }
       if (m === "DELETE" && parts.length === 4) { // REST-style forget: retract, with If-Match guarding the version
         const ifVersion = ifMatch(req);
         // the version check and the forget run under one lock, so nothing can change the record in between

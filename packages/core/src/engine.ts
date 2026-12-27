@@ -747,7 +747,7 @@ export class Engine {
       const vt = chain ? this.authoredValidTo(m) : m.valid_to;
       if (vt !== null && asOf >= vt && !req.include_history) continue;
       if (sc && !(m.scope === sc || m.scope.startsWith(sc + "/"))) continue;
-      if (req.kinds && !req.kinds.includes(m.kind)) continue;
+      if ((req.kinds && !req.kinds.includes(m.kind)) || req.filters.quotas?.[m.kind] === 0) continue;
       ok[k] = 1;
       if (chain) chainKs.push(k);
     }
@@ -799,12 +799,7 @@ export class Engine {
 
   /** Ids admissible for the request (the same set every recall channel draws from). */
   admissible(req: RecallRequest): string[] {
-    const P = this.partition(req.principal.tenant);
-    if (!P.n) return [];
-    const mask = this.maskFor(P, req);
-    const out: string[] = [];
-    for (let k = 0; k < P.n; k++) if (mask[k]) out.push(P.ids[k]!);
-    return out;
+    return this.admissibleRecords(req).map((m) => m.id);
   }
 
   // ------------------------------------------------------------ recall
@@ -1213,11 +1208,17 @@ export class Engine {
     let used = 0;
     const seenThreads = new Set<string>();
     const emitted = new Set<number>();
+    for (const id of req.filters.standingIds ?? []) {
+      const index = P.pos.get(id);
+      if (index === undefined) continue;
+      emitted.add(index);
+      const kind = P.mems[index]!.kind;
+      kcount.set(kind, (kcount.get(kind) ?? 0) + 1);
+    }
     for (const k of ranked) {
       if (items.length >= req.max_items) break;
       if (emitted.has(k)) continue;
       const m = P.mems[k]!;
-      if (Object.keys(quotas).length && m.kind in quotas && (kcount.get(m.kind) ?? 0) >= Number(quotas[m.kind])) continue;
       let members: number[];
       if (gran === "thread" && P.threadNamed[P.threadOf[k]!]) {
         members = P.threadUnits[P.threadOf[k]!]!.filter((x) => mask[x] && !emitted.has(x));
@@ -1245,6 +1246,9 @@ export class Engine {
           if (b >= 0 && !emitted.has(b)) members.push(b);
         }
       }
+      // A span or thread counts as one item, with the kind of its first record on the wire.
+      const kind = P.mems[members[0]!]!.kind;
+      if ((kcount.get(kind) ?? 0) >= (quotas[kind] ?? Infinity)) continue;
       const lines: string[] = [];
       const claimed: number[] = [];
       for (const j of members) {
@@ -1279,7 +1283,7 @@ export class Engine {
       if (req.budget_tokens && used + tok > req.budget_tokens) continue; // greedy skip, never exceed (M43)
       if (head) seenThreads.add(tkey);
       for (const j of members) emitted.add(j);
-      kcount.set(m.kind, (kcount.get(m.kind) ?? 0) + 1);
+      kcount.set(kind, (kcount.get(kind) ?? 0) + 1);
       used += tok;
       const why: Record<string, any> = {};
       for (const [c, { w, ranks }] of chans) {

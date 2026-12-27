@@ -96,6 +96,7 @@ from datetime import datetime
 
 import numpy as np
 
+from bench.data import as_utc
 from bench.system import Item, System
 
 _MONTHS = {m.lower(): i for i, m in enumerate(calendar.month_name) if m}
@@ -214,7 +215,7 @@ class Letta(System):
         turns = [t for t in turns if t.text and t.text.strip()]
         self.turns = turns
         self.n = len(turns)
-        self.ts = np.array([t.ts.timestamp() for t in turns], dtype=np.float64)
+        self.ts = np.array([as_utc(t.ts).timestamp() for t in turns], dtype=np.float64)
         # _extract_message_text: plain (non-JSON) content is wrapped as {"content": ...}, ensure_ascii default.
         self.indexed = [json.dumps({"content": t.text}) for t in turns]
         self.bm25 = enc.bm25(self.indexed)
@@ -229,7 +230,7 @@ class Letta(System):
     def _render(self, i: int, now: datetime, relevance: dict | None = None) -> str:
         t = self.turns[i]
         role = "assistant" if t.role == "assistant" else "user"
-        d = {"timestamp": t.ts.replace(microsecond=0).isoformat() + "+00:00", "time_ago": _time_ago(now, t.ts),
+        d = {"timestamp": as_utc(t.ts).isoformat(timespec="seconds"), "time_ago": _time_ago(now, t.ts),
              "role": role}
         if t.speaker not in ("user", "assistant"):
             d["name"] = t.speaker
@@ -246,7 +247,7 @@ class Letta(System):
         mask = np.ones(self.n, dtype=bool)
         win = parse_date_window(q.text)
         if win is not None:
-            lo, hi = win[0].timestamp(), win[1].timestamp()
+            lo, hi = as_utc(win[0]).timestamp(), as_utc(win[1]).timestamp()
             m = (self.ts >= lo) & (self.ts <= hi)
             if int(m.sum()) >= K:
                 mask = m

@@ -17,10 +17,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import sys
 from pathlib import Path
-
-import os
 
 import yaml
 
@@ -37,15 +36,17 @@ def main(argv=None) -> int:
                     help="unofficial: grade judge checks with this OpenRouter model (key in OPENROUTER_API_KEY)")
     ap.add_argument("--confirm-paid-calls", action="store_true")
     a = ap.parse_args(argv)
+    if (a.tests is not None and a.tests < 1) or (a.sessions is not None and a.sessions < 1):
+        ap.error("--tests and --sessions must be positive when specified")
+    if not a.confirm_paid_calls:
+        print("This calls the agent model, the extraction model and the grader. Add --confirm-paid-calls.", file=sys.stderr)
+        return 2
     if a.judge_model:  # read by graders.llm_judge at import, so set before importing the runner
         os.environ["DOLPHINBENCH_JUDGE_BACKEND"] = "openai"
         os.environ["DOLPHINBENCH_JUDGE_MODEL"] = a.judge_model
     from harness.adapter import load_adapter
     from harness.runner import ROOT, Runner, run_lock
     from harness.submission import load_json, read_release
-    if not a.confirm_paid_calls:
-        print("This calls the agent model, the extraction model and the grader: add --confirm-paid-calls.", file=sys.stderr)
-        return 2
     config = yaml.safe_load(a.config.read_text())
     base = a.config.resolve().parent
     release_root = (base / config["release"]).resolve()

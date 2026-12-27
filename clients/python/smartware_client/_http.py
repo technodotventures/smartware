@@ -17,8 +17,8 @@ import ipaddress
 import json
 import logging
 import os
-import random
 import math
+import random
 import time
 import urllib.error
 import urllib.parse
@@ -69,7 +69,7 @@ class Transport:
         parsed = urllib.parse.urlsplit(url)
         if parsed.scheme not in ("http", "https") or not parsed.hostname:
             raise ValueError("url must be an http(s) URL such as https://memory.example.com")
-        if parsed.username is not None or parsed.query or parsed.fragment:
+        if parsed.username is not None or "?" in url or "#" in url:
             raise ValueError("url must not carry credentials, a query or a fragment")
         if parsed.scheme == "http" and sources and not _is_loopback(parsed.hostname) and not allow_insecure_http:
             raise ValueError("refusing to send a bearer token over plain http to a non-loopback host; "
@@ -105,7 +105,10 @@ class Transport:
             if not tok:
                 raise UnauthorizedError("unauthorized", f"environment variable {self._token_env} is not set")
         elif self._get_token is not None:
-            tok = self._get_token()
+            try:
+                tok = self._get_token()
+            except Exception:
+                raise UnauthorizedError("unauthorized", "could not obtain a bearer token") from None
             if not isinstance(tok, str) or not tok:
                 raise UnauthorizedError("unauthorized", "get_token() returned no token")
         else:

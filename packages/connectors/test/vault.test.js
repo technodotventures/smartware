@@ -12,6 +12,8 @@ test("frontmatter: simple key/value and lists, safe on odd input", () => {
   assert.equal(n.frontmatter.title, "Plan: Q3");
   const tagged = parseNote('---\ntitle: "Plan #1" # heading\nreaders: ["a] #1", "b"] # ACL\nnote: plain # tail\n---\n');
   assert.deepEqual(tagged.frontmatter, { title: "Plan #1", readers: ["a] #1", "b"], note: "plain" });
+  assert.deepEqual(parseNote('---\nreaders: "team, public"\n---\n').frontmatter.readers, ["team, public"]);
+  assert.deepEqual(parseNote("---\nreaders: alice, bob\n---\n").frontmatter.readers, ["alice", "bob"]);
   assert.deepEqual(n.frontmatter.readers, ["alice", "group:eng", "bob"]);
   assert.deepEqual(n.frontmatter.tags, ["a", "b"]);
   assert.equal(n.frontmatter.count, 3);
@@ -20,6 +22,13 @@ test("frontmatter: simple key/value and lists, safe on odd input", () => {
   const fm = { title: "Plan: Q3", readers: ["principal:alice", "a, b"], n: 2, flag: true, empty: "" };
   assert.deepEqual(parseNote(formatFrontmatter(fm) + "x").frontmatter, fm);
   assert.equal(parseNote("no frontmatter\n---\n").hadFrontmatter, false);
+});
+
+test("frontmatter: apostrophes inside names preserve reader boundaries", () => {
+  const readers = (value) => parseNote(`---\nreaders: ${value}\n---\n`).frontmatter.readers;
+  assert.deepEqual(readers("o'connor, alice"), ["o'connor", "alice"]);
+  assert.deepEqual(readers(`[principal:o'connor, "group:eng"]`), ["principal:o'connor", "group:eng"]);
+  assert.deepEqual(readers("['O''Connor, Jr', bob] # ACL"), ["O'Connor, Jr", "bob"]);
 });
 
 test("sections split on ## outside code fences, with stable keys", () => {
@@ -43,7 +52,8 @@ test("vault refuses ambiguous readers, linked ACLs and stale or linked render de
   const note = join(vault, "a.md");
   const conn = vaultConnector({ dir: vault, defaultReaders: ["public"] });
   for (const bad of ["readers: false", "readers: null", "readers: [a]\nreaders: [b]", "smartware_readers: mixed",
-    "readers:[alice]", '"readers": [alice]', "readers: [alice, public,", "readers: [alice, 'bob]", "readers: [alice]\n readers: [bob]"]) {
+    "readers:[alice]", '"readers": [alice]', "readers: [alice, public,", "readers: [alice, 'bob]", "readers: [alice]\n readers: [bob]",
+    "smartware_readers: [alice]", 'readers: "alice, public', 'readers:\n  - "alice']) {
     writeFileSync(note, `---\n${bad}\n---\nprivate`);
     assert.throws(() => conn.pull(null), /readers/);
   }

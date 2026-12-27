@@ -193,3 +193,28 @@ test("sync discovers tenant before pulling and binds membership snapshots to it"
   await sync(connector, opts);
   assert.equal(JSON.parse(readFileSync(opts.membershipPath, "utf8")).tenant, srv.tenant);
 });
+
+test("membership removals precede writes and grants wait for a complete sync", async (t) => {
+  const srv = await startServer({ membership: "notes" });
+  t.after(() => srv.close());
+  const opts = { url: srv.url, token: srv.tokens.connector, statePath: join(srv.dir, "s.json"), membershipPath: srv.membershipPath };
+  const group = "channel:C1";
+  let members = ["alice", "bob"];
+  let items = [item("old", { acl: [group] })];
+  const connector = defineConnector({ name: "notes", scopePrefix: "notes", pull: () => ({
+    items, aclChanges: [{ group, members }], cursor: 1,
+  }) });
+  const first = await sync(connector, opts);
+  assert.ok(await getRec(srv, "bob", first.ids.old));
+  members = ["alice", "carol"];
+  items = [item("fresh", { acl: [group] })];
+  await assert.rejects(sync(connector, { ...opts, log(event) {
+    if (event === "created") throw new Error("interrupted");
+  } }), /interrupted/);
+  const fresh = clientId("notes", "fresh");
+  assert.ok(await getRec(srv, "alice", fresh));
+  assert.equal(await getRec(srv, "bob", fresh), null);
+  assert.equal(await getRec(srv, "carol", first.ids.old), null);
+  await sync(connector, opts);
+  assert.ok(await getRec(srv, "carol", fresh));
+});

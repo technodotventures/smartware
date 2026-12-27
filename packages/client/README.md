@@ -74,9 +74,9 @@ await run.remember("final note", { step: "summary" }); // run:<runId>:summary
 ```
 
 If the process dies and the job restarts with the same `runId`, the same steps replay: the gateway returns the
-original ids with `replayed: true`. Steps count from 1 per run client; give writes whose order can change an
-explicit `step`. Passing a different `asOf` to a run's recall is an error: start another run instead. `forget` has
-no idempotency key in the protocol, so it is never retried.
+original ids with `replayed: true`. Steps count from 1 per run client. Give writes whose order can change an
+explicit `step`. A numbered step such as `2` or `"2"` advances the counter so the next automatic step cannot
+reuse its key. Start another run to change `asOf`. Only a dry run of `forget` can retry.
 
 **Coarse times.** An `asOf` or `knownAt` given as a date means the end of that period: `"2024"` is the end of 2024,
 `"2024-05"` the end of May and `"2024-05-12"` the end of that day (`asOfTime()` shows the conversion). Without this, a

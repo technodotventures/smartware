@@ -8,39 +8,6 @@ function fmtDate(cycle) {
     timeZone: "UTC",
   });
 }
-function tick() {
-  const pos = (((Date.now() - EPOCH) % CYCLE) + CYCLE) % CYCLE,
-    frac = pos / CYCLE,
-    day = Math.min(7, Math.floor(frac * 7) + 1);
-  document.querySelectorAll(".js-day").forEach((e) => {
-    e.textContent = "day " + day + " of 7";
-  });
-  const left = CYCLE - pos,
-    d = Math.floor(left / 864e5),
-    h = Math.floor((left % 864e5) / 36e5),
-    m = Math.floor((left % 36e5) / 6e4);
-  const el = document.getElementById("left");
-  if (el) el.textContent = d + "d " + String(h).padStart(2, "0") + "h " + String(m).padStart(2, "0") + "m left";
-  const C = 2 * Math.PI * 128,
-    arc = document.getElementById("arc");
-  arc.setAttribute("stroke-dasharray", (C * frac).toFixed(1) + " " + C.toFixed(1));
-  const st = Math.min(3, Math.floor(frac * 4));
-  document.querySelectorAll(".ring [data-st]").forEach((n) => {
-    const i = +n.dataset.st;
-    n.classList.toggle("on", i === st);
-    if (n.tagName === "rect") n.classList.toggle("done", i < st);
-  });
-  const a = frac * 2 * Math.PI - Math.PI / 2;
-  document
-    .getElementById("dot")
-    .setAttribute(
-      "transform",
-      "translate(" + (260 + 128 * Math.cos(a)).toFixed(1) + " " + (214 + 128 * Math.sin(a)).toFixed(1) + ")",
-    );
-}
-tick();
-setInterval(tick, 30000);
-
 const SRC = { r: "research", m: "market", f: "feedback", c: "community" };
 const SRCN = { r: "Research", m: "Market", f: "Product feedback", c: "Community" };
 const LOG = [
@@ -133,11 +100,25 @@ const slots = Array.from({ length: 64 }, (_, index) => {
   const button = document.createElement("button");
   button.type = "button";
   button.addEventListener("click", () => {
-    selected = index;
-    draw();
+    select(index);
   });
   lattice.append(button);
   return button;
+});
+
+function select(index) {
+  selected = index;
+  draw();
+  slots[selected].focus({ preventScroll: true });
+}
+
+// One tab stop for the lattice. Arrow keys move among the available changes.
+lattice.addEventListener("keydown", (event) => {
+  const delta = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -8, ArrowDown: 8 }[event.key];
+  if (!Number.isInteger(delta)) return;
+  event.preventDefault();
+  const next = selected + delta;
+  if (slots[next] && !slots[next].disabled) select(next);
 });
 
 function slotColor(age) {
@@ -156,6 +137,7 @@ function draw() {
   slots.forEach((button, index) => {
     const available = index < count;
     button.disabled = !available;
+    button.tabIndex = selected === index ? 0 : -1;
     button.className = "slot";
     button.style.background = "";
     if (!available) {
@@ -199,7 +181,9 @@ function drawRecall(shipped) {
   const current = RECALL[shipped - 1];
   const cx = x(shipped - 1),
     cy = y(current);
-  document.getElementById("spark").innerHTML = `
+  const spark = document.getElementById("spark");
+  spark.setAttribute("aria-label", `Simulated recall in cycle ${shipped} is ${current.toFixed(1)} percent`);
+  spark.innerHTML = `
     ${ticks.join("")}
     <text x="${left}" y="124">C1</text><text x="${right}" y="124" text-anchor="end">C${RECALL.length}</text>
     <polyline points="${points.join(" ")}" fill="none" stroke="var(--deep2)" stroke-width="1.5"/>
@@ -207,7 +191,10 @@ function drawRecall(shipped) {
     <rect x="${cx - 4}" y="${cy - 4}" width="8" height="8" fill="var(--signal)"/>
     <text x="${Math.min(cx + 8, right - 30)}" y="${cy - 8}" style="fill:var(--frost)">${current.toFixed(1)}</text>`;
 }
-slider.addEventListener("input", draw);
+slider.addEventListener("input", () => {
+  selected = changes.length - 1;
+  draw();
+});
 draw();
 
 // sample feed
@@ -218,47 +205,22 @@ const EVENTS = [
   ["spec-agent", "opened RFC-032: streaming context packs"],
   ["market-agent", "logged a new long-context benchmark"],
   ["maintainer", "approved RFC-030 for the spec"],
-  ["bench-agent", "Azure AI Search adapter: 52 of 68 MUSTs passing"],
+  ["bench-agent", "Azure AI Search adapter: 52 of 80 MUSTs passing"],
   ["feedback-agent", "grouped 6 reports of slow recall above 1M memories"],
 ];
 const feed = document.getElementById("feed");
-let ev = 5;
-function li(e, age, isNew) {
-  const l = document.createElement("li");
-  if (isNew) l.className = "new";
-  l.innerHTML =
-    '<span class="who">' + e[0] + "</span><span>" + e[1] + '</span><span class="when" data-age="' + age + '"></span>';
-  return l;
+let first = 0;
+function renderFeed() {
+  feed.innerHTML = Array.from({ length: 5 }, (_, index) => {
+    const [author, text] = EVENTS[(first + index) % EVENTS.length];
+    return `<li><span class="who">${author}</span><span>${text}</span></li>`;
+  }).join("");
 }
-function ageText(m) {
-  return m < 1 ? "now" : m < 60 ? m + "m ago" : Math.floor(m / 60) + "h ago";
-}
-function renderAges() {
-  feed.querySelectorAll(".when").forEach((w) => {
-    w.textContent = ageText(+w.dataset.age);
-  });
-}
-[
-  [0, 2],
-  [1, 9],
-  [2, 26],
-  [3, 51],
-  [4, 94],
-].forEach((p) => {
-  feed.appendChild(li(EVENTS[p[0]], p[1]));
+document.getElementById("next-signal").addEventListener("click", () => {
+  first = (first + 1) % EVENTS.length;
+  renderFeed();
 });
-renderAges();
-const motion = matchMedia("(prefers-reduced-motion: reduce)");
-setInterval(() => {
-  if (motion.matches || document.hidden) return;
-  feed.querySelectorAll(".when").forEach((w) => {
-    w.dataset.age = +w.dataset.age + 1;
-  });
-  feed.insertBefore(li(EVENTS[ev % EVENTS.length], 0, true), feed.firstChild);
-  ev++;
-  while (feed.children.length > 5) feed.removeChild(feed.lastChild);
-  renderAges();
-}, 7000);
+renderFeed();
 
 // board
 const BOARD = [
@@ -288,7 +250,7 @@ const BOARD = [
     gate: "No benchmark may drop by more than 0.5 points. Every MUST must pass.",
     cards: [
       ["f", "Sharded BM25 index", "p50 18 → 9 ms", 62],
-      ["c", "Azure AI Search adapter", "52 / 68 MUSTs", 76],
+      ["c", "Azure AI Search adapter", "52 / 80 MUSTs", 65],
     ],
   },
   {

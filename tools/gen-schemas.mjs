@@ -17,6 +17,7 @@ const p = (summary, verb, body, resp, extra = {}) => ({ [verb]: { summary, secur
 const tenant = { name: "tenant", in: "path", required: true, schema: { type: "string" }, description: "must equal the token's tenant" };
 const id = { name: "id", in: "path", required: true, schema: { type: "string" } };
 const q = (name, type = "string") => ({ name, in: "query", schema: { type } });
+const ifMatch = { name: "If-Match", in: "header", schema: { type: "string", pattern: '^"[1-9][0-9]*"$' } };
 const generic = { type: "object" };
 const openapi = {
   openapi: "3.1.0",
@@ -28,23 +29,25 @@ const openapi = {
     "/v1/whoami": p("The principal and tenant this token resolves to (extension x-whoami)", "get", null, "Generic"),
     "/v1/{tenant}/capabilities": { parameters: [tenant], ...p("Engine capabilities", "get", null, "Generic") },
     "/v1/{tenant}/whoami": { parameters: [tenant], ...p("The principal this token resolves to (extension x-whoami)", "get", null, "Generic") },
-    "/v1/{tenant}/remember": { parameters: [tenant], ...p("Write memories", "post", "RememberRequest", "RememberResponse", { parameters: [{ name: "If-Match", in: "header", schema: { type: "string" } }] }) },
+    "/v1/{tenant}/remember": { parameters: [tenant], ...p("Write memories", "post", "RememberRequest", "RememberResponse", { parameters: [ifMatch] }) },
     "/v1/{tenant}/recall": { parameters: [tenant], ...p("Recall a context pack", "post", "RecallRequest", "ContextPack") },
     "/v1/{tenant}/profile": { parameters: [tenant], ...p("Always-loaded context within a budget", "post", "ProfileRequest", "Generic") },
     "/v1/{tenant}/forget": { parameters: [tenant], ...p("Retract, redact or purge (cascades)", "post", "ForgetRequest", "ForgetResponse") },
     "/v1/{tenant}/feedback": { parameters: [tenant], ...p("Usage and draft-to-final feedback", "post", "FeedbackRequest", "Generic") },
-    "/v1/{tenant}/reflect": { parameters: [tenant], ...p("Consolidate threads into summaries", "post", "ReflectRequest", "Generic") },
+    "/v1/{tenant}/reflect": { parameters: [tenant], ...p("Summarize threads or extract memories from messages", "post", "ReflectRequest", "Generic") },
     "/v1/{tenant}/link": { parameters: [tenant], ...p("Create a typed edge", "post", "LinkRequest", "Generic") },
     "/v1/{tenant}/import": { parameters: [tenant], ...p("Import a bundle (tenant admins)", "post", "Bundle", "Generic") },
     "/v1/{tenant}/export": { parameters: [tenant], ...p("Export a lossless bundle", "get", null, "Bundle") },
     "/v1/{tenant}/memories": { parameters: [tenant, q("kind"), q("thread"), q("scope"), q("limit", "integer"), q("cursor", "integer")], ...p("List admissible records (extension x-list)", "get", null, "Generic") },
     "/v1/{tenant}/memories/{id}": { parameters: [tenant, id], ...p("Get a record (ETag carries the version)", "get", null, "Memory"),
-      ...p("Retract a record (If-Match guards the version)", "delete", null, "ForgetResponse") },
+      ...p("Forget a record (If-Match guards the version)", "delete", null, "ForgetResponse", {
+        parameters: [ifMatch, { ...q("mode"), schema: { ...schema.SCHEMAS.ForgetRequest.properties.mode, default: "retract" } }],
+      }) },
     "/v1/{tenant}/memories/{id}/neighbours": { parameters: [tenant, id, q("before", "integer"), q("after", "integer")], ...p("Units before and after in the thread", "get", null, "Generic") },
     "/v1/{tenant}/memories/{id}/history": { parameters: [tenant, id], ...p("Version chain of this record's claim", "get", null, "Generic") },
     "/v1/{tenant}/memories/{id}/edges": { parameters: [tenant, id], ...p("Edges touching this record", "get", null, "Generic") },
     "/v1/{tenant}/memories/{id}/approve": { parameters: [tenant, id], ...p("Approve a draft", "post", null, "Generic") },
-    "/v1/{tenant}/history": { parameters: [tenant, q("subject"), q("predicate")], ...p("Version chain of a claim key", "get", null, "Generic") },
+    "/v1/{tenant}/history": { parameters: [tenant, { ...q("subject"), required: true }, { ...q("predicate"), required: true }], ...p("Version chain of a claim key", "get", null, "Generic") },
     "/v1/{tenant}/threads/{thread}/neighbours": { parameters: [tenant, { name: "thread", in: "path", required: true, schema: { type: "string" } }], ...p("A whole thread, admissible units only", "get", null, "Generic") },
     "/v1/{tenant}/changes": { parameters: [tenant, q("cursor", "integer"), q("limit", "integer")], ...p("Change feed after a cursor", "get", null, "ChangesResponse") },
     "/v1/{tenant}/audit": { parameters: [tenant], ...p("Audit log (auditor role)", "get", null, "Generic") },

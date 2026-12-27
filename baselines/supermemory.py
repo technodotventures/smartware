@@ -105,6 +105,7 @@ from collections import defaultdict
 
 import numpy as np
 
+from bench.data import as_utc
 from bench.system import Item, System
 from smartware.text import STOPWORDS, count_tokens, sentences, words
 
@@ -269,11 +270,11 @@ class Supermemory(System):
         # 6: profile (one per namespace, non-assistant speakers)
         cand = [i for i in self.pool if U[i]["role"] != "assistant" and U[i]["speaker"] != "assistant"]
         stat = [i for i in cand if U[i]["source_count"] >= 2 or _STATIC_PAT.search(U[i]["fact"].lower())]
-        stat.sort(key=lambda i: (-U[i]["source_count"], -U[i]["ts"].timestamp(), -i))
+        stat.sort(key=lambda i: (-U[i]["source_count"], -as_utc(U[i]["ts"]).timestamp(), -i))
         self.static = stat[: self.static_cap]
         ss = set(self.static)
         dyn = [i for i in cand if i not in ss]
-        dyn.sort(key=lambda i: (-U[i]["ts"].timestamp(), -i))
+        dyn.sort(key=lambda i: (-as_utc(U[i]["ts"]).timestamp(), -i))
         self.dynamic = dyn[: self.dynamic_cap]
 
     # ------------------------------------------------------------- helpers

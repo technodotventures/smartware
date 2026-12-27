@@ -18,7 +18,7 @@ import os
 import random
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from functools import cache
 
 from .files import read_json
@@ -29,6 +29,11 @@ _IN_REPO = os.path.join(os.path.dirname(__file__), "..", "vendor")
 VENDOR = _IN_REPO if os.path.isdir(_IN_REPO) else os.path.join(os.path.dirname(__file__), "..", "..", "vendor")
 LOCOMO = os.path.join(VENDOR, "snap-research_locomo", "data", "locomo10.json")
 LME_ORACLE = os.path.join(VENDOR, "getzep_graphiti", "tests", "evals", "data", "longmemeval_data", "longmemeval_oracle.json")
+
+
+def as_utc(stamp: datetime) -> datetime:
+    """Benchmark dates without an offset use UTC regardless of the machine's local time zone."""
+    return stamp.replace(tzinfo=UTC) if stamp.tzinfo is None else stamp.astimezone(UTC)
 
 
 @dataclass
@@ -146,17 +151,17 @@ def load_lme(n_sessions: int = 40, seed: int = 7, limit: int | None = None) -> l
     split_of_session: dict[str, set[str]] = {}
     for q in data:
         sp = "dev" if _is_dev(q["question_id"]) else "test"
-        for sid, dt, sess in zip(q["haystack_session_ids"], q["haystack_dates"], q["haystack_sessions"]):
+        for sid, dt, sess in zip(q["haystack_session_ids"], q["haystack_dates"], q["haystack_sessions"], strict=True):
             pool.setdefault(sid, (_parse_lme_dt(dt), sess))
             split_of_session.setdefault(sid, set()).add(sp)
     # distractors come only from sessions owned exclusively by the question's own split, so dev haystacks never
     # contain test questions' evidence sessions (and vice versa)
     pools = {sp: sorted(sid for sid, sps in split_of_session.items() if sps == {sp}) for sp in ("dev", "test")}
     tasks = []
-    for qn, q in enumerate(data):
+    for q in data:
         if q["question_id"].endswith("_abs"):
             continue
-        if limit and len(tasks) >= limit:
+        if limit is not None and len(tasks) >= limit:
             break
         rng = random.Random(f"{seed}:{q['question_id']}")
         qtime = _parse_lme_dt(q["question_date"])
@@ -240,14 +245,15 @@ def load_lme_m(limit: int | None = None, split: str | None = None, d: str = LME_
         sp = "dev" if _is_dev(q["question_id"]) else "test"
         if split and split != "all" and sp != split:
             continue
-        if limit and n >= limit:
+        if limit is not None and n >= limit:
             return
         n += 1
         qid = q["question_id"]
         qtime = _parse_lme_dt(q["question_date"])
         if day:  # day-precision question times: every session dated on the question's day counts as before it
             qtime = _day_end(qtime)
-        order = sorted(zip(q["haystack_session_ids"], q["haystack_dates"]), key=lambda x: (_parse_lme_dt(x[1]), x[0]))
+        order = sorted(zip(q["haystack_session_ids"], q["haystack_dates"], strict=True),
+                       key=lambda x: (_parse_lme_dt(x[1]), x[0]))
         turns, sts, gold = [], {}, set()
         ans = set(q["answer_session_ids"])
         for sid, dt in order:
@@ -277,7 +283,7 @@ def all_texts() -> list[str]:
     seen = set()
     for q in data:
         out.append(q["question"])
-        for sid, sess in zip(q["haystack_session_ids"], q["haystack_sessions"]):
+        for sid, sess in zip(q["haystack_session_ids"], q["haystack_sessions"], strict=True):
             if sid in seen:
                 continue
             seen.add(sid)

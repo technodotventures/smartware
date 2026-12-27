@@ -75,6 +75,7 @@ from collections import Counter, defaultdict
 
 import numpy as np
 
+from bench.data import as_utc
 from bench.system import Item, System, fmt_turn
 from smartware.text import STOPWORDS, count_tokens, terms, words
 
@@ -169,8 +170,9 @@ class Sylph(System):
         self.turns = [t for s in self.sessions for t in by_sess[s]]
         self.pos = {t.id: i for i, t in enumerate(self.turns)}
         self.sess_turns = {s: [self.pos[t.id] for t in by_sess[s]] for s in self.sessions}
-        self.turn_sess = np.array([self.sessions.index(t.session_id) for t in self.turns])
-        self.ts = np.array([t.ts.timestamp() for t in self.turns])
+        session_index = {sid: i for i, sid in enumerate(self.sessions)}
+        self.turn_sess = np.array([session_index[t.session_id] for t in self.turns])
+        self.ts = np.array([as_utc(t.ts).timestamp() for t in self.turns])
 
         # 1. files
         self.docs = [f"{t.ts:%Y-%m-%d} {t.speaker}: {_norm(t.text)}" for t in self.turns]
@@ -185,7 +187,7 @@ class Sylph(System):
         surface: dict[str, Counter] = defaultdict(Counter)
         for d in self.docs:
             ws = [w for w in words(d) if w not in STOPWORDS and not w.isdigit()]
-            ts_ = [terms(w)[0] if terms(w) else w for w in ws]
+            ts_ = [(terms(w) or [w])[0] for w in ws]
             for w, st in zip(ws, ts_):
                 surface[st][w] += 1
             tok_per_turn.append(ts_)

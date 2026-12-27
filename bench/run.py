@@ -78,7 +78,7 @@ def make(name: str, **kw):
     if name.endswith("+facts"):
         from .facts import FactStore
         return FactStore(make(name[: -len("+facts")], **kw))
-    if name.startswith("smartware+evidence"):
+    if name == "smartware+evidence":
         from .facts import smartware_with_evidence
         return smartware_with_evidence(**kw)
     base, _, variant = name.rpartition("@")
@@ -108,6 +108,8 @@ def run_one(args):
                     break
                 rows.append(json.loads(line))
     done = {r["qid"] for r in rows}
+    if len(done) != len(rows) or any(split != "all" and row["split"] != split for row in rows):
+        raise ValueError(f"duplicate questions or wrong split in {pp}")
     try:
         with open(pp, "a" if resume else "w", encoding="utf-8") as part:
             for task in tasks:
@@ -169,14 +171,26 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--bench", default="locomo,lme")
     ap.add_argument("--systems", default="all")
-    ap.add_argument("--split", default="test")
+    ap.add_argument("--split", choices=("test", "dev", "all"), default="test")
     ap.add_argument("--workers", type=int, default=2)
     ap.add_argument("--out", default=os.path.join(ROOT, "results", "summary.json"))
     ap.add_argument("--raw", default=RAW, help="directory for per-query results")
     ap.add_argument("--resume", action="store_true", help="continue from .partial files (after an interrupted run)")
     a = ap.parse_args(argv)
-    names = list(REGISTRY) if a.systems == "all" else a.systems.split(",")
-    jobs = [(n, b, a.split, {"_raw": a.raw, "_resume": a.resume}) for b in a.bench.split(",") for n in names]
+    names = list(REGISTRY) if a.systems == "all" else [n.strip() for n in a.systems.split(",")]
+    benches = [b.strip() for b in a.bench.split(",")]
+    if a.workers < 1:
+        ap.error("--workers must be positive")
+    if not set(benches) <= {"locomo", "lme", "hotpot", "lmes", "lmem", "lmesd", "lmemd"}:
+        ap.error("unknown benchmark")
+    if not all(names) or len(names) != len(set(names)) or len(benches) != len(set(benches)):
+        ap.error("provide each system and benchmark exactly once")
+    for name in names:
+        try:
+            make(name)
+        except KeyError:
+            ap.error(f"unknown system or tuning variant: {name}")
+    jobs = [(n, b, a.split, {"_raw": a.raw, "_resume": a.resume}) for b in benches for n in names]
     if a.split == "test":  # append-only record of every test-split invocation
         try:
             head = subprocess.run(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, capture_output=True,

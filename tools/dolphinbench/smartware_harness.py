@@ -17,6 +17,7 @@ from __future__ import annotations
 import atexit
 import hashlib
 import json
+import math
 import os
 import shutil
 import socket
@@ -151,7 +152,7 @@ class SmartwareHarness:
         {"input": miss rate, "cached_input": cache-hit rate, "output": rate,
          "peak_multiplier": 2, "peak_utc_hours": [[1, 4], [6, 10]]}   (peak on Monday to Friday, UTC)
       or the short form [input, output];
-    budget_usd: stop (resumably) once the ledger total for this output directory passes this;
+    budget_usd: stop before the next model call or extraction job when the ledger reaches this;
     recall_tokens (1600), standing_tokens (500), encoder ("hashing" or "sif:<file>"), runtime ("bun");
     ingest_app_tools (true): false answers history messages without the app tools (much cheaper: no tool
     definitions in every prompt). It is declared in identity() either way.
@@ -169,6 +170,9 @@ class SmartwareHarness:
                            o.get("agent_extra_body"))
         self.extract_extra_body = o.get("extract_extra_body", o.get("agent_extra_body"))
         self.budget_usd = float(o["budget_usd"]) if o.get("budget_usd") is not None else None
+        if self.budget_usd is not None and (not math.isfinite(self.budget_usd) or self.budget_usd < 0):
+            raise ValueError("budget_usd must be finite and nonnegative")
+        self._spent_usd = None
         self.extraction = bool(o.get("extraction", True))
         self.extract_model = o.get("extract_model", o["agent_model"])
         self.extract_base = o.get("extract_base_url", o.get("agent_base_url", "https://openrouter.ai/api/v1"))
@@ -275,38 +279,65 @@ class SmartwareHarness:
     # ------------------------------------------------------------ cost ledger (durable, append-only)
     def _ledger(self, entry: dict):
         self.dir.mkdir(parents=True, exist_ok=True)
-        with open(self.dir / "ledger.jsonl", "a") as f:
-            f.write(json.dumps(entry) + "\n")
+        with self._lock, open(self.dir / "ledger.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, allow_nan=False) + "\n")
             f.flush()
             os.fsync(f.fileno())
+            if self._spent_usd is not None:
+                cost = entry["cost_usd"]
+                self._spent_usd = self._spent_usd + cost if self._valid_cost(cost) else None
+
+    @staticmethod
+    def _valid_cost(value):
+        return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
     def _cost(self, model: str, usage: dict, at: float | None = None) -> float | None:
         """Provider-reported cost when there is one, else the configured price (cache hits at the cache rate, peak
         hours at the peak multiplier), else None (total_cost_usd then refuses to report a total)."""
-        if isinstance(usage.get("cost"), (int, float)):
+        if self._valid_cost(usage.get("cost")):
             return float(usage["cost"])
         p = self.prices.get(model)
-        if p is None:
+        inp = usage.get("prompt_tokens", usage.get("input_tokens"))
+        out = usage.get("completion_tokens", usage.get("output_tokens"))
+        if p is None or type(inp) is not int or type(out) is not int:
             return None
-        inp = int(usage.get("prompt_tokens", usage.get("input_tokens", 0)) or 0)
         cached = int(usage.get("prompt_cache_hit_tokens") or (usage.get("prompt_tokens_details") or {}).get("cached_tokens")
                      or usage.get("cached_input_tokens") or 0)
-        out = int(usage.get("completion_tokens", usage.get("output_tokens", 0)) or 0)
+        if not 0 <= cached <= inp or out < 0:
+            return None
         usd = ((inp - cached) * p["input"] + cached * p.get("cached_input", p["input"]) + out * p["output"]) / 1e6
         t = time.gmtime(at if at is not None else time.time())
         if t.tm_wday < 5 and any(lo <= t.tm_hour < hi for lo, hi in p.get("peak_utc_hours", [])):
             usd *= float(p.get("peak_multiplier", 1))
-        return usd
+        return usd if self._valid_cost(usd) else None
 
-    def _spent(self) -> float:
+    def _ledger_total(self, phase=None) -> float:
         path = self.dir / "ledger.jsonl"
         if not path.exists():
-            return 0.0
-        return sum(json.loads(l)["cost_usd"] or 0.0 for l in path.read_text().splitlines())
+            if phase is None:
+                return 0.0
+            raise RuntimeError("no cost ledger")
+        total = 0.0
+        with path.open(encoding="utf-8") as entries:
+            for line in entries:
+                entry = json.loads(line)
+                if phase is not None and entry["phase"] != phase:
+                    continue
+                cost = entry["cost_usd"]
+                if not self._valid_cost(cost):
+                    raise RuntimeError("unpriced call in cost ledger. Check provider usage and options.prices")
+                total += cost
+        return total
 
     def _check_budget(self):
-        if self.budget_usd is not None and self._spent() >= self.budget_usd:
-            raise RuntimeError(f"budget_usd {self.budget_usd} reached (ledger {self._spent():.2f}); raise it to resume")
+        if self.budget_usd is None:
+            return
+        with self._lock:
+            # The runner owns this output directory exclusively. Read the history once on resume.
+            if self._spent_usd is None:
+                self._spent_usd = self._ledger_total()
+            if self._spent_usd >= self.budget_usd:
+                raise RuntimeError(f"budget_usd {self.budget_usd} reached (ledger {self._spent_usd:.2f})")
 
     # ------------------------------------------------------------ one interaction
     def run_interaction(self, request):
@@ -346,6 +377,7 @@ class SmartwareHarness:
         record = [dict(m) for m in convo]
         final_text = ""
         for step in range(self.max_steps + 1):
+            self._check_budget()
             last = step == self.max_steps
             t0 = time.monotonic()
             out = self.agent.complete(convo, api_tools, tool_choice="none" if last else None)
@@ -401,6 +433,7 @@ class SmartwareHarness:
                 "thread": "conversations", "seq": 2 * int(request.interaction_id) + 1, "event_time": now, "readers": None}],
                 "idempotency_key": f"reply:{request.interaction_id}"})
             if self.extraction:
+                self._check_budget()
                 self._extract(sw, persona, request.interaction_id, source)
         return InteractionRecord(settings=settings, messages=record)
 
@@ -456,21 +489,8 @@ class SmartwareHarness:
             raise ValueError(f"memory for {persona} changed since ingestion: {checkpoint} != {now}")
 
     def total_cost_usd(self, phase):
-        path = self.dir / "ledger.jsonl"
-        if not path.exists():
-            raise RuntimeError("no cost ledger")
-        total, missing = 0.0, 0
-        for line in path.read_text().splitlines():
-            e = json.loads(line)
-            if e["phase"] != phase:
-                continue
-            if e["cost_usd"] is None:
-                missing += 1
-            else:
-                total += e["cost_usd"]
-        if missing:
-            raise RuntimeError(f"{missing} {phase} calls have no reported cost: add their model to options.prices")
-        return round(total, 6)
+        with self._lock:
+            return round(self._ledger_total(phase), 6)
 
 
 def BenchmarkHarness(options, work_dir):  # noqa: N802 (the runner's factory name)

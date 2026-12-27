@@ -556,7 +556,7 @@ class Engine:
                 continue
             if sc and not (m.scope == sc or m.scope.startswith(sc + "/")):
                 continue
-            if req.kinds and m.kind not in req.kinds:
+            if (req.kinds is not None and m.kind not in req.kinds) or req.filters.get("quotas", {}).get(m.kind) == 0:
                 continue
             ok[k] = True
             if chain:
@@ -910,14 +910,15 @@ class Engine:
         used = 0
         seen_threads: set = set()
         emitted: set[int] = set()
+        for mid in req.filters.get("standing_ids", ()):
+            emitted.add(self.pos[mid])
+            kcount[self.mem[mid].kind] += 1
         for k in ranked:
             if len(items) >= req.max_items:
                 break
             if k in emitted:
                 continue
             m = self.mem[self.ids[k]]
-            if quotas and m.kind in quotas and kcount[m.kind] >= int(quotas[m.kind]):
-                continue
             if gran == "thread" and self.thread_named[self.thread_of[k]]:
                 members = [int(x) for x in self.thread_units[self.thread_of[k]] if mask[x] and x not in emitted]
             elif gran == "thread":
@@ -942,6 +943,10 @@ class Engine:
                         members.insert(0, int(a))
                     if b >= 0 and b not in emitted:
                         members.append(int(b))
+            # A span or thread counts as one item, with the kind of its first record on the wire.
+            kind = self.mem[self.ids[members[0]]].kind
+            if kind in quotas and kcount[kind] >= quotas[kind]:
+                continue
             lines, claimed = [], []
             for j in members:
                 mj = self.mem[self.ids[j]]
@@ -979,7 +984,7 @@ class Engine:
             if head:
                 seen_threads.add(tkey)
             emitted.update(members)
-            kcount[m.kind] += 1
+            kcount[kind] += 1
             used += tok
             why = {c: round(w / (p.rrf_k + r[k] + 1), 5) for c, (w, r) in chans.items() if k in r and w > 0}
             if feats is not None and k in fidx and p.ranker != "rrf":

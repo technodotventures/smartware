@@ -2,7 +2,7 @@
 // kit catches a connector that maps ACLs wrongly.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, renameSync, writeFileSync } from "node:fs";
 import { testDirectory } from "../../../tools/test-directory.mjs";
 import { join } from "node:path";
 import { FixtureSource, fixtureConnector, replayFixture, vaultConnector } from "../dist/index.js";
@@ -80,6 +80,10 @@ test("replay kit drives a real connector with custom steps (vault)", async (t) =
         }, expect: { bob: { sees: ["team/retro.md#what-happened"], hidden: ["hiring.md#_"] } } },
         { name: "remove bob from team/", apply: () => writeFileSync(join(dir, "team", ".smartware-acl.json"), JSON.stringify({ readers: ["alice"] })),
           expect: { bob: { hidden: ["team/retro.md#what-happened"] }, alice: { sees: ["team/retro.md#what-happened", "hiring.md#_"] } } },
+        { name: "move hiring plan", apply: () => renameSync(join(dir, "hiring.md"), join(dir, "team", "plan.md")),
+          expect: { alice: { sees: ["team/plan.md#_"] } } },
+        { name: "reuse previous path", apply: () => writeFileSync(join(dir, "hiring.md"), "---\nreaders: bob\n---\nNew plan"),
+          expect: { bob: { sees: ["hiring.md#_"], hidden: ["team/plan.md#_"] }, alice: { hidden: ["hiring.md#_"] } } },
       ],
     },
   });

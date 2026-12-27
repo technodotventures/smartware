@@ -15,7 +15,7 @@ import unicodedata
 import os
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, unquote, urlparse
+from urllib.parse import parse_qsl, unquote, urlsplit
 
 from . import embedders, rankers
 from .api import Service, SmartwareError
@@ -26,6 +26,32 @@ _LOCK = threading.RLock()
 
 def token_hash(token: str) -> str:
     return "sha256:" + hashlib.sha256(token.encode()).hexdigest()
+
+
+def _query_params(query: str, method: str, parts: list[str]) -> dict:
+    match method, parts:
+        case "GET", ["v1", _, "changes"]:
+            allowed = ("cursor", "limit")
+        case "GET", ["v1", _, "history"]:
+            allowed = ("subject", "predicate")
+        case "GET", ["v1", _, "memories", _, "neighbours"]:
+            allowed = ("before", "after")
+        case "DELETE", ["v1", _, "memories", _]:
+            allowed = ("mode",)
+        case _:
+            allowed = ()
+    params = {}
+    for key, value in parse_qsl(query, keep_blank_values=True, errors="strict"):
+        if key not in allowed:
+            raise SmartwareError("unsupported_parameter", "unknown query parameter")
+        if key in params:
+            raise ValueError(f"duplicate query parameter {key}")
+        if key in ("before", "after", "cursor", "limit"):
+            if not re.fullmatch(r"-?[0-9]+", value) or abs(int(value)) >= 2**53:
+                raise ValueError(f"{key} must be an integer")
+            value = int(value)
+        params[key] = value
+    return params
 
 
 def make_handler(svc: Service, keys_path: str, store: str | None):
@@ -53,6 +79,7 @@ def make_handler(svc: Service, keys_path: str, store: str | None):
             data = json.dumps(body, default=str).encode()
             self.send_response(code)
             self.send_header("Content-Type", "application/json")
+            self.send_header("Cache-Control", "no-store")
             if etag is not None:
                 self.send_header("ETag", f'"{etag}"')
             self.send_header("Content-Length", str(len(data)))
@@ -69,11 +96,18 @@ def make_handler(svc: Service, keys_path: str, store: str | None):
             return int(match[1])
 
         def _route(self, method: str):
-            u = urlparse(self.path)
-            parts = [unquote(p) for p in u.path.split("/") if p]
             etag = None
             try:
                 pr = self._principal()
+                u = urlsplit(self.path)
+                if re.search(r"%(?![0-9a-fA-F]{2})", u.path):
+                    raise ValueError("malformed request path")
+                parts = [unquote(p, errors="strict") for p in u.path.split("/") if p]
+                q = _query_params(u.query, method, parts)
+                conditional = (method == "POST" and len(parts) == 3 and parts[2] == "remember" or
+                               method == "DELETE" and len(parts) == 4 and parts[2] == "memories")
+                if "If-Match" in self.headers and not conditional:
+                    raise SmartwareError("unsupported_parameter", "If-Match is only supported for remember and memory deletion")
                 if method == "GET" and parts == ["v1", "whoami"]:
                     return self._send(200, {"id": pr.id, "tenant": pr.tenant, "groups": sorted(pr.groups),
                                             "tokens": sorted(pr.tokens()), "write_scopes": None})
@@ -90,7 +124,6 @@ def make_handler(svc: Service, keys_path: str, store: str | None):
                     body = json.loads(self.rfile.read(n) or b"{}")
                     if not isinstance(body, dict):
                         raise ValueError("body must be an object")
-                q = {k: v[0] for k, v in parse_qs(u.query).items()}
                 with _LOCK:
                     if method == "GET" and len(parts) == 3 and verb == "capabilities":
                         out = svc.capabilities(pr)
@@ -111,17 +144,19 @@ def make_handler(svc: Service, keys_path: str, store: str | None):
                         out = r["memories"][0]
                         etag = str(out.get("version"))
                     elif method == "GET" and verb == "memories" and len(parts) == 5 and parts[4] == "neighbours":
-                        out = svc.neighbours(parts[3], int(q.get("before", 2)), int(q.get("after", 2)), pr)
+                        out = svc.neighbours(parts[3], q.get("before", 2), q.get("after", 2), pr)
                     elif method == "GET" and len(parts) == 3 and verb == "history":
                         out = svc.history(q["subject"], q["predicate"], pr)
                     elif method == "GET" and len(parts) == 3 and verb == "changes":
-                        out = svc.changes(int(q.get("cursor", 0)), pr, int(q.get("limit", 500)))
+                        out = svc.changes(q.get("cursor", 0), pr, q.get("limit", 500))
                     elif method == "GET" and verb == "jobs" and len(parts) == 4:
                         out = svc.job(parts[3], pr)
                     elif method == "DELETE" and verb == "memories" and len(parts) == 4:
                         out = svc.forget({"ids": [parts[3]], "mode": q.get("mode", "retract")}, pr, if_version=self._if_match())
                         persist()
                     elif method == "POST" and verb == "memories" and len(parts) == 5 and parts[4] == "approve":
+                        if body:
+                            raise SmartwareError("unsupported_parameter", "approve accepts no fields")
                         out = svc.approve(parts[3], pr)
                         persist()
                     elif method == "GET" and len(parts) == 3 and verb == "export":

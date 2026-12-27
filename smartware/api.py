@@ -14,10 +14,12 @@ from __future__ import annotations
 import functools
 import hashlib
 import json
+import math
 import re
 import sys
 import uuid
 from collections import Counter, defaultdict
+from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime
 from urllib.parse import quote
@@ -25,7 +27,7 @@ from urllib.parse import quote
 from . import __version__
 from .text import STOPWORDS, count_tokens, sentences, stem, terms, words
 from .engine import Engine, Params, aliases_of
-from .model import KINDS, ORIGINS, SYSTEM, Claim, Memory, Principal, RecallRequest, Source
+from .model import KINDS, ORIGINS, STATUSES, SYSTEM, Claim, Memory, Principal, RecallRequest, Source
 from . import clock as _clock
 
 SPEC_VERSION = "0.1"
@@ -55,15 +57,20 @@ class SmartwareError(Exception):
         return {"error": {"code": self.code, "message": self.message, "details": self.details}}
 
 
-def _has_nul(v, depth=0) -> bool:
+_INVALID_STRING = re.compile(r"[\x00\ud800-\udfff]")
+
+
+def _has_invalid_value(v, depth=0) -> bool:
     if isinstance(v, str):
-        return "\x00" in v
+        return _INVALID_STRING.search(v) is not None
+    if isinstance(v, float):
+        return not math.isfinite(v)
     if depth > 64:
         return False
     if isinstance(v, dict):
-        return any(_has_nul(k, depth + 1) or _has_nul(x, depth + 1) for k, x in v.items())
+        return any(_has_invalid_value(k, depth + 1) or _has_invalid_value(x, depth + 1) for k, x in v.items())
     if isinstance(v, (list, tuple)):
-        return any(_has_nul(x, depth + 1) for x in v)
+        return any(_has_invalid_value(x, depth + 1) for x in v)
     return False
 
 
@@ -79,9 +86,8 @@ def _remap_id(tenant: str, old: str) -> str:
 def _check_keys(body: dict, allowed: set[str], where: str):
     if not isinstance(body, dict):
         raise SmartwareError("invalid_parameter", f"{where}: expected an object")
-    if where not in _NESTED and _has_nul(body):
-        # NUL is never meaningful in memory text or ids, and stores and keys cannot carry it safely
-        raise SmartwareError("invalid_parameter", f"{where}: strings may not contain the NUL character")
+    if where not in _NESTED and _has_invalid_value(body):
+        raise SmartwareError("invalid_parameter", f"{where}: expected finite numbers and valid Unicode without NUL")
     extra = set(body) - allowed
     if extra:
         raise SmartwareError("unsupported_parameter", f"{where}: unsupported parameter(s) {sorted(extra)}",
@@ -89,6 +95,8 @@ def _check_keys(body: dict, allowed: set[str], where: str):
 
 
 def _enum(v, allowed, name):
+    if not isinstance(v, str):
+        raise SmartwareError("invalid_parameter", f"{name} must be a string")
     if v not in allowed:
         raise SmartwareError("unsupported_parameter", f"{name} {v!r} not in {list(allowed)}")
     return v
@@ -113,12 +121,13 @@ def _strs(v, name, nullable=False):
     return list(v)
 
 
-def _check_write_options(body, flags, text):
+def _check_options(body, flags=(), texts=()):
     for name in flags:
         if name in body and not isinstance(body[name], bool):
             raise SmartwareError("invalid_parameter", f"{name} must be a boolean")
-    if text in body and not isinstance(body[text], str):
-        raise SmartwareError("invalid_parameter", f"{text} must be a string")
+    for name in texts:
+        if name in body and not isinstance(body[name], str):
+            raise SmartwareError("invalid_parameter", f"{name} must be a string")
 
 
 def _int(v, name, lo=None, hi=None):
@@ -377,6 +386,9 @@ class Service:
         et = raw.get("event_time")
         if isinstance(et, dict):
             _check_keys(et, {"start", "end", "granularity"}, "event_time")
+            _ts(et.get("end"))
+            if et.get("granularity") is not None and not isinstance(et["granularity"], str):
+                raise SmartwareError("invalid_parameter", "event_time.granularity must be a string")
             m_kw["event_time"] = _ts(et.get("start"))
             m_kw["meta"]["event_end"] = et.get("end")
             m_kw["meta"]["event_granularity"] = et.get("granularity")
@@ -389,16 +401,16 @@ class Service:
         if not isinstance(raw.get("content"), str) or not raw["content"]:
             raise SmartwareError("invalid_parameter", "content must be a non-empty string")
         kind = raw.get("kind", "event")
-        if kind not in KINDS and not str(kind).startswith("x-"):
+        _check_options(raw, texts=("kind", "scope", "thread", "actor"))
+        if kind not in KINDS and not kind.startswith("x-"):
             raise SmartwareError("unsupported_parameter", f"kind {kind!r}")
         origin = _enum(raw.get("origin", "observed" if kind in ("event", "document") else "human"), ORIGINS,
                        "origin")
         if raw.get("role") is not None:
             _enum(raw["role"], ROLES, "role")
         load = _enum(raw.get("load", "on_query"), LOADS, "load")
-        for f in ("scope", "thread", "actor"):
-            if f in raw and not isinstance(raw[f], str):
-                raise SmartwareError("invalid_parameter", f"{f} must be a string")
+        if "supersedes" in raw:
+            _strs(raw["supersedes"], "supersedes")
         if "meta" in raw and not isinstance(raw["meta"], dict):
             raise SmartwareError("invalid_parameter", "meta must be an object")
         if "meta" in raw and _json_depth(raw["meta"], 0) > META_MAX_DEPTH:
@@ -419,7 +431,7 @@ class Service:
             if src is None or not self._can_read(src, principal, ("secret",)):
                 raise SmartwareError("forbidden", f"cannot derive from {self._out(t, s)}")
         claim, sources = _claim_and_sources(raw)
-        m_kw = {"meta": dict(raw.get("meta", {}))}
+        m_kw = {"meta": deepcopy(raw.get("meta", {}))}
         self._parse_time(raw, m_kw)
         if origin != "observed" and not sources:
             sources = [Source(uri=_resource_uri(t, "mem", self._out(t, s))) for s in derived] or \
@@ -428,7 +440,7 @@ class Service:
             content=raw["content"], kind=kind, tenant=t, scope=raw.get("scope", ""),
             readers=frozenset(readers) if readers is not None else None,
             writers=frozenset(writers) if writers is not None else None,
-            actor=raw.get("actor", principal.id), role=raw.get("role", ""), origin=origin,
+            actor=raw.get("actor", principal.id), role=raw.get("role") or "", origin=origin,
             thread=raw.get("thread", ""), seq=_int(raw.get("seq", 0), "seq"), observed_at=_clock.now(),
             event_time=m_kw["event_time"], valid_from=_ts(raw.get("valid_from")),
             valid_to=_ts(raw.get("valid_to")), expires_at=_ts(raw.get("expires_at")),
@@ -457,7 +469,7 @@ class Service:
     @_enveloped
     def remember(self, body: dict, principal: Principal) -> dict:
         _check_keys(body, _REMEMBER_KEYS, "remember")
-        _check_write_options(body, ("allow_reingest",), "idempotency_key")
+        _check_options(body, ("allow_reingest",), ("idempotency_key",))
         if body.get("if_version") is not None:
             _int(body["if_version"], "if_version", 1)
         mode = _enum(body.get("mode", "append"), ("append", "upsert", "supersede", "propose"), "mode")
@@ -569,6 +581,7 @@ class Service:
         _check_keys(budget, {"tokens", "items", "standing"}, "budget")
         inc = body.get("include", {})
         _check_keys(inc, {"history", "drafts", "neighbours", "explain", "labels"}, "include")
+        _check_options(inc, ("history", "drafts", "explain"))
         scope = body.get("scope", {})
         if isinstance(scope, str):
             scope = {"within": scope}
@@ -593,8 +606,8 @@ class Service:
         items_max = _int(budget.get("items", 50), "budget.items", 1, MAX_ITEMS)
         standing = _int(budget.get("standing", tokens // 4), "budget.standing", 0, tokens)
         nbh = inc.get("neighbours", 0)
-        if nbh not in (0, None, "auto") and (isinstance(nbh, bool) or not isinstance(nbh, int) or not 0 <= nbh <= 10):
-            raise SmartwareError("invalid_parameter", "include.neighbours must be an integer 0..10 or 'auto'")
+        if nbh not in (None, "auto"):
+            nbh = _int(nbh, "include.neighbours", 0, 10)
         min_cov = body.get("min_coverage")
         if min_cov is not None:
             min_cov = _num(min_cov, "min_coverage", 0, 1)
@@ -607,7 +620,7 @@ class Service:
                             max_items=items_max, include_history=bool(inc.get("history")), filters=filters)
         p = self.engine.p
         t = principal.tenant
-        items, used, taken = [], 0, set()
+        items, used, standing_ids = [], 0, set()
 
         def emit(pack, is_standing: bool):
             nonlocal used
@@ -615,10 +628,9 @@ class Service:
             for it in pack.items:
                 if used + it.tokens > tokens or len(items) >= items_max:
                     continue
-                if any(i in taken for i in it.memory_ids):  # already in the pack as standing context
-                    continue
                 used += it.tokens
-                taken.update(it.memory_ids)
+                if is_standing:
+                    standing_ids.update(it.memory_ids)
                 m0 = self.engine.mem.get(it.memory_ids[0])
                 sup = []
                 for i in it.memory_ids:
@@ -649,7 +661,8 @@ class Service:
             if standing > 0:
                 emit(self.engine.recall(replace(req, budget_tokens=standing, filters={
                     **filters, "load": ("on_scope",), "granularity": "unit"})), True)
-            pack = self.engine.recall(replace(req, budget_tokens=max(1, tokens - used)))  # 0 would mean "no cap"
+            pack = self.engine.recall(replace(req, budget_tokens=max(1, tokens - used),
+                                              filters={**filters, "standing_ids": standing_ids}))
             emit(pack, False)
         finally:
             self.engine.p = p
@@ -815,7 +828,7 @@ class Service:
     @_enveloped
     def forget(self, body: dict, principal: Principal, *, if_version: int | None = None) -> dict:
         _check_keys(body, _FORGET_KEYS, "forget")
-        _check_write_options(body, ("cascade", "dry_run", "allow_reingest"), "reason")
+        _check_options(body, ("cascade", "dry_run", "allow_reingest"), ("reason",))
         mode = _enum(body.get("mode", "retract"), ("retract", "redact", "purge"), "mode")
         cascade = body.get("cascade", True)
         t = principal.tenant
@@ -857,6 +870,7 @@ class Service:
     @_enveloped
     def feedback(self, body: dict, principal: Principal) -> dict:
         _check_keys(body, {"target", "signal", "draft", "final", "note"}, "feedback")
+        _check_options(body, texts=("draft", "final", "note"))
         _enum(body.get("signal"), ("used", "helpful", "wrong", "outdated", "draft_final"), "signal")
         t = principal.tenant
         m = self.engine.mem.get(self._in(t, body.get("target")))
@@ -865,7 +879,7 @@ class Service:
         self._feedback.append(dict(body, target=m.id, actor=principal.id, at=_clock.now().isoformat()))
         out = {"recorded": True}
         if body["signal"] == "draft_final" and body.get("draft") and body.get("final"):
-            rule = _rule_from_diff(str(body["draft"]), str(body["final"]))
+            rule = _rule_from_diff(body["draft"], body["final"])
             if rule:
                 r = self.remember({"memories": [{"kind": "procedure", "content": rule, "origin": "inferred",
                                                  "derived_from": [self._out(t, m.id)], "load": "on_scope",
@@ -922,36 +936,60 @@ class Service:
         sc = sc.rstrip("/")
         job = "job_" + uuid.uuid4().hex[:12]
         made = []
-        threads = defaultdict(list)
-        want = set(_strs(body["threads"], "threads")) if body.get("threads") else None
+        threads, summaries = defaultdict(list), defaultdict(list)
+        now = _clock.now()
+        want = set(_strs(body["threads"], "threads")) if "threads" in body else None
         for m in self.engine.mem.values():
-            if m.kind in ("event", "document") and m.status == "active" and self._can_read(m, principal):
-                if want is not None and m.thread not in want:
-                    continue
-                if sc and not (m.scope == sc or m.scope.startswith(sc + "/")):
-                    continue
-                threads[m.thread].append(m)
-        sysp = Principal("system", frozenset({"*"}), tenant=principal.tenant)
-        for th, ms in sorted(threads.items()):
-            ms.sort(key=_thread_order)
-            key = "reflect:" + hashlib.sha1((th + "|" + ",".join(m.id for m in ms)).encode()).hexdigest()[:16]
-            if (principal.tenant, "system", key) in self._keys:
+            if want is not None and m.thread not in want:
                 continue
+            if sc and not (m.scope == sc or m.scope.startswith(sc + "/")):
+                continue
+            if (m.status != "active" or not self._can_read(m, principal) or not self.engine.valid_at(m, now)
+                    or (m.expires_at and m.expires_at <= now)):
+                continue
+            if m.kind in ("event", "document"):
+                threads[m.scope, m.thread].append(m)
+            elif m.kind == "summary" and m.origin == "extracted" and m.meta.get("_creator") == "system" and m.derived_from:
+                # An earlier summary may have been created before the source changed scopes.
+                source = self.engine.mem.get(m.derived_from[0])
+                if source is not None and source.tenant == principal.tenant:
+                    summaries[source.scope, source.thread].append(m)
+        sysp = Principal("system", frozenset({"*"}), tenant=principal.tenant)
+        for (scope, th), ms in sorted(threads.items()):
+            ms.sort(key=_thread_order)
+            cursor = json.dumps([scope, th, [(m.id, m.version, m.observed_at.isoformat()) for m in ms]])
+            key = "reflect:" + hashlib.sha1(cursor.encode()).hexdigest()[:16]
+            replay = self._keys.get((principal.tenant, "system", key))
             acl = None
             for m in ms:
                 if m.readers is not None:
                     acl = set(m.readers) if acl is None else acl & set(m.readers)
             readers = None if acl is None else frozenset(acl)
             # a new summary replaces only summaries with exactly its audience (never one the asker cannot read)
-            prev = [x.id for x in self.engine.mem.values() if x.kind == "summary" and x.thread == th
-                    and x.status == "active" and x.tenant == principal.tenant and x.readers == readers]
+            evidence = {m.id for m in ms}
+            previous = [x for x in summaries[scope, th] if x.readers == readers and evidence.issuperset(x.derived_from)]
+            if replay:
+                # A narrower pass may have created the replacement without permission to retire its predecessor.
+                current = next((x for x in previous if x.id == replay[0] and x.scope == scope and x.thread == th), None)
+                moved = [x.id for x in previous if x.scope != scope or x.thread != th]
+                if current and moved:
+                    links = current.supersedes
+                    self._apply_replacements(current, moved, sysp)
+                    current.supersedes = list(dict.fromkeys(links + moved))
+                    current.version += 1
+                    self.engine.touch(principal.tenant)
+                    self._log("remember", current.id, sysp)
+                continue
+            prev = [x.id for x in previous]
+            expires = min((d for m in ms for d in (m.expires_at, m.valid_to) if d), default=None)
             r = self.remember({"memories": [{"kind": "summary", "content": _extractive_summary(ms),
                                              "origin": "extracted", "derived_from": [m.id for m in ms], "thread": th,
-                                             "supersedes": prev,
+                                             "supersedes": prev, "scope": scope,
+                                             "expires_at": expires.isoformat() if expires else None,
                                              "sources": [{"uri": _resource_uri(principal.tenant, "thread", th)}],
                                              "event_time": (ms[-1].event_time or ms[-1].observed_at).isoformat()}],
                                "mode": "supersede" if prev else "append", "idempotency_key": key}, sysp)
-            made += r["ids"]
+            made.extend(i for i in r["ids"] if self._readable_id(i, principal))
         self._jobs[job] = {"status": "completed", "created": list(made), "tenant": principal.tenant, "owner": principal.id}
         return {"job": job, "status": "completed", "created": made}
 
@@ -1039,7 +1077,7 @@ class Service:
         ids = set()
         for d in rows:
             if (not isinstance(d, dict) or not isinstance(d.get("id"), str) or not d["id"] or "~" in d["id"]
-                    or d["id"] in ids or _has_nul(d) or not isinstance(d.get("content"), str)
+                    or d["id"] in ids or _has_invalid_value(d) or not isinstance(d.get("content"), str)
                     or not isinstance(d.get("meta", {}), dict)
                     or (d.get("superseded_by") is not None and not isinstance(d["superseded_by"], str))):
                 raise SmartwareError("invalid_parameter", "invalid or duplicate memories.jsonl record")
@@ -1047,14 +1085,26 @@ class Service:
             if _json_depth(d.get("meta"), 0) > META_MAX_DEPTH:
                 raise SmartwareError("invalid_parameter", "meta too deep")
             _claim_and_sources(d)
-            for key in ("kind", "scope", "thread", "actor", "role", "origin", "load", "status"):
-                if key in d and not isinstance(d[key], str):
-                    raise SmartwareError("invalid_parameter", f"{key} must be a string")
+            _check_options(d, texts=("kind", "scope", "thread", "actor", "role"))
+            if "kind" in d and not d["kind"].startswith("x-"):
+                _enum(d["kind"], KINDS, "kind")
+            for key, values in (("origin", ORIGINS), ("load", LOADS), ("status", STATUSES)):
+                if key in d:
+                    _enum(d[key], values, key)
             for key in ("observed_at", "event_time", "valid_from", "valid_to", "expires_at"):
                 _ts(d.get(key))
-            if not isinstance(d.get("meta", {}).get("_creator", ""), str):
-                raise SmartwareError("invalid_parameter", "_creator must be a string")
-            _ts(d.get("meta", {}).get("_valid_to"))
+            meta = d.get("meta", {})
+            _check_options(meta, ("_explicit_superseded",), ("_creator", "_idempotency_key"))
+            if d.get("kind") == "entity" and "aliases" in meta:
+                _check_aliases(meta["aliases"])
+            if "entities" in meta:
+                _strs(meta["entities"], "meta.entities")
+            if "time_refs" in meta:
+                refs = meta["time_refs"]
+                if not isinstance(refs, list) or not all(isinstance(pair, list) and len(pair) == 2 and
+                                                         all(isinstance(x, str) for x in pair) for pair in refs):
+                    raise SmartwareError("invalid_parameter", "meta.time_refs must be a list of string pairs")
+            _ts(meta.get("_valid_to"))
             if "version" in d:
                 _int(d["version"], "version", 1)
             if "seq" in d:
@@ -1066,14 +1116,13 @@ class Service:
             for key in ("supersedes", "derived_from", "labels", "readers", "writers"):
                 if key in d:
                     _strs(d[key], key, nullable=key in ("readers", "writers"))
-            meta = d.get("meta", {})
             if "_supersedable_by" in meta:
                 _strs(meta["_supersedable_by"], "_supersedable_by")
             if "_wseq" in meta:
                 _int(meta["_wseq"], "_wseq", 0, 2**53 - 2)
         ids.clear()
         for edge in edge_rows:
-            if (not isinstance(edge, dict) or _has_nul(edge)
+            if (not isinstance(edge, dict) or _has_invalid_value(edge)
                     or not all(isinstance(edge.get(k), str) and edge[k] for k in ("from", "to"))
                     or ("id" in edge and (not isinstance(edge["id"], str) or not edge["id"] or edge["id"] in ids))):
                 raise SmartwareError("invalid_parameter", "invalid or duplicate edge")
@@ -1086,7 +1135,7 @@ class Service:
         ids.clear()
         for tomb in tomb_rows:
             if (not isinstance(tomb, dict) or not isinstance(tomb.get("id"), str) or not tomb["id"]
-                    or "~" in tomb["id"] or tomb["id"] in ids or _has_nul(tomb)):
+                    or "~" in tomb["id"] or tomb["id"] in ids or _has_invalid_value(tomb)):
                 raise SmartwareError("invalid_parameter", "invalid or duplicate tombstone")
             if tomb.get("tenant", t) != t:
                 raise SmartwareError("forbidden", "tombstone tenant mismatch")

@@ -1,7 +1,9 @@
 # Security
 
 ## Reporting
-Report vulnerabilities privately to security@techno.ventures (placeholder address, confirm before publishing). Please do not open a public issue. We aim to acknowledge within two working days.
+To arrange a private report, email [Techno Ventures](mailto:tech@techno.ventures) with the subject
+`Smartware security contact`. Ask for a secure reporting channel before sharing technical details.
+Keep credentials, sensitive data and vulnerability details out of public issues.
 
 ## What the kit guarantees, and how it is tested
 - **Identity comes from credentials only.** No verb, tool or adapter accepts a principal, tenant or reader set from a request body as identity. Tested by `smartware doctor` (M56) on every build.

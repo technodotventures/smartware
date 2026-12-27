@@ -24,7 +24,7 @@ async function writeBatches(svc: Service, pr: Principal, mems: Json[], keyPrefix
     const chunk = mems.slice(i, i + batch);
     const r = await svc.remember({ memories: chunk, idempotency_key: `${keyPrefix}:${i / batch}:${digest(chunk)}` }, pr);
     ids.push(...r.ids);
-    deduplicated += (r.deduplicated ?? []).length;
+    deduplicated += r.replayed ? r.ids.length : 0;
   }
   return { ids, deduplicated };
 }
@@ -32,8 +32,8 @@ async function writeBatches(svc: Service, pr: Principal, mems: Json[], keyPrefix
 function parseJson(text: string, what: string): any {
   try {
     return JSON.parse(text);
-  } catch (e) {
-    throw new SmartwareError("invalid_parameter", `${what} is not valid JSON: ${(e as Error).message}`);
+  } catch {
+    throw new SmartwareError("invalid_parameter", `${what} is not valid JSON`);
   }
 }
 
@@ -42,24 +42,35 @@ export async function importMcpMemory(svc: Service, pr: Principal, text: string,
   const entities: Json[] = [], relations: Json[] = [];
   const trimmed = text.trim();
   const add = (x: any, line?: number) => {
-    if (!x || typeof x !== "object") throw new SmartwareError("invalid_parameter", `memory.json${line ? ` line ${line}` : ""}: expected an object`);
+    if (!x || typeof x !== "object" || Array.isArray(x)) throw new SmartwareError("invalid_parameter", `memory.json${line ? ` line ${line}` : ""}: expected an object`);
     if (x.type === "entity" || (x.type === undefined && "entityType" in x)) {
       if (typeof x.name !== "string" || !x.name) throw new SmartwareError("invalid_parameter", "an entity needs a name");
-      entities.push({ name: x.name, entityType: String(x.entityType ?? ""), observations: (Array.isArray(x.observations) ? x.observations : []).filter((o: unknown) => typeof o === "string" && o.trim()) });
+      const observations = x.observations ?? [];
+      if (!Array.isArray(observations) || !observations.every((o) => typeof o === "string")) {
+        throw new SmartwareError("invalid_parameter", "entity observations must be an array of strings");
+      }
+      entities.push({ name: x.name, entityType: String(x.entityType ?? ""), observations: observations.filter(o => o.trim()) });
     } else if (x.type === "relation" || (x.type === undefined && "relationType" in x)) {
       if (typeof x.from !== "string" || typeof x.to !== "string" || typeof x.relationType !== "string") throw new SmartwareError("invalid_parameter", "a relation needs from, to and relationType");
       relations.push({ from: x.from, to: x.to, relationType: x.relationType });
-    }
+    } else throw new SmartwareError("invalid_parameter", "expected an entity or relation");
   };
-  if (trimmed.startsWith("{") && !trimmed.includes("\n{")) {
-    const o = parseJson(trimmed, "memory.json");
-    if (Array.isArray(o.entities) || Array.isArray(o.relations)) {
-      for (const e of o.entities ?? []) add({ type: "entity", ...e });
-      for (const r of o.relations ?? []) add({ type: "relation", ...r });
-    } else add(o, 1);
-  } else {
-    trimmed.split("\n").forEach((l, i) => { if (l.trim()) add(parseJson(l, `memory.json line ${i + 1}`), i + 1); });
-  }
+  // A pretty-printed object can also contain lines beginning with "{". Try the
+  // complete document first, then JSON Lines with line-specific diagnostics.
+  let doc: unknown;
+  try { doc = JSON.parse(trimmed); } catch { /* JSON Lines */ }
+  if (doc === undefined) {
+    trimmed.split("\n").forEach((line, i) => {
+      if (line.trim()) add(parseJson(line, `memory.json line ${i + 1}`), i + 1);
+    });
+  } else if (doc && typeof doc === "object" && ("entities" in doc || "relations" in doc)) {
+    const { entities = [], relations = [] } = doc as Json;
+    if (!Array.isArray(entities) || !Array.isArray(relations)) {
+      throw new SmartwareError("invalid_parameter", "expected arrays of entities and relations");
+    }
+    for (const e of entities) add({ ...e, type: "entity" });
+    for (const r of relations) add({ ...r, type: "relation" });
+  } else add(doc, 1);
   const readers = opts.readers === undefined ? [`principal:${pr.id}`] : opts.readers;
   const entityId = (name: string) => `entity:${enc(name)}`;
   let createdEntities = 0, createdRelations = 0, addedObservations = 0;
@@ -159,21 +170,20 @@ function lettaMessage(m: Json, reasoning: boolean): [string | null, string, stri
     return [text.trim() ? text : null, "user", "empty_messages"];
   }
   if (role === "assistant") {
-    let reply: string | null = null;
+    const replies: string[] = [];
     const calls = Array.isArray(m.tool_calls) ? m.tool_calls : [];
     for (const tc of calls) {
-      const fn = tc?.function ?? {};
-      if (fn.name === "send_message") {
-        let args: any = {};
-        try { args = JSON.parse(fn.arguments || "{}"); } catch { args = {}; }
-        if (typeof args.message === "string") reply = args.message;
+      const fn = tc?.function;
+      if (fn?.name !== "send_message") continue;
+      let args = fn.arguments;
+      if (typeof args === "string") {
+        try { args = JSON.parse(args); } catch { continue; }
       }
+      if (typeof args?.message === "string") replies.push(args.message);
     }
-    if (reply === null && !calls.length) reply = text;
-    const parts: string[] = [];
-    if (reasoning && text.trim() && reply !== text) parts.push(`(thinking) ${text}`);
-    if (reply) parts.push(reply);
-    const body = parts.join("\n");
+    if (!calls.length) replies.push(text);
+    else if (reasoning && text.trim() && !replies.includes(text)) replies.unshift(`(thinking) ${text}`);
+    const body = replies.join("\n");
     return [body.trim() ? body : null, "assistant", "tool_calls_without_reply"];
   }
   return [null, String(role), "other_roles"];
@@ -184,6 +194,7 @@ export async function importLetta(svc: Service, pr: Principal, text: string, opt
   if (!data || typeof data !== "object" || Array.isArray(data)) throw new SmartwareError("invalid_parameter", "an agent file is a JSON object");
   let fmt: string;
   let agents: Array<[Json, Json[]]>;
+  const batch = opts.batchSize ?? 100;
   if (Array.isArray(data.agents)) {
     const blocks = new Map<string, Json>();
     for (const b of data.blocks ?? []) if (b && typeof b === "object") blocks.set(b.id, b);
@@ -196,7 +207,6 @@ export async function importLetta(svc: Service, pr: Principal, text: string, opt
     fmt = "agent";
   } else throw new SmartwareError("invalid_parameter", "not a Letta agent file: expected core_memory/messages or agents/blocks");
   const readers = opts.readers === undefined ? [`principal:${pr.id}`] : opts.readers;
-  const batch = opts.batchSize ?? 100;
   const summaries: Json[] = [];
   for (const [agent, blocks] of agents) {
     const name = String(agent.name ?? agent.id ?? "letta-agent");
@@ -227,7 +237,9 @@ export async function importLetta(svc: Service, pr: Principal, text: string, opt
     });
     const docs: Json[] = [];
     const passages: any[] = [...(agent.passages ?? []), ...(agent.archival_memory ?? [])];
-    if (agent !== data) passages.push(...(data.passages ?? []).filter((x: any) => x && typeof x === "object" && x.agent_id === agent.id));
+    if (agent !== data && typeof agent.id === "string" && agent.id.trim()) {
+      passages.push(...(data.passages ?? []).filter((x: Json) => x?.agent_id === agent.id));
+    }
     passages.forEach((p, n) => {
       const t = p && typeof p === "object" ? p.text : typeof p === "string" ? p : null;
       if (typeof t !== "string" || !t.trim()) { skip("empty_passages"); return; }
@@ -236,9 +248,9 @@ export async function importLetta(svc: Service, pr: Principal, text: string, opt
       if (p && typeof p === "object" && p.created_at) d.event_time = p.created_at;
       docs.push(d);
     });
-    const a = profiles.length ? await writeBatches(svc, pr, profiles, `letta:${agentKey}:blocks`, batch) : { ids: [], deduplicated: 0 };
-    const b = events.length ? await writeBatches(svc, pr, events, `letta:${agentKey}:messages`, batch) : { ids: [], deduplicated: 0 };
-    const c = docs.length ? await writeBatches(svc, pr, docs, `letta:${agentKey}:passages`, batch) : { ids: [], deduplicated: 0 };
+    const a = await writeBatches(svc, pr, profiles, `letta:${agentKey}:blocks`, batch);
+    const b = await writeBatches(svc, pr, events, `letta:${agentKey}:messages`, batch);
+    const c = await writeBatches(svc, pr, docs, `letta:${agentKey}:passages`, batch);
     summaries.push({ agent: name, thread: name, scope, profile_ids: a.ids, event_ids: b.ids, document_ids: c.ids,
       deduplicated: a.deduplicated + b.deduplicated + c.deduplicated, skipped,
       not_imported: ["tools", "tool_rules", "llm_config", "embedding_config", "system"].filter((k) => agent[k]) });

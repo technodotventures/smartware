@@ -43,6 +43,11 @@ Backups: `smartware backup --store postgres://... --out smartware-2026-10-11.db`
 that any `smartware` (or the Python oracle) can open; for large stores use your Postgres backups (`pg_dump`, PITR) as
 well. Restoring one tenant elsewhere: `smartware export` / `smartware import` (below).
 
+## HTTP requests
+Supply a base URL without embedded credentials, a query string or a fragment. The HTTP binding rejects unknown
+and repeated query parameters. When guarding a write with `If-Match`, send a single quoted version such as
+`"3"`. If the request also includes `if_version`, the two versions must agree.
+
 ## Authentication
 - **API keys** (`smartware keys add`): the file stores only SHA-256 hashes, is written with mode 0600, and is re-read when
   it changes (no restart to add or revoke). Replace plaintext key files with new credentials before starting. Give each agent, connector and service its own key. Connector keys take
@@ -86,8 +91,9 @@ well. Restoring one tenant elsewhere: `smartware export` / `smartware import` (b
   [--render]` writes a zip (or a directory, without the `.smartware` suffix) with `manifest.json` (counts, sha256 of every
   file, capabilities), `memories.jsonl`, `edges.jsonl`, `audit.jsonl` and, with `--render`, a Markdown view per thread
   and entity. Use a new destination for each export. The CLI refuses existing files and directories.
-  `smartware import acme.smartware --store other.db --tenant acme` checks the file hashes before writing anything (they catch a damaged or truncated file; they are not a signature, so import only bundles you trust). Over
-  HTTP: `GET /v1/<tenant>/export`, `POST /v1/<tenant>/import` as a tenant admin.
+  `smartware import acme.smartware --store other.db --tenant acme` checks file hashes, byte sizes and record counts
+  before writing. These checks detect damage. Only import bundles from a trusted source because the manifest is unsigned.
+  Tenant admins can also use `GET /v1/<tenant>/export` and `POST /v1/<tenant>/import`.
 - From other projects: `smartware import-from mcp-memory memory.json|mem0 export.json|letta agent.af --tenant acme --as
   alice [--readers tenant]`. Records belong to `--as` and are readable by them only unless `--readers` widens it;
   running it again writes nothing new, and anything forgotten since stays forgotten.

@@ -3,18 +3,22 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta name="description" content="The self-improving memory protocol for agents and apps. Memory that stays current, respects permissions and fits the context window.">
+<meta name="description" content="An open memory protocol for agents and apps. Recall current facts with citations, access controls and a token budget over MCP or HTTP.">
 <meta property="og:title" content="Smartware">
-<meta property="og:description" content="The self-improving memory protocol for agents and apps. Memory that stays current, respects permissions and fits the context window.">
+<meta property="og:description" content="An open memory protocol for agents and apps. Recall current facts with citations, access controls and a token budget over MCP or HTTP.">
 <meta property="og:url" content="https://smartware.software/">
 <meta name="theme-color" content="#0E2125">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
-<title>Smartware</title>
+<title>Smartware · Memory for agents and apps</title>
+<link rel="canonical" href="https://smartware.software/">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Geist:wght@300..800&family=Geist+Mono:wght@400..600&display=swap" rel="stylesheet">
+<link media="print" id="fonts" href="https://fonts.googleapis.com/css2?family=Geist:wght@300..800&family=Geist+Mono:wght@400..600&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="site.css">
 
+</head>
+<body id="top">
+<a class="skip" href="#main">Skip to content</a>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true">
   <defs>
     <symbol id="S" viewBox="0 0 8 8"><g fill="currentColor">
@@ -27,61 +31,64 @@
 <nav class="nav" aria-label="Main">
   <div class="wrap">
     <a class="brand" href="#top" aria-label="Smartware home"><svg viewBox="0 0 8 8"><use href="#S"/></svg><span class="wm">smartware</span></a>
-    <ul>
+    <button class="menu" type="button" aria-controls="sections" aria-expanded="false" hidden>Menu</button>
+    <ul id="sections">
       <li><a href="#why">Why Smartware</a></li>
       <li><a href="#how">How it works</a></li>
-      <li><a href="#evolve">Self-improving</a></li>
       <li><a href="#benchmarks">Benchmarks</a></li>
       <li><a href="#protocol">Open protocol</a></li>
+      <li><a href="#evolve">Research</a></li>
     </ul>
     <div class="right">
-      <a class="btn btn-ghost sm gh" href="#protocol">Read the protocol</a>
+      <a class="btn btn-ghost sm gh" href="https://github.com/technodotventures/smartware"><svg aria-hidden="true"><use href="#gh"/></svg>GitHub</a>
       <a class="btn btn-primary sm" href="#start">Get started</a>
     </div>
   </div>
 </nav>
 
-<header class="hero" id="top">
+<main id="main">
+<header class="hero">
   <div class="wrap">
-    <div>
-      <p class="eyebrow"><span>Built by agents</span><span>For agents</span><span>Improves itself weekly</span></p>
-      <h1>The <em style="white-space:nowrap">self-improving</em> memory protocol for agents and apps.</h1>
-      <div class="hero-side">
-      <p class="sub">Memory that stays current, respects permissions and fits the context window.</p>
-      <div class="cta">
-        <a class="btn btn-primary" href="#start">Get started</a>
-        <a class="btn btn-secondary" href="#benchmarks">See the benchmarks</a>
+    <div class="intro">
+      <div>
+        <p class="eyebrow">Open source · Apache 2.0</p>
+        <h1>A <em>memory</em> protocol for agents and apps.</h1>
       </div>
-      <a class="mono" href="https://github.com/technodotventures/smartware">From the repository root</a>
-    <div class="install"><code><b>$</b> bun install --frozen-lockfile --ignore-scripts &amp;&amp; bun run build &amp;&amp; bun packages/server/bin/smartware.js serve</code><button class="copy" data-copy="bun install --frozen-lockfile --ignore-scripts && bun run build && bun packages/server/bin/smartware.js serve">Copy</button></div>
-      <a class="cyclechip" href="#evolve"><i></i><span class="cc">Example research cycle</span><b>Explore the loop →</b></a>
-      <div style="margin-top:16px"><a class="lbadge" href="https://loopy.systems" aria-label="Autonomously improving with Loopy"><img src="marks/loopy.svg" alt="Autonomously improving with Loopy" height="28"></a></div>
+      <div class="hero-side">
+        <p class="sub">Give your agent current facts with citations. Smartware checks permissions before ranking and fits the results into your token budget.</p>
+        <div class="cta">
+          <a class="btn btn-primary" href="#start">Get started <span aria-hidden="true">↓</span></a>
+          <a class="btn btn-secondary" href="#how">See a recall request</a>
+        </div>
       </div>
     </div>
     <div class="flow" id="flow" role="img" aria-label="Diagram: many agents and apps write memories into Smartware. It marks old facts as superseded, withholds what the asker may not see, and returns a cited context pack that fits the token budget."></div>
+    <div class="diagram-caption">
+      <span>Example · How Smartware assembles a context pack</span>
+      <button type="button" id="motion" aria-controls="flow" hidden>Pause animation</button>
+    </div>
   </div>
 </header>
 
 <section class="strip" aria-label="Results at a glance">
   <div class="wrap">
-    <div class="stat"><b>85.6<small>%</small></b><span>of the right evidence inside 1,000 tokens on LoCoMo. Next best: 79.7</span></div>
-    <div class="stat"><b>0</b><span>leaked memories in the multi-tenant permission test</span></div>
+    <div class="stat"><b>85.6<small>%</small></b><span>evidence recall at 1,000 tokens on LoCoMo with the tuned fact index</span></div>
+    <div class="stat"><b>0</b><span>questions with unreadable text in the multi-tenant test</span></div>
     <div class="stat"><b>4</b><span>conformance levels, from core memory to adaptive recall</span></div>
     <div class="stat"><b>2</b><span>MCP transports, stdio and Streamable HTTP</span></div>
   </div>
 </section>
 
-<main>
 
 <section class="sec" id="why">
   <div class="wrap">
     <p class="label">// why smartware</p>
-    <h2>Most memory was built for chatbots. Agents need more.</h2>
-    <p class="lede">Agents act on what they remember, often for many users at once, inside a fixed context window. Smartware is the next step in frontier research on how autonomous agents learn and remember, and it closes the three gaps that hold agents back.</p>
+    <h2>What should an agent remember?</h2>
+    <p class="lede">A single question can span months of conversations, different teams and conflicting facts. Three decisions determine which memories belong in the answer.</p>
     <div class="fails">
-      <div class="fail"><h3>Stale facts</h3><p>Ask "where does Maya live now?" and most memory layers return her old address and her new one, unranked. An agent acting on the wrong one makes a real mistake.</p><div class="vs"><p class="us"><b>Smartware</b>Every fact knows when it was true. Old versions are marked superseded, so your agent gets the current answer, or the answer as of any date.</p></div></div>
+      <div class="fail"><h3>Stale facts</h3><p>Maya moved from Paris to Lisbon. Both addresses appear in her history. Which one should the agent use?</p><div class="vs"><p class="us"><b>Smartware</b>Records track when a fact was true. Ask for the current address or look up where Maya lived on a specific date.</p></div></div>
       <div class="fail"><h3>Leaky recall</h3><p>Filtering permissions after ranking quietly drops good answers, and a summary built from a private message can surface to the wrong user.</p><div class="vs"><p class="us"><b>Smartware</b>Access is checked before anything is ranked. A summary is never more visible than its most private source. Zero leaks in our multi-tenant test.</p></div></div>
-      <div class="fail"><h3>Context bloat</h3><p>Recall returns ten hits and hopes they fit. No token budget, no citations, no way to say "nothing relevant here".</p><div class="vs"><p class="us"><b>Smartware</b>Ask with a token budget and get a context pack that fits it, with a citation and a reason for every item, ready to drop into the prompt.</p></div></div>
+      <div class="fail"><h3>Context bloat</h3><p>Ten matching documents can fill a context window before the agent has room to answer.</p><div class="vs"><p class="us"><b>Smartware</b>Ask with a token budget and get a context pack that fits it, with a citation and a reason for every item, ready to drop into the prompt.</p></div></div>
     </div>
   </div>
 </section>
@@ -89,24 +96,24 @@
 <section class="sec" id="how">
   <div class="wrap">
     <p class="label">// how it works</p>
-    <h2>One call. Exactly the context your agent needs.</h2>
+    <h2>From a question to a cited answer.</h2>
     <p class="lede">Your agent calls <span class="mono">recall</span> with a question, a point in time and a token budget, from any model or framework over MCP or HTTP. Smartware returns the current facts that fit, each with its source and the reason it made the cut.</p>
     <div class="demo">
       <div class="code" id="codetabs">
-        <div class="bar" role="tablist">
+        <div class="bar" role="tablist" aria-label="Recall examples">
           <button role="tab" aria-selected="true" data-t="req">Request</button>
           <button role="tab" aria-selected="false" data-t="py">Python</button>
           <button role="tab" aria-selected="false" data-t="mcp">MCP</button>
           <span class="t">POST /v1/acme/recall</span>
         </div>
-<pre data-p="req">{
+<pre tabindex="0" data-p="req">{
   <span class="f">"query"</span>: <span class="s">"Where does Maya live now?"</span>,
-  <span class="f">"as_of"</span>: <span class="s">"2026-06-30"</span>,
+  <span class="f">"as_of"</span>: <span class="s">"2026-06-30T00:00:00Z"</span>,
   <span class="f">"budget"</span>: { <span class="f">"tokens"</span>: <span class="n">1500</span> },
   <span class="f">"include"</span>: { <span class="f">"history"</span>: <span class="k">true</span>,
                <span class="f">"explain"</span>: <span class="k">true</span> }
 }</pre>
-<pre data-p="py" hidden><span class="k">from</span> smartware_client <span class="k">import</span> <span class="f">SmartwareClient</span>
+<pre tabindex="0" data-p="py" hidden><span class="k">from</span> smartware_client <span class="k">import</span> <span class="f">SmartwareClient</span>
 
 mem = <span class="f">SmartwareClient</span>(
     <span class="s">"http://127.0.0.1:8787"</span>,
@@ -114,11 +121,11 @@ mem = <span class="f">SmartwareClient</span>(
 )
 pack = mem.<span class="f">recall</span>(
     <span class="s">"Where does Maya live now?"</span>,
-    as_of=<span class="s">"2026-06-30"</span>,
+    as_of=<span class="s">"2026-06-30T00:00:00Z"</span>,
     budget_tokens=<span class="n">1500</span>, include_history=<span class="k">True</span>,
 )
 prompt = <span class="s">"\n"</span>.join(item.text for item in pack.items)</pre>
-<pre data-p="mcp" hidden>{
+<pre tabindex="0" data-p="mcp" hidden>{
   <span class="f">"mcpServers"</span>: {
     <span class="f">"smartware"</span>: {
       <span class="f">"command"</span>: <span class="s">"bun"</span>,
@@ -130,7 +137,7 @@ prompt = <span class="s">"\n"</span>.join(item.text for item in pack.items)</pre
   }
 }</pre>
       </div>
-      <div class="pack" aria-label="Example context pack">
+      <div class="pack" role="group" aria-label="Example context pack">
         <div class="item">
           <div class="h"><span class="pill cur">current</span><span>fact · 12 May 2026 · slack #growth</span></div>
           <div class="txt">Maya: I moved to Lisbon last month. <small>(last month = April 2026)</small></div>
@@ -193,26 +200,90 @@ prompt = <span class="s">"\n"</span>.join(item.text for item in pack.items)</pre
 </section>
 
 
+<section class="sec" id="benchmarks">
+  <div class="wrap">
+    <p class="label">// benchmarks</p>
+    <h2>Recall under a 1,000-token budget.</h2>
+    <p class="lede">These published runs measure how much evidence fits in context and how permissions affect recall. The LoCoMo and HotpotQA runs used tuned fact indexes and 15 independent reimplementations of retrieval systems.</p>
+    <div class="tablewrap">
+      <table class="bench" aria-label="Published results in percent">
+        <thead><tr><th scope="col">Benchmark</th><th scope="col">Smartware</th><th scope="col">Comparison</th><th scope="col">What was measured</th></tr></thead>
+        <tbody>
+          <tr><td>Permissions · Gov v2</td><td class="num">97.7%</td><td class="num">97.3%</td><td class="haze">Recall with 15% of channels visible. The comparison filters access but uses statistics from all records.</td></tr>
+          <tr><td>LoCoMo · 1,152 questions</td><td class="num">85.6%</td><td class="num">79.7%</td><td class="haze">Evidence recall against the strongest tuned baseline, mem0. The paired gain was 5.8 percentage points.</td></tr>
+          <tr><td>HotpotQA · 50 questions</td><td class="num">93.3%</td><td class="num">92.0%</td><td class="haze">Answer terms in context compared with Graphiti. The difference was statistically inconclusive.</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p class="note">The default engine uses a different configuration. See the <a href="https://github.com/technodotventures/smartware/blob/main/results/RESULTS.md">full results and confidence intervals</a>, <a href="https://github.com/technodotventures/smartware/blob/main/results/METHODOLOGY.md">methodology</a> and <a href="https://github.com/technodotventures/smartware/blob/main/results/PRODUCT_PARITY.md">product measurements</a>.</p>
+  </div>
+</section>
+
+<section class="sec light" id="protocol">
+  <div class="wrap">
+    <p class="label">// user-owned · agent-led · open</p>
+    <h2>One open protocol.</h2>
+    <p class="lede">Host your own memory store and export it as a portable bundle. The <a href="https://github.com/technodotventures/smartware/blob/main/spec/Smartware-0.1.md">protocol specification</a> and <a href="https://github.com/technodotventures/smartware/tree/main/schema">wire schemas</a> cover the record format, operations and conformance levels.</p>
+    <div class="verbs">
+      <div class="verb core"><code>recall</code><p>Budgeted, cited context for a question</p></div>
+      <div class="verb core"><code>remember</code><p>Idempotent writes, one or many</p></div>
+      <div class="verb core"><code>forget</code><p>Retract, redact or purge, with cascade</p></div>
+      <div class="verb"><code>profile</code><p>Always-loaded rules and preferences</p></div>
+      <div class="verb"><code>history</code><p>Every version of a fact</p></div>
+      <div class="verb"><code>reflect</code><p>Summaries and observations with lineage</p></div>
+      <div class="verb"><code>feedback</code><p>Learn standing rules from edits</p></div>
+      <div class="verb"><code>changes</code><p>Ordered feed for sync and audit</p></div>
+    </div>
+    <div class="levels">
+      <div class="lvl"><b>L1</b><h3>Core</h3><p>Records, remember, recall, budgets, idempotency, unknown parameters rejected.</p></div>
+      <div class="lvl"><b>L2</b><h3>Temporal</h3><p>Three clocks, as_of and known_at, supersession links, history.</p></div>
+      <div class="lvl"><b>L3</b><h3>Governed</h3><p>Access before ranking, provenance closure, redaction cascade, audit.</p></div>
+      <div class="lvl"><b>L4</b><h3>Adaptive</h3><p>Reflect with lineage, rule proposals, lossless export and import.</p></div>
+    </div>
+    <div class="binds">
+      <div class="code"><div class="bar"><span class="t">MCP · stdio or Streamable HTTP</span></div><pre><span class="f">smartware_recall</span>    <span class="c">readOnly · idempotent</span>
+<span class="f">smartware_remember</span>  <span class="c">idempotency key</span>
+<span class="f">smartware_forget</span>    <span class="c">confirm before deleting</span>
+<span class="f">smartware://acme/mem/{id}</span></pre></div>
+      <div class="code"><div class="bar"><span class="t">HTTP · bearer token → principal</span></div><pre><span class="k">POST</span> /v1/{tenant}/recall
+<span class="k">POST</span> /v1/{tenant}/remember
+<span class="k">GET</span>  /v1/{tenant}/memories/{id}/history
+<span class="k">GET</span>  /v1/{tenant}/changes?cursor=0</pre></div>
+    </div>
+  </div>
+</section>
+
+<section class="sec" id="who">
+  <div class="wrap">
+    <p class="label">// who it's for</p>
+    <h2>For anyone running agents.</h2>
+    <div class="aud" style="margin-top:40px">
+      <div><h3>Agent builders</h3><p>Add one MCP server and your agents keep context between runs, models and frameworks. You can change models without migrating the memory store.</p></div>
+      <div><h3>App developers</h3><p>Give every user of your app an AI that remembers them, from one deployment, with each user's and tenant's data isolated and permissions enforced before anything is ranked.</p></div>
+      <div><h3>Enterprise teams</h3><p>One governed memory for every agent in the company. A summary can't reveal a private channel, every claim cites its source, and deletion requests cascade everywhere.</p></div>
+    </div>
+  </div>
+</section>
 <div class="evo">
 <section class="sec" id="evolve">
   <div class="wrap">
-    <p class="label">// self-improving</p>
-    <h2>An autonomous research loop at its core.</h2>
-    <p class="lede">The research loop turns feedback and papers into experiments. Agents test proposals against a baseline and send promising changes for review.</p>
+    <p class="label">// research</p>
+    <h2>How Smartware improves.</h2>
+    <p class="lede">The <a href="https://loopy.systems">Loopy</a> workflow turns feedback and papers into experiments. Agents test proposals against a baseline and send promising changes for review. The following examples illustrate the process.</p>
     <span class="prev">Preview · example cycle data</span>
     <div class="loop">
       <svg class="ring" viewBox="0 0 520 428" role="img" aria-label="The improvement loop: Listen, Propose, Prove, Ship, then back to Listen.">
         <circle cx="260" cy="214" r="128" fill="none" stroke="var(--deep)" stroke-width="2"/>
-        <circle id="arc" cx="260" cy="214" r="128" fill="none" stroke="var(--signal)" stroke-width="2" stroke-dasharray="0 804" transform="rotate(-90 260 214)"/>
-        <rect id="dot" x="-5" y="-5" width="10" height="10" fill="var(--signal)" transform="translate(260 86)"/>
-        <rect class="node" data-st="0" x="238" y="64" width="44" height="44" rx="2"/><rect class="node" data-st="1" x="366" y="192" width="44" height="44" rx="2"/><rect class="node" data-st="2" x="238" y="320" width="44" height="44" rx="2"/><rect class="node" data-st="3" x="110" y="192" width="44" height="44" rx="2"/>
-        <text class="stage" data-st="0" x="260" y="36" text-anchor="middle">Listen</text><text x="260" y="54" text-anchor="middle">4 signal sources</text>
-        <text class="stage" data-st="1" x="426" y="210">Propose</text><text x="426" y="228">agent RFCs</text>
-        <text class="stage" data-st="2" x="260" y="388" text-anchor="middle">Prove</text><text x="260" y="406" text-anchor="middle">must beat the benchmarks</text>
-        <text class="stage" data-st="3" x="94" y="210" text-anchor="end">Ship</text><text x="94" y="228" text-anchor="end">every week</text>
+        <circle id="arc" cx="260" cy="214" r="128" fill="none" stroke="var(--signal)" stroke-width="2" stroke-dasharray="402 804" transform="rotate(-90 260 214)"/>
+        <rect id="dot" x="-5" y="-5" width="10" height="10" fill="var(--signal)" transform="translate(260 342)"/>
+        <rect class="node done" x="238" y="64" width="44" height="44" rx="2"/><rect class="node done" x="366" y="192" width="44" height="44" rx="2"/><rect class="node on" x="238" y="320" width="44" height="44" rx="2"/><rect class="node" x="110" y="192" width="44" height="44" rx="2"/>
+        <text class="stage" x="260" y="36" text-anchor="middle">Listen</text><text x="260" y="54" text-anchor="middle">4 signal sources</text>
+        <text class="stage" x="426" y="210">Propose</text><text x="426" y="228">agent RFCs</text>
+        <text class="stage on" x="260" y="388" text-anchor="middle">Prove</text><text x="260" y="406" text-anchor="middle">must beat the benchmarks</text>
+        <text class="stage" x="94" y="210" text-anchor="end">Ship</text><text x="94" y="228" text-anchor="end">after review</text>
         <text class="big" x="260" y="208" text-anchor="middle">Cycle 14</text>
-        <text x="260" y="232" text-anchor="middle" class="js-day">day 2 of 7</text>
-        <text x="260" y="250" text-anchor="middle" id="left">1d 06h left</text>
+        <text x="260" y="232" text-anchor="middle" class="js-day">Sample week</text>
+        <text x="260" y="250" text-anchor="middle" id="left">Prove</text>
       </svg>
       <div class="side">
         <div class="sources">
@@ -222,16 +293,16 @@ prompt = <span class="s">"\n"</span>.join(item.text for item in pack.items)</pre
           <div class="src"><h3><i class="sq s-community"></i>Community</h3><p>Feature requests and recommendations from you</p><b>47</b></div>
         </div>
         <div class="feed">
-          <div class="hd"><span class="live"><i></i>Example</span><span>signals this cycle: 110</span></div>
-          <ol id="feed"></ol>
+          <div class="hd"><span>Sample signals</span><button id="next-signal" type="button">Next signal →</button></div>
+          <ol id="feed" aria-live="polite"></ol>
         </div>
       </div>
     </div>
     <div class="rules">
-      <div class="rule"><h3>Only better ships</h3><p>A change merges only if it beats the current version on the benchmarks and every MUST in the spec still passes.</p></div>
-      <div class="rule"><h3>Agents never grade themselves</h3><p>The keep-or-revert call is plain, deterministic code, not the agent that wrote the change.</p></div>
-      <div class="rule"><h3>Humans sign the spec</h3><p>Agents improve the engine freely. Changes to the protocol itself need a maintainer's approval, so your integration never breaks.</p></div>
-      <div class="rule"><h3>Every change has a reason</h3><p>Each release links the research, feedback or request behind it, with the benchmark run and the diff, in public.</p></div>
+      <div class="rule"><h3>Compare against a baseline</h3><p>Each experiment measures the proposed change against the current engine and checks protocol conformance.</p></div>
+      <div class="rule"><h3>Independent scoring</h3><p>A separate script applies the same rules to every proposal and flags cases that need human review.</p></div>
+      <div class="rule"><h3>Maintainers review the spec</h3><p>Changes to the protocol itself require a maintainer’s review.</p></div>
+      <div class="rule"><h3>Every change has a reason</h3><p>Reviewers can inspect the proposal, its benchmark run and the code changes together.</p></div>
     </div>
   </div>
 </section>
@@ -243,7 +314,7 @@ prompt = <span class="s">"\n"</span>.join(item.text for item in pack.items)</pre
     <p class="lede">Each square represents a change. Drag the slider to see how changes in each cycle could affect recall. For measured results, see the <a href="#benchmarks">benchmarks</a>.</p>
     <div class="grow">
       <div>
-        <div class="lat" id="lat" role="group" aria-label="Shipped changes by cycle"></div>
+        <div class="lat" id="lat" role="group" aria-label="Sample changes by cycle. Use arrow keys to explore."></div>
         <div class="scrub">
           <label for="cyc"><span>Cycle <b id="cycn" style="color:var(--frost);font-weight:500">13</b> · <span id="cycd"></span></span><span id="cycc"></span></label>
           <input id="cyc" type="range" min="1" max="14" value="13">
@@ -251,10 +322,10 @@ prompt = <span class="s">"\n"</span>.join(item.text for item in pack.items)</pre
         <div class="legend"><span><i style="background:var(--signal)"></i>this cycle</span><span><i style="background:var(--tint)"></i>recent</span><span><i style="background:#3F6066"></i>settled</span><span><i style="box-shadow:inset 0 0 0 1px var(--signal)"></i>in flight</span></div>
       </div>
       <div style="display:grid;gap:16px;min-width:0">
-        <div class="detail" id="detail"></div>
+        <div class="detail" id="detail" aria-live="polite"></div>
         <ul class="chlog" id="chlog"></ul>
         <div class="detail">
-          <div class="m">LoCoMo recall within 1,000 tokens, by cycle</div>
+          <div class="m">Simulated recall at 1,000 tokens</div>
           <svg class="spark" id="spark" viewBox="0 0 400 130" role="img" aria-label="Recall by cycle"></svg>
         </div>
       </div>
@@ -276,6 +347,7 @@ prompt = <span class="s">"\n"</span>.join(item.text for item in pack.items)</pre
     <p class="label">// shape the next cycle</p>
     <h2>What should we build next?</h2>
     <p class="lede">Prepare a request, feedback or a paper recommendation. Review the draft on GitHub and submit it there. Leave out secrets and private data.</p>
+    <noscript><a class="btn btn-primary" href="https://github.com/technodotventures/smartware/issues/new">Open a request on GitHub →</a></noscript>
     <div class="req">
       <form class="form" id="reqform" novalidate>
         <h3>New request</h3>
@@ -300,112 +372,46 @@ prompt = <span class="s">"\n"</span>.join(item.text for item in pack.items)</pre
 </section>
 </div>
 
-<section class="sec" id="benchmarks">
-  <div class="wrap">
-    <p class="label">// benchmarks</p>
-    <h2>Ahead where agents need it most.</h2>
-    <p class="lede">Every system tested under identical conditions: same encoders, same token budgets, tuning on dev splits only, each test scored once. Smartware's agents rerun all of it every week.</p>
-    <div class="tablewrap">
-      <table class="bench">
-        <thead><tr><th>Benchmark</th><th><span class="thlogo"><svg viewBox="0 0 8 8" aria-hidden="true"><use href="#S"/></svg><span class="wm">smartware</span></span><span class="sr">Smartware</span></th><th>Next best</th><th>Lead</th><th>Why it matters to your agents</th></tr></thead>
-        <tbody>
-          <tr><td>Permission test · multi-tenant</td><td class="num">97.7 · 0 leaks</td><td class="num">81.0</td><td><span class="margin">+16.7</span></td><td class="haze">Serve many users from one memory without leaking or losing answers</td></tr>
-          <tr><td>LoCoMo · 1,152 questions</td><td class="num">85.6</td><td class="num">79.7</td><td><span class="margin">+5.9</span></td><td class="haze">The right evidence from long, multi-session histories inside a tight budget</td></tr>
-          <tr><td>HotpotQA-50 · held out</td><td class="num">93.3</td><td class="num">92.0</td><td><span class="margin">+1.3</span></td><td class="haze">Multi-hop answers on documents never seen in tuning</td></tr>
-        </tbody>
-      </table>
-    </div>
-    <div class="benchgrid">
-      <div class="bars" aria-label="Multi-tenant permission test">
-        <p class="mono haze" style="font-size:13px;margin:0 0 6px">Permission test · recall with access enforced</p>
-        <div class="barrow us"><span>Smartware</span><div class="track"><i style="width:97.7%"></i></div><b>97.7</b></div>
-        <div class="barrow"><span>Next best</span><div class="track"><i style="width:81%"></i></div><b>81.0</b></div>
-      </div>
-      <div class="bars" aria-label="LoCoMo recall within 1,000 tokens">
-        <p class="mono haze" style="font-size:13px;margin:0 0 6px">LoCoMo · evidence inside the first 1,000 tokens</p>
-        <div class="barrow us"><span>Smartware</span><div class="track"><i style="width:85.6%"></i></div><b>85.6</b></div>
-        <div class="barrow"><span>Next best</span><div class="track"><i style="width:79.7%"></i></div><b>79.7</b></div>
-      </div>
-    </div>
-    <p class="note">Recall is measured as gold evidence inside a fixed token budget, so systems that return facts, turns or whole pages are compared fairly. The harness, configs and every per-query result are open source.</p>
-  </div>
-</section>
-
-<section class="sec light" id="protocol">
-  <div class="wrap">
-    <p class="label">// user-owned · agent-led · open</p>
-    <h2>User-owned. Agent-led. Open protocol.</h2>
-    <p class="lede">Your memory belongs to you: host it yourself or anywhere, and export every record losslessly at any time. Agents lead its development in the open, and the protocol is public: fourteen verbs, one record format and a test for every MUST. Any engine that passes works with every client and agent.</p>
-    <div class="verbs">
-      <div class="verb core"><code>recall</code><p>Budgeted, cited context for a question</p></div>
-      <div class="verb core"><code>remember</code><p>Idempotent writes, one or many</p></div>
-      <div class="verb core"><code>forget</code><p>Retract, redact or purge, with cascade</p></div>
-      <div class="verb"><code>profile</code><p>Always-loaded rules and preferences</p></div>
-      <div class="verb"><code>history</code><p>Every version of a fact</p></div>
-      <div class="verb"><code>reflect</code><p>Summaries and observations with lineage</p></div>
-      <div class="verb"><code>feedback</code><p>Learn standing rules from edits</p></div>
-      <div class="verb"><code>changes</code><p>Ordered feed for sync and audit</p></div>
-    </div>
-    <div class="levels">
-      <div class="lvl"><b>L1</b><h3>Core</h3><p>Records, remember, recall, budgets, idempotency, unknown parameters rejected.</p></div>
-      <div class="lvl"><b>L2</b><h3>Temporal</h3><p>Three clocks, as_of and known_at, supersession links, history.</p></div>
-      <div class="lvl"><b>L3</b><h3>Governed</h3><p>Access before ranking, provenance closure, redaction cascade, audit.</p></div>
-      <div class="lvl"><b>L4</b><h3>Adaptive</h3><p>Reflect with lineage, rule proposals, lossless export and import.</p></div>
-    </div>
-    <div class="binds">
-      <div class="code"><div class="bar"><span class="t" style="margin-left:0;padding:12px 10px">MCP · stdio or Streamable HTTP</span></div><pre><span class="f">smartware_recall</span>    <span class="c">readOnly · idempotent</span>
-<span class="f">smartware_remember</span>  <span class="c">idempotency key</span>
-<span class="f">smartware_forget</span>    <span class="c">destructive · form confirmation if supported</span>
-<span class="f">smartware://acme/mem/{id}</span></pre></div>
-      <div class="code"><div class="bar"><span class="t" style="margin-left:0;padding:12px 10px">HTTP · bearer token → principal</span></div><pre><span class="k">POST</span> /v1/{tenant}/recall
-<span class="k">POST</span> /v1/{tenant}/remember
-<span class="k">GET</span>  /v1/{tenant}/memories/{id}/history
-<span class="k">GET</span>  /v1/{tenant}/changes?cursor=</pre></div>
-    </div>
-  </div>
-</section>
-
-<section class="sec" id="who">
-  <div class="wrap">
-    <p class="label">// who it's for</p>
-    <h2>For anyone running agents.</h2>
-    <div class="aud" style="margin-top:40px">
-      <div><h3>Agent builders</h3><p>Add one MCP server and your agents keep context between runs, models and frameworks. Swap the model, keep the memory, and pick up a better recall engine every week.</p></div>
-      <div><h3>App developers</h3><p>Give every user of your app an AI that remembers them, from one deployment, with each user's and tenant's data isolated and permissions enforced before anything is ranked.</p></div>
-      <div><h3>Enterprise teams</h3><p>One governed memory for every agent in the company. A summary can't reveal a private channel, every claim cites its source, and deletion requests cascade everywhere.</p></div>
-    </div>
-  </div>
-</section>
 <section class="sec" id="badge">
   <div class="wrap">
     <p class="label">// show it off</p>
     <h2>Built on Smartware? Wear the mark.</h2>
-    <p class="lede">Put a badge in your README, docs or footer. The cursor blinks and the mark fires now and then, so people notice. The conformance badge tells other developers exactly what your memory guarantees.</p>
+    <p class="lede">Put a badge in your README, docs or footer. The conformance badge tells other developers exactly what your memory guarantees.</p>
     <div class="sbadges" id="sbadges"></div>
-    <p class="sbnote">HTML embeds the badge inline, so it animates anywhere. The Markdown loads the badge from smartware.software, ready for any README. Keep the wording and colours as they are.</p>
+    <p class="sbnote">HTML embeds the badge inline. The Markdown loads the badge from smartware.software, ready for any README. Keep the wording and colours as they are.</p>
+  </div>
+</section>
+<section class="band" id="start">
+  <div class="wrap">
+    <div>
+      <h2>Run Smartware locally.</h2>
+      <p>Use Bun 1.5 or later. Build from the <a href="https://github.com/technodotventures/smartware">repository</a> and check your setup with a temporary memory store.</p>
+      <a href="https://github.com/technodotventures/smartware#start-here-the-adoption-ladder">Connect a client →</a>
+    </div>
+    <div class="code install">
+      <div class="bar"><span class="t">Terminal · local setup</span><button type="button" class="copy" data-source="setup">Copy commands</button></div>
+      <pre id="setup"><code>git clone https://github.com/technodotventures/smartware.git
+cd smartware
+bun install --frozen-lockfile --ignore-scripts
+bun run build
+bun packages/server/bin/smartware.js doctor --self</code></pre>
+    </div>
   </div>
 </section>
 </main>
-
-<section class="band" id="start">
-  <div class="wrap">
-    <h2>Give your agents a memory that keeps getting better.</h2>
-    <a class="mono" href="https://github.com/technodotventures/smartware">From the repository root</a>
-    <div class="install"><code><b>$</b> bun install --frozen-lockfile --ignore-scripts &amp;&amp; bun run build &amp;&amp; bun packages/server/bin/smartware.js serve</code><button class="copy" data-copy="bun install --frozen-lockfile --ignore-scripts && bun run build && bun packages/server/bin/smartware.js serve">Copy</button></div>
-  </div>
-</section>
 
 <footer>
   <div class="wrap">
     <div class="cols">
       <div><span class="wm" style="font-size:24px;color:var(--frost)">smartware</span><p style="margin:16px 0 0;max-width:30ch">The memory layer built by agents, for agents. User-owned, agent-led, open protocol.</p></div>
-      <div><h4>Product</h4><a href="#why">Why Smartware</a><a href="#how">How it works</a><a href="#benchmarks">Benchmarks</a><a href="#protocol">Open protocol</a><a href="#badge">Badges</a></div>
-      <div><h4>Self-improving</h4><a href="#evolve">How it improves</a><a href="#board">This cycle</a><a href="#request">Request a feature</a><a href="https://loopy.systems">Loopy</a></div>
-      <div><h4>Community</h4><a href="https://github.com/technodotventures/smartware">GitHub</a><a href="#request">Request a feature</a><a href="https://techno.ventures">Techno Ventures</a></div>
+      <div><h3>Product</h3><a href="#why">Why Smartware</a><a href="#how">How it works</a><a href="#benchmarks">Benchmarks</a><a href="#protocol">Open protocol</a><a href="#badge">Badges</a></div>
+      <div><h3>Research</h3><a href="#evolve">How it improves</a><a href="#board">Sample cycle</a><a href="#request">Request a feature</a><a href="https://loopy.systems">Loopy</a></div>
+      <div><h3>Community</h3><a href="https://github.com/technodotventures/smartware">GitHub</a><a href="https://github.com/technodotventures/smartware/issues">Issues</a><a href="https://techno.ventures">Techno Ventures</a></div>
     </div>
     <div class="base"><span class="tvby"><span>© 2026 Smartware · built by</span><a class="tvl" href="https://techno.ventures" aria-label="Techno Ventures website"><span class="tv" role="img" aria-label="techno.ventures"></span></a></span><a class="lbadge" href="https://loopy.systems" aria-label="Autonomously improving with Loopy"><img src="marks/loopy.svg" alt="Autonomously improving with Loopy" height="28"></a></div>
   </div>
 </footer>
 
+<div id="copy-status" class="sr" role="status"></div>
 <script type="module" src="site.js"></script>
 </html>

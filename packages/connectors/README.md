@@ -57,7 +57,7 @@ file. A missing or malformed file grants no extra groups.
 | ACL-only change | The same upsert with the same content and new `readers` only (M57). The engine re-closes every memory derived from it (M59). |
 | Move or rename | The record keeps its id; thread, scope and source are updated in place, so derived memories stay attached. |
 | Deleted item | `forget` with `cascade: true`, mode `retract` by default (`deleteMode: "purge"` to remove it). If the item comes back, it is restored with `allow_reingest`. |
-| Group membership | Stored in the state file and, with `membershipPath`, published for the gateway (see Slack). |
+| Group membership | With `membershipPath`, the gateway receives revocations before content writes. New members gain access only after the pass finishes its writes and deletions. |
 
 Every write carries `sources: [{uri, hash}]` (the hash is `sha256:` of the content), `scope` under the prefix,
 `origin: "observed"`, and an `idempotency_key` of the form `<state generation>:<id>:<write number>:<hash>`. The write number
@@ -95,7 +95,8 @@ Unknown users map to nobody. A connector never writes `readers: null`.
   ids use the heading's slug, so reordering sections does not change ids. `split: "file"` makes one record per file.
 - Readers come from the first of: the file's frontmatter `readers:` (`[alice, group:eng]`), the nearest
   `.smartware-acl.json` in its folder or a parent (`{"readers": ["alice", "bob"]}`), or `defaultReaders`. A malformed
-  reader declaration or `.smartware-acl.json` stops the sync before it can inherit wider defaults.
+  reader declaration or `.smartware-acl.json` stops the sync before it can inherit wider defaults. Use `readers`
+  for file permissions. The connector rejects the ambiguous `smartware_readers` field.
 - Each folder is a scope below the prefix (`vault/team`), unless `scopeByFolder: false`.
 - Dot folders (`.obsidian`, `.git`, `.trash`) and symlinks are skipped. Files over 1 MiB are skipped.
 - A move is detected when a file disappears and a file with the same body appears in the same pass.

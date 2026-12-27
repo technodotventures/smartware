@@ -102,6 +102,7 @@ import re
 
 import numpy as np
 
+from bench.data import as_utc
 from bench.system import Item, System
 from smartware.text import sentences
 
@@ -230,7 +231,7 @@ class CompanyBrain(System):
                                          "label": u["speaker"] if tag.startswith("person_") else tag[len("channel_"):]})
                 r["count"] += 1
                 r["updated"] = max(r["updated"], u["ts"])
-        self.tags = sorted(reg.values(), key=lambda r: (-r["count"], -r["updated"].timestamp()))
+        self.tags = sorted(reg.values(), key=lambda r: (-r["count"], -as_utc(r["updated"]).timestamp()))
         self.speakers = sorted({u["speaker"] for u in units})
 
     def _chunk(self, sid, base, hdr, batch):

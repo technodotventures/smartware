@@ -86,7 +86,8 @@ export const ForgetRequest: S = obj({ ids: strs, mode: { enum: ["retract", "reda
 export const ForgetResponse: S = obj({ dry_run: { type: "boolean" }, affected: strs, ...Envelope }, ["dry_run", "affected"]);
 export const FeedbackRequest: S = obj({ target: str, signal: { enum: ["used", "helpful", "wrong", "outdated", "draft_final"] }, draft: str,
   final: str, note: str }, ["target", "signal"]);
-export const ReflectRequest: S = obj({ scope: str, threads: strs, kinds: strs });
+export const ReflectRequest: S = obj({ scope: str, threads: strs, kinds: strs,
+  ids: { ...strs, minItems: 1, maxItems: 200, description: "Source message IDs for model-backed extraction instead of scope or threads" } });
 export const LinkRequest: S = obj({ type: { anyOf: [{ enum: ["about", "mentions", "part_of", "follows", "causes", "supports", "contradicts",
   "supersedes", "derived_from", "relates"] }, { type: "string", pattern: "^x-" }] }, from: str, to: str, valid_from: nullable(ts),
 valid_to: nullable(ts), sources: { type: "array", items: Source } }, ["type", "from", "to"]);
@@ -94,7 +95,7 @@ export const Change: S = obj({ cursor: { type: "integer" }, at: ts, op: str, id:
   status: nullable(STATUS), reason: str, edge: str }, ["cursor", "op", "id"]);
 export const ChangesResponse: S = obj({ changes: { type: "array", items: Change }, cursor: { type: "integer" }, ...Envelope }, ["changes", "cursor"]);
 export const Error_: S = obj({ error: obj({ code: { enum: ["unsupported_parameter", "invalid_parameter", "version_conflict", "forbidden",
-  "not_found", "budget_too_small", "degraded", "rate_limited", "unauthorized", "payload_too_large", "internal"] }, message: str,
+  "not_found", "budget_too_small", "degraded", "rate_limited", "unauthorized", "payload_too_large", "unavailable", "internal"] }, message: str,
 details: { type: "object" } }, ["code", "message"]) }, ["error"]);
 export const Bundle: S = obj({ manifest: obj({ spec: str, tenant: str, count: { type: "integer" }, sha256: str, tombstones: { type: "array" },
   id_map: { type: "object" } }, ["spec", "tenant", "count", "sha256"]), "memories.jsonl": str, "edges.jsonl": str, ...Envelope }, ["memories.jsonl"]);

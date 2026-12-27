@@ -80,7 +80,7 @@ export function splitSections(body: string): Section[] {
 function readersFrom(v: FrontValue | undefined): string[] | null {
   if (v === undefined) return null;
   if (Array.isArray(v)) return v.map(String);
-  if (typeof v === "string") return v.split(",").map((x) => x.trim()).filter(Boolean);
+  if (typeof v === "string") return [v];
   throw new Error("readers must be a list or a string");
 }
 
@@ -159,7 +159,7 @@ export function vaultConnector(opt: VaultOptions): Connector {
         const { frontmatter, body } = parseNote(raw);
         const relDir = rel.split(sep).slice(0, -1).join(sep);
         const folder = folderAcl(relDir);
-        if (frontmatter.smartware_readers === "mixed") throw new Error(`${path} needs explicit readers for each section`);
+        if (Object.hasOwn(frontmatter, "smartware_readers")) throw new Error(`${path} needs an explicit readers field instead of smartware_readers`);
         const acl = readersFrom(frontmatter.readers) ?? folder.readers ?? opt.defaultReaders;
         const fm: Frontmatter = {};
         for (const [k, v] of Object.entries(frontmatter)) if (!RECORD_KEYS.has(k) && !k.startsWith("smartware_")) fm[k] = v;

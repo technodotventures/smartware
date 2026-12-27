@@ -52,7 +52,9 @@ await hooks.after(messages, { role: "assistant", content: res.text });
 
 L3. Identity is the client's credentials. Mastra's `resourceId` and `requestContext` are never used as a principal:
 with `resourceScope: "users"`, resourceId `u_1` becomes the scope `users/u_1`, which narrows recall and labels
-writes but grants nothing. The tools are `@technodotventures/smartware-tools`, so the model cannot set identity, audience or provenance.
+writes but grants nothing. When you configure `resourceScope`, the processors require a non-empty `resourceId`
+on the turn to prevent accidental unscoped reads and writes. The tools are `@technodotventures/smartware-tools`,
+so the model cannot set identity, audience or provenance.
 
 ## What it loses, and how it says so
 
