@@ -108,6 +108,8 @@ See [results/PERFORMANCE.md](../results/PERFORMANCE.md). Up to about 10,000 unit
 
 ## Releasing
 
+[COMPATIBILITY.md](COMPATIBILITY.md) says what a release may change, how to deprecate something and how to roll back.
+
 Releases go out from a `v*` tag through `.github/workflows/release.yml`, with two human gates: a reviewer approves
 the `release` environment on GitHub, then a maintainer approves each staged version on npmjs.com with a security key.
 CI can only stage (npm "staged publishing"); it cannot make a version public by itself, and there is no npm token
