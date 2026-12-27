@@ -3,6 +3,8 @@
 2.0 is a new engine, not an upgrade of 0.8. The API, the data folder and the ideas behind them all changed, and **there is
 no importer yet**. An app that runs 0.8 inside its own process should stay on it until the steps below are done.
 
+0.8 can't erase one note from disk either. There is a [proposal](../.loopy/proposals/erase-one-note-on-0.8.md) to add that without moving.
+
 `tests/consumers/local.test.js` lists 27 things a local app needs. 2.0 does 20 today. The other 7 are marked as gaps, run on
 every build, and are reported until they pass.
 
