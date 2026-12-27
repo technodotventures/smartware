@@ -121,13 +121,26 @@ test("a tampered bundle is refused before anything is written", async (context) 
   await s2.close();
 });
 
+test("snapshot commands refuse missing SQLite sources without creating files", (context) => {
+  const dir = testDirectory(context);
+  const store = join(dir, "missing.db");
+  for (const cmd of ["export", "backup"]) {
+    const out = join(dir, cmd);
+    const args = cmd === "export" ? ["--tenant", "acme"] : [];
+    assert.throws(() => execFileSync(process.execPath, [BIN, cmd, "--store", store, "--out", out, ...args],
+      { stdio: "pipe" }), /does not exist/);
+    assert.equal(existsSync(store), false);
+    assert.equal(existsSync(out), false);
+  }
+});
+
 test("the CLI exports and imports bundles", async (context) => {
   const d = testDirectory(context);
   const s1 = open(join(d, "src.db"));
   await seed(s1);
   await s1.close();
   const out = execFileSync(process.execPath, [BIN, "export", "--store", join(d, "src.db"), "--tenant", "acme", "--out", join(d, "x.smartware"), "--render"], { encoding: "utf8" });
-  assert.match(out, /exported 5 memories, 1 edges, 1 tombstones/);
+  assert.match(out, /exported 5 memories, 1 edge, 1 tombstone for tenant acme/);
   const imp = JSON.parse(execFileSync(process.execPath, [BIN, "import", join(d, "x.smartware"), "--store", join(d, "dst.db"), "--tenant", "acme"], { encoding: "utf8" }));
   assert.equal(imp.imported, 5);
   assert.ok(existsSync(join(d, "dst.db")));

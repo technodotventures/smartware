@@ -98,6 +98,12 @@ function defaultStore(): string {
   return process.env.SMARTWARE_STORE ?? join(homedir(), ".smartware", "smartware.db");
 }
 
+// Opening a missing SQLite file would silently create an empty snapshot source.
+function requireSnapshotSource(f: Flags) {
+  const spec = s(f, "store", defaultStore())!;
+  if (!/^postgres(ql)?:\/\//.test(spec) && !existsSync(resolve(spec))) throw new Error(`${resolve(spec)} does not exist`);
+}
+
 function buildService(f: Flags, log: Log): Service {
   const encSpec = s(f, "encoder", process.env.SMARTWARE_ENCODER ?? "hashing");
   const enc = loadEncoder(encSpec);
@@ -345,8 +351,7 @@ export async function main(argv: string[]) {
   if (cmd === "backup") {
     const out = s(f, "out");
     if (!out) throw new Error("--out is required");
-    const spec = s(f, "store", defaultStore())!;
-    if (!/^postgres(ql)?:\/\//.test(spec) && !existsSync(resolve(spec))) throw new Error(`${resolve(spec)} does not exist`);
+    requireSnapshotSource(f);
     if (existsSync(resolve(out))) throw new Error(`${resolve(out)} exists; choose a new file`);
     const store = openStore(f)!;
     try {
@@ -358,13 +363,16 @@ export async function main(argv: string[]) {
   if (cmd === "export") {
     const tenant = s(f, "tenant"), out = s(f, "out");
     if (!tenant || !out) throw new Error("--tenant and --out are required");
+    requireSnapshotSource(f);
     const svc = buildService(f, log);
     try {
       const { exportBundle, writeBundleFiles } = await import("./bundle.js");
       const files = await exportBundle(svc, tenant, { render: f.render === true, audit: f["no-audit"] !== true });
       const path = writeBundleFiles(out, files);
-      const man = JSON.parse(files.get("manifest.json")!.toString("utf8"));
-      process.stdout.write(`exported ${man.counts.memories} memories, ${man.counts.edges} edges, ${man.counts.tombstones} tombstones of tenant ${tenant} to ${path}\n`);
+      const { memories, edges, tombstones } = JSON.parse(files.get("manifest.json")!.toString("utf8")).counts;
+      const count = (n: number, unit: string, plural = unit + "s") => `${n} ${n === 1 ? unit : plural}`;
+      const summary = [count(memories, "memory", "memories"), count(edges, "edge"), count(tombstones, "tombstone")];
+      process.stdout.write(`exported ${summary.join(", ")} for tenant ${tenant} to ${path}\n`);
     } finally { await svc.close(); }
     return;
   }

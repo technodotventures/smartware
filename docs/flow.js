@@ -1002,7 +1002,14 @@ function refresh() {
   }
 }
 refresh();
-new ResizeObserver(refresh).observe(root.parentElement);
+// Switching layouts changes the parent's height. React only to width changes
+// and apply the new aspect ratio after the observer finishes.
+let layoutWidth;
+new ResizeObserver(([entry]) => {
+  if (entry.contentRect.width === layoutWidth) return;
+  layoutWidth = entry.contentRect.width;
+  requestAnimationFrame(refresh);
+}).observe(root.parentElement);
 new IntersectionObserver(([entry]) => {
   visible = entry.isIntersecting;
   refresh();

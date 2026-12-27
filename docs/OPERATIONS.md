@@ -86,6 +86,9 @@ and repeated query parameters. When guarding a write with `If-Match`, send a sin
 - Changing the encoder of an existing store rebuilds each tenant's index on next use.
 
 ## Backups and moving data
+Use the same `--store` for serving, backup and export. With no flag the CLI uses `SMARTWARE_STORE` or
+`~/.smartware/smartware.db`. Backup and export reject a missing SQLite file.
+
 - `smartware backup --store smartware.db --out smartware-2026-10-11.db`: SQLite online backup, consistent while serving.
 - Bundles move one tenant between engines losslessly (M62): `smartware export --store smartware.db --tenant acme --out acme.smartware
   [--render]` writes a zip (or a directory, without the `.smartware` suffix) with `manifest.json` (counts, sha256 of every
