@@ -27,7 +27,10 @@ jobs:
         run: |
           bun -e '
             const tag = process.env.GITHUB_REF_NAME;
-            for (const file of ["package.json", ...new Bun.Glob("packages/{*,adapters/*}/package.json").scanSync()]) {
+            const { workspaces } = await Bun.file("package.json").json();
+            const packages = workspaces.flatMap(dir => [...new Bun.Glob(dir + "/package.json").scanSync()]);
+            if (!packages.length) throw new Error("No release packages found");
+            for (const file of ["package.json", ...packages]) {
               if ("v" + (await Bun.file(file).json()).version !== tag) throw new Error(file + " does not match " + tag);
             }
           '
