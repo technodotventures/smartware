@@ -72,6 +72,28 @@ class StoreInterop(unittest.TestCase):
         with self.assertRaises(SmartwareError):  # the marker survives the file too
             other.remember({"memories": [{"content": "OLDWORD " * 900, "thread": "t3"}]}, A)
 
+    def test_markers_for_a_reused_id_work_in_both_engines(self):
+        bob = Principal("bob", frozenset(), tenant="acme")
+
+        def note(who, content, **kw):
+            return {"memories": [{"content": content, "actor": "app", "readers": [f"principal:{who.id}"],
+                                  "writers": [f"principal:{who.id}"], **kw}]}
+
+        for who, text, mode in ((A, "alice text", "redact"), (bob, "bob text", "retract")):
+            self.py.remember(note(who, text, id="x"), who)
+            self.py.forget({"ids": ["x"], "mode": mode}, who)
+            self.py.forget({"ids": ["x"], "mode": "purge"}, who)
+        self.py.save(self.path)
+        for who, own, other in ((A, "alice text", "bob text"), (bob, "bob text", "alice text")):
+            with self.assertRaisesRegex(AssertionError, "content was purged"):
+                bun(self.path, "remember", _pj(who), json.dumps(note(who, own)))
+            bun(self.path, "remember", _pj(who), json.dumps(note(who, other)))
+        back = Service(HashingEmbedder(), rankers.params("smartware-rrf-1"))
+        back.load(self.path)
+        for who, own in ((A, "alice text"), (bob, "bob text")):
+            with self.assertRaises(SmartwareError):
+                back.remember(note(who, own), who)
+
     def test_ts_reads_what_python_wrote(self):
         self.assertEqual(strip(self.py.export(ROOTP)), bun(self.path, "export", _pj(ROOTP)))
         py = strip(self.py.recall({"query": "where does alice live", "as_of": "2027-01-01T00:00:00"}, A))

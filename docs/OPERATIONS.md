@@ -130,6 +130,12 @@ If text may still be on disk, the answer has `"degraded": ["erasure"]`. The purg
 from someone who could read or wrote the record is refused with 403. To put it back on purpose, upsert it under its own id, or set
 `allow_reingest`. To purge without leaving the hash, set `allow_reingest` on the `forget`.
 
+- An id can be used again by someone else. Each block keeps its own creator and readers, so the first owner's text stays blocked
+  and the new owner is told nothing about it. The new owner also doesn't see the old record's entries in the change feed, and
+  deleting the new record leaves alone what was derived from the old one.
+- Markers written before this was fixed kept one set of access details per id. They still work, but if two people had already
+  purged the same id, the first one's details are gone and can't be recovered.
+- `redact` keeps the same keyed hash on the empty record, so a later purge still blocks the text.
 - The key is in the store. Someone with only the hash can't test guesses, but someone with the whole store file can.
 - An upsert under the same id counts as a restore. So a first save that was delayed until after the purge brings the record back.
   Send `if_version` on updates: a late one is then refused.

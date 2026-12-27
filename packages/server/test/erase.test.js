@@ -127,7 +127,77 @@ test("smartware scrub rewrites a store", (context) => {
   assert.throws(() => execFileSync(process.execPath, [BIN, "scrub", "--store", join(dir, "missing.db")], { stdio: "pipe" }), /does not exist/);
 });
 
+const note = (who, content, id) => ({ memories: [{ ...(id ? { id } : {}), content, actor: "app",
+  readers: [`principal:${who.id}`], writers: [`principal:${who.id}`] }] });
+const BOB = new Principal("bob", [], "acme");
+const forbidden = { code: "forbidden" };
+
+/** Alice and Bob use the same id in turn. After every step the store is closed and opened again. */
+async function reusedId(openAgain) {
+  const step = async (run) => { const s = openAgain(); try { return await run(s); } finally { await s.close(); } };
+  await step((s) => s.remember(note(A, "alice text", "x"), A));
+  await step((s) => s.forget({ ids: ["x"], mode: "redact" }, A));
+  await step((s) => s.forget({ ids: ["x"], mode: "purge", reason: "private" }, A));
+  await step((s) => s.remember(note(BOB, "bob text", "x"), BOB));
+  assert.deepEqual(await step(async (s) => (await s.changes(0, BOB)).changes.map((c) => c.by)), ["bob"]);
+  await step((s) => s.forget({ ids: ["x"], mode: "purge" }, BOB));
+  await assert.rejects(step((s) => s.remember(note(A, "alice text"), A)), forbidden);
+  await assert.rejects(step((s) => s.remember(note(BOB, "bob text"), BOB)), forbidden);
+  await step((s) => s.remember(note(BOB, "alice text"), BOB));
+  await step((s) => s.remember({ ...note(BOB, "bob text"), allow_reingest: true }, BOB));
+  await assert.rejects(step((s) => s.remember(note(A, "alice text"), A)), forbidden);
+}
+
+test("a purged id used by someone else keeps each owner's block apart, across restarts", async (context) => {
+  const dir = testDirectory(context, "erase-");
+  await reusedId(() => open(dir));
+});
+
+test("markers in the first format still block, and change to the new one when they are used", async (context) => {
+  const dir = testDirectory(context, "erase-");
+  let s = open(dir);
+  await s.remember(note(A, "alice text", "x"), A);
+  await s.forget({ ids: ["x"], mode: "purge" }, A);
+  await s.close();
+  const edit = (change) => {
+    const db = new DatabaseSync(join(dir, "m.db"));
+    const body = JSON.parse(db.prepare("SELECT body FROM tombstones").get().body);
+    if (change) db.prepare("UPDATE tombstones SET body = ?").run(JSON.stringify(change(body)));
+    db.close();
+    return body;
+  };
+  edit(({ _marks: [m], ...x }) => ({ ...x, _creator: m.creator, _readers: m.readers, _labels: m.labels, _marks: [m.mark], _until: undefined }));
+  s = open(dir);
+  await assert.rejects(s.remember(note(A, "alice text"), A), forbidden);
+  await s.remember(note(BOB, "alice text"), BOB);
+  await s.remember(note(BOB, "bob text", "x"), BOB);
+  assert.deepEqual((await s.changes(0, BOB)).changes.filter((c) => c.op === "forget:purge"), []);
+  await s.forget({ ids: ["x"], mode: "purge" }, BOB);
+  await s.close();
+  assert.deepEqual(edit()._marks.map((m) => m.creator), ["alice", "bob"]);
+  s = open(dir);
+  await assert.rejects(s.remember(note(A, "alice text"), A), forbidden);
+  await s.close();
+});
+
+test("an imported bundle cannot set or replace a marker", async (context) => {
+  const s = open(testDirectory(context, "erase-")), root = new Principal("root", ["*"], "acme");
+  await s.remember(note(A, "alice text", "x"), A);
+  await s.forget({ ids: ["x"], mode: "purge" }, A);
+  const bundle = await s.export(root);
+  bundle.manifest.tombstones[0]._marks = [];
+  await s.import(bundle, root);
+  await assert.rejects(s.remember(note(A, "alice text"), A), forbidden);
+  await s.close();
+});
+
 const PG = process.env.SMARTWARE_TEST_PG;
+test("a purged id used by someone else keeps each owner's block apart on Postgres", { skip: PG ? false : "set SMARTWARE_TEST_PG to run the Postgres tests" }, async () => {
+  const url = new URL(PG);
+  url.searchParams.set("schema", "t_" + randomBytes(5).toString("hex"));
+  await reusedId(() => new Service(new HashingEncoder(), { secretScan: false, store: new PgStore(url.toString(), { poolSize: 2 }) }));
+});
+
 test("on Postgres a purge says the files are not clear yet, and scrub clears the tables", { skip: PG ? false : "set SMARTWARE_TEST_PG to run the Postgres tests" }, async (context) => {
   const schema = "t_" + randomBytes(5).toString("hex");
   const url = new URL(PG);

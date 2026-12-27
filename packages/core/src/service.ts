@@ -605,31 +605,59 @@ export class Service {
     return this.keyed(pyDumps([m.tenant, m.thread, m.actor, m.content]));
   }
 
-  /** Purge markers for this content that this caller may know about: it wrote the record or could have read it. */
+  /** Key and mark of a record's content. A redacted record no longer has its content, so it keeps them. */
+  private blockOf(m: Memory): [string, string] {
+    return (m.meta._block as [string, string] | undefined) ?? [this.keyed(contentHash(m)), this.purgeMark(m)];
+  }
+
+  /** What a tombstone blocks. An id can be used again by someone else, so each mark says who may know about it.
+   * Older stores kept one set of access details for all marks of an id. */
+  private marks(tombstone: Json | undefined): Json[] {
+    return (tombstone?._marks ?? []).map((x: string | Json) => typeof x !== "string" ? x
+      : { mark: x, creator: tombstone!._creator ?? null, readers: tombstone!._readers ?? null, labels: tombstone!._labels ?? [] });
+  }
+  /** It wrote the record or could have read it. */
+  private mayKnow({ creator, readers, labels }: Json, pr: Principal): boolean {
+    return creator === pr.id || this.canRead(makeMemory({ content: "", tenant: pr.tenant, readers, labels }), pr, ["secret"]);
+  }
+  /** Tombstones that block this content and that this caller may know about. */
   private purgeMarkers(m: Memory, pr: Principal): Json[] {
     const mark = this.purgeMark(m);
     return (this.blocked.get(this.blockKey(m)) ?? []).map((id) => this.tombstones.get(id))
-      .filter((x): x is Json => x !== undefined && (x._marks ?? []).includes(mark) && this.mayKnow(x, pr));
+      .filter((x): x is Json => this.marks(x).some((y) => y.mark === mark && this.mayKnow(y, pr)));
   }
-  private mayKnow(tombstone: Json, pr: Principal): boolean {
-    if (tombstone._creator === pr.id) return true;
-    const { tenant, _readers: readers, _labels: labels } = tombstone;
-    return this.canRead(makeMemory({ content: "", tenant, readers, labels }), pr, ["secret"]);
+  /** Whether a retracted record was retracted with this content, and not an earlier one that had the same id.
+   * Older stores did not keep the key of a redacted record. */
+  private retractedWith(m: Memory, key: string): boolean {
+    return m.status === "retracted" && (`${m.tenant}\0${this.blockOf(m)[0]}` === key ||
+      (m.content === "[redacted]" && m.meta._block === undefined));
   }
 
   /** The owner put purged content back on purpose, so it is no longer unwanted. */
   private liftMarkers(m: Memory, pr: Principal) {
     const mark = this.purgeMark(m), key = this.blockKey(m);
     for (const x of this.purgeMarkers(m, pr)) {
-      this.tombstones.set(x._iid, { ...x, _marks: x._marks.filter((y: string) => y !== mark) });
+      const marks = this.marks(x).filter((y) => y.mark !== mark || !this.mayKnow(y, pr));
+      this.tombstones.set(x._iid, { ...x, _marks: marks });
       this.jTomb.add(x._iid);
-      this.unblock(key, x._iid);
+      if (!marks.some((y) => y.mark === mark)) this.unblock(key, x._iid);
     }
   }
   private unblock(key: string, id: string) {
     const rest = (this.blocked.get(key) ?? []).filter((x) => x !== id);
     if (rest.length) this.blocked.set(key, rest); else this.blocked.delete(key);
     this.jBlocked.add(key);
+  }
+  /** Someone else's record is about to take a purged id, so what was derived from the old record must not follow the new one. */
+  private detach(id: string, pr: Principal) {
+    const creator = this.tombstones.get(id)?._creator;
+    if (creator == null || creator === pr.id) return;
+    for (const i of this.engine.order.get(pr.tenant) ?? []) {
+      const m = this.engine.mem.get(i)!;
+      if (!m.derived_from.includes(id)) continue;
+      m.derived_from = m.derived_from.filter((x) => x !== id);
+      this.engine.dirty(i);
+    }
   }
 
   canRead(m: Memory, pr: Principal, labels: readonly string[] = []): boolean {
@@ -658,6 +686,7 @@ export class Service {
     if (internal) {
       const meta = { ...d.meta };
       delete meta._review; // undo state belongs to this store and is never part of a portable bundle
+      delete meta._block; // so does the key of redacted content
       if ("_supersedable_by" in meta) meta._supersedable_by = (meta._supersedable_by as string[]).map((i) => this.out(t, i));
       d.meta = meta;
     } else {
@@ -838,17 +867,17 @@ export class Service {
       const m = mems[idx]!;
       if (!body.allow_reingest) {
         // blocked only if the writer could read the retracted record: never reveals others' content
-        for (const bid of this.blocked.get(this.blockKey(m)) ?? []) {
+        const key = this.blockKey(m);
+        for (const bid of this.blocked.get(key) ?? []) {
           const bm = E.mem.get(bid);
-          if (bm && bm.status === "retracted" && bm.thread === m.thread && bm.actor === m.actor && (this.canRead(bm, pr, ["secret"]) || bm.meta._creator === pr.id)) {
+          if (bm && this.retractedWith(bm, key) && bm.thread === m.thread && bm.actor === m.actor && (this.canRead(bm, pr, ["secret"]) || bm.meta._creator === pr.id)) {
             throw new SmartwareError("forbidden", "content was retracted; re-ingest blocked");
           }
         }
         // A purge leaves a marker, so a late retry or sync cannot bring the text back. An upsert under the purged
         // record's own id is how a host restores it on purpose, and stays allowed.
         const own = mode === "upsert";
-        const purged = this.tombstones.get(m.id);
-        if ((!own && !E.mem.has(m.id) && purged?._marks?.length && this.mayKnow(purged, pr)) ||
+        if ((!own && !E.mem.has(m.id) && this.marks(this.tombstones.get(m.id)).some((x) => this.mayKnow(x, pr))) ||
           this.purgeMarkers(m, pr).some((x) => !(own && x._iid === m.id))) {
           throw new SmartwareError("forbidden", "content was purged; re-ingest blocked (set allow_reingest to restore it)");
         }
@@ -907,6 +936,7 @@ export class Service {
         E.removeOrder(m.id, existing.tenant);
         E.tcount.set(existing.tenant, (E.tcount.get(existing.tenant) ?? 0) - 1);
       }
+      else this.detach(m.id, pr);
       if (mode === "propose") m.supersedes = sup;
       // A content replay returns an existing id. Only a newly stored record can replace anything.
       const replace = mode === "supersede" && sup.length > 0;
@@ -1318,7 +1348,7 @@ export class Service {
         for (const i of affected) {
           const m = E.mem.get(i);
           if (!m) continue;
-          const k = this.blockKey(m);
+          const k = `${t}\0${this.blockOf(m)[0]}`;
           let a = this.blocked.get(k);
           if (!a) this.blocked.set(k, (a = []));
           if (!a.includes(i)) a.push(i);
@@ -1326,17 +1356,24 @@ export class Service {
         }
       }
       const markers = new Map<string, Json>();
-      if (mode === "purge") {
+      if (mode !== "retract") {
         for (const i of affected) {
           const m = E.mem.get(i);
           if (!m) continue;
-          const marks: string[] = this.tombstones.get(i)?._marks ?? [];
-          const mark = this.purgeMark(m);
-          if (body.allow_reingest) this.unblock(this.blockKey(m), i);
+          const [key, mark] = this.blockOf(m);
+          if (mode === "redact") {
+            if (!body.allow_reingest) m.meta._block = [key, mark]; // the content goes, and a later purge needs these
+            continue;
+          }
           // Who may be told about it, but nothing of what it said.
-          markers.set(i, { _creator: m.meta._creator ?? null, _readers: m.readers === null ? null : [...m.readers].sort(pyCmp),
-            _labels: m.labels.filter((label) => label === "secret"),
-            _marks: body.allow_reingest ? marks.filter((x) => x !== mark) : [...marks.filter((x) => x !== mark), mark] });
+          const own = { mark, creator: m.meta._creator ?? null, readers: m.readers === null ? null : [...m.readers].sort(pyCmp),
+            labels: m.labels.filter((label) => label === "secret") };
+          const same = pyDumps(own, { sortKeys: true });
+          const marks = this.marks(this.tombstones.get(i)).filter((x) => pyDumps(x, { sortKeys: true }) !== same &&
+            !(body.allow_reingest && x.mark === mark && this.mayKnow(x, pr)));
+          if (!body.allow_reingest) marks.push(own);
+          else if (!marks.some((x) => x.mark === mark)) this.unblock(`${t}\0${key}`, i);
+          markers.set(i, { _creator: own.creator, _marks: marks });
         }
       }
       E.applyForget(affected, mode, pr, body.reason ?? "");
@@ -1346,11 +1383,12 @@ export class Service {
         this.feedbackLog = this.feedbackLog.filter((f) => !gone.has(f.target));
       }
       for (const i of affected) {
+        this.log(`forget:${mode}`, i, pr, { reason: String(body.reason ?? "") });
         if (mode === "purge") {
-          this.tombstones.set(i, { id: this.out(t, i), _iid: i, tenant: t, at: isoformat(nowMicros()), ...markers.get(i) });
+          this.tombstones.set(i, { id: this.out(t, i), _iid: i, tenant: t, at: isoformat(nowMicros()), ...markers.get(i),
+            _until: this.changeCount.get(t) });
           this.jTomb.add(i);
         }
-        this.log(`forget:${mode}`, i, pr, { reason: String(body.reason ?? "") });
       }
       if (mode === "purge") { // a purged record takes its edges with it (a re-used id must not inherit them)
         const gone = new Set(affected);
@@ -1601,11 +1639,17 @@ export class Service {
       const out: Json[] = [];
       for (const row of rows) {
         const m = this.engine.mem.get(row._iid);
-        if (!auditor && (!m || !this.canRead(m, pr))) continue;
+        if (!auditor && (!m || !this.canRead(m, pr) || this.beforePurge(row))) continue;
         out.push(stripUnderscore(row));
       }
       return env({ changes: out, cursor: Math.min(total, c + l) });
     });
+  }
+
+  /** The change belongs to a purged record, even if its id is in use again. Older stores did not record where the purge was. */
+  private beforePurge(row: Json): boolean {
+    const until = this.tombstones.get(row._iid)?._until;
+    return until === undefined ? row.op === "forget:purge" : row.cursor <= until;
   }
 
   async auditLog(pr: Principal): Promise<Json> {
@@ -1694,6 +1738,7 @@ export class Service {
       for (const m of mems) {
         if (E.mem.has(m.id)) continue;
         delete m.meta._review; // only this service may create local undo state
+        delete m.meta._block;
         E.wseq = Math.max(E.wseq, (m.meta._wseq as number | undefined) ?? 0);
         const got = E.remember(m, new Principal((m.meta._creator as string) ?? "system", [], t), true, false);
         if (got.length && got[0] === m.id) {
@@ -1721,7 +1766,7 @@ export class Service {
           if (!idMap.has(x.id)) idMap.set(x.id, remapId(t, x.id));
           iid = idMap.get(x.id)!;
         }
-        this.tombstones.set(iid, { ...this.tombstones.get(iid), ...x, _iid: iid, tenant: t }); // keeps our own markers
+        this.tombstones.set(iid, { ...this.tombstones.get(iid), ...stripUnderscore(x), _iid: iid, tenant: t }); // keeps our own markers
         this.jTomb.add(iid);
       }
       E.touch(t);

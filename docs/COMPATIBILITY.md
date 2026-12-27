@@ -72,4 +72,5 @@ it doesn't know. Changing that name counts as a major version.
 
 **Changed since 2.0.0:** a purge now leaves a marker that stops the same text from coming back. The marks for retracted and purged
 text are now keyed instead of plain hashes. An earlier 2.0 build still opens the store, but it can't read the keyed marks, so after
-a rollback it no longer blocks that text.
+a rollback it no longer blocks that text. When a purged id is used again by someone else, each owner's block, change feed and derived
+records stay separate.
