@@ -159,13 +159,13 @@ Do these on the same day, because a new npm trusted publisher expires if it is n
 1. Make sure `main` is green, including the committed `bun.lock`.
 2. New package names only (the first release of each `@technodotventures/smartware-*` name): the name has to exist
    before a trusted publisher can be attached. From a clean checkout, logged in with your own npm account, run
-   `bunx --ignore-scripts npm@12.2.3 stage publish <tarball> --access public` once per new package. This claims the name with a public
+   `bunx --ignore-scripts npm@12.2.3 stage publish <tarball> --tag next --access public --ignore-scripts` once per new package. This claims the name with a public
    `0.0.0-stage` placeholder. Then reject that locally built staged version (`bunx --ignore-scripts npm@12.2.3 stage list`, then reject it on
    npmjs.com under Staged Packages) so the real one comes from CI with provenance.
 3. For each package on npmjs.com, Settings > Trusted publishing: organisation `technodotventures`, repository
    `smartware`, workflow `release.yml`, environment `release`. Leave "Allow npm publish" and "Allow npm dist-tag"
    unticked.
 4. Push the tag (`git tag v2.0.0 && git push origin v2.0.0`) and approve the `release` environment in GitHub Actions.
-5. On npmjs.com, open each package's Staged Packages tab, check the version and provenance, and approve it with your
+5. On npmjs.com, open each package's Staged Packages tab, check the version, `next` tag and provenance, and approve it with your
    key (or `bunx --ignore-scripts npm@12.2.3 stage approve <stage-id>`).
 6. Compare `bun pm view smartware@2.0.0 dist.integrity` with `INTEGRITY` in the workflow artefact.

@@ -59,8 +59,8 @@ Results and their order are the same unless a caller sends `min_coverage`.
 
 ## Releasing and rolling back
 
-1. Publish a new major version under the npm tag `next`, not `latest`, so nothing upgrades by surprise.
-   *(The release workflow stages without a tag, which means `latest`. Fix that before the 2.0 release.)*
+1. The release workflow stages all packages under the npm tag `next`. Keep `latest` on the previous
+   stable release until consumers can migrate safely.
 2. Consumers pin an exact version, and run their own tests against the new one before moving.
 3. Back up the store before upgrading: `smartware backup --store <store> --out <file>`.
 4. To roll back, stop the server, start the previous version and check `/readyz`. If the store won't open, restore the backup.
