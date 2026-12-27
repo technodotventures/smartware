@@ -4,7 +4,7 @@
 // Transports call Service methods with a principal resolved from credentials, never from request bodies.
 // Every response carries request_id and degraded[]. Client-supplied ids are unique per tenant (M02): they are
 // stored as `<id>~<tenant>` and every response shows the client's own id.
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { bundleMemory, ENGINE_ID, parseBundle } from "./bundle.js";
 import { aliasesOf, Engine, newJournal } from "./engine.js";
 import type { Encoder } from "./encoders.js";
@@ -128,7 +128,7 @@ export class Service {
   changeCount = new Map<string, number>();
   private loaded = new Set<string>();
   private nextReviewExpiry = new Map<string, Micros>();
-  private indexRepairs = new Map<string, { claims: Set<string>; hashes: Set<string> }>();
+  private indexRepairs = new Map<string, { claims: Set<string>; hashes: Set<string>; blocked: Set<string> }>();
   private lock = new Mutex();
   // per-verb persistence journal (service side; the engine keeps its own)
   private jIdem = new Set<string>();
@@ -138,6 +138,7 @@ export class Service {
   private jBlocked = new Set<string>();
   private jChanges: ChangeEntry[] = [];
   private jFeedback: Json[] = [];
+  private jFeedbackDel: string[] = [];
   private jEdgeDel = new Set<string>();
   private initP: Promise<void> | null = null;
   /** Lease epochs of the tenants this process holds (shared stores only). */
@@ -315,7 +316,7 @@ export class Service {
       if (m.expires_at !== null) E.hasExpiry = true;
     }
     // Records are authoritative. Repair stale secondary keys on this tenant's next fenced write.
-    const repairs = { claims: new Set<string>(), hashes: new Set<string>() };
+    const repairs = { claims: new Set<string>(), hashes: new Set<string>(), blocked: new Set<string>() };
     for (const c of rows.claims) {
       const claim = E.mem.get(c.iid)?.claim;
       const stored = t + "\0" + c.key;
@@ -334,14 +335,17 @@ export class Service {
       if (key !== d.hkey) repairs.hashes.add(d.hkey).add(key);
       E.loadHash(key, d.iid);
     }
-    if (repairs.claims.size || repairs.hashes.size) this.indexRepairs.set(t, repairs);
     for (const x of rows.idem) this.keys.set(`${t}\0${x.principal}\0${x.key}`, JSON.parse(x.ids));
     for (const b of rows.blocked) {
-      const k = `${t}\0${b.chash}`;
+      // Older stores kept a plain hash, which can be guessed from the file alone. Key it, and replace the row on the next write.
+      const legacy = !b.chash.startsWith("k:");
+      const k = `${t}\0${legacy ? this.keyed(b.chash) : b.chash}`;
+      if (legacy) repairs.blocked.add(k).add(`${t}\0${b.chash}`);
       let a = this.blocked.get(k);
       if (!a) this.blocked.set(k, (a = []));
       a.push(b.iid);
     }
+    if (repairs.claims.size || repairs.hashes.size || repairs.blocked.size) this.indexRepairs.set(t, repairs);
     for (const e of rows.edges) this.edgesMap.set(e.id, JSON.parse(e.body));
     for (const x of rows.tombstones) this.tombstones.set(x.iid, JSON.parse(x.body));
     for (const j of rows.jobs) this.jobs.set(j.id, JSON.parse(j.body));
@@ -372,7 +376,7 @@ export class Service {
   private clearJournal() {
     this.engine.journal = newJournal();
     this.jIdem.clear(); this.jJobs.clear(); this.jEdges.clear(); this.jTomb.clear(); this.jBlocked.clear(); this.jEdgeDel.clear();
-    this.jChanges = []; this.jFeedback = [];
+    this.jChanges = []; this.jFeedback = []; this.jFeedbackDel = [];
   }
 
   private trackReviewExpiry(m: Memory) {
@@ -410,6 +414,7 @@ export class Service {
     d.edgesDel = [...this.jEdgeDel];
     // A purge removes embeddings from previous encoders too, in the same transaction as the record.
     d.vectorsDel = [...J.forgottenTexts].map((text) => createHash("sha256").update(text).digest("hex"));
+    d.feedbackDel = this.jFeedbackDel.map((iid) => ({ tenant, iid }));
     if (this.store.leases) { // fence: the write commits only while this process still holds every tenant it touches
       const ts = new Set<string>([tenant, ...J.tenants]);
       for (const i of J.mem) { const m = E.mem.get(i); if (m) ts.add(m.tenant); }
@@ -429,6 +434,7 @@ export class Service {
     const repairs = this.indexRepairs.get(tenant);
     if (repairs) {
       for (const k of repairs.claims) J.claims.add(k);
+      for (const k of repairs.blocked) this.jBlocked.add(k);
       for (const h of repairs.hashes) {
         const id = E.hash.get(h);
         if (id === undefined) J.dedupDel.add(h);
@@ -508,7 +514,7 @@ export class Service {
     const E = this.engine, J = E.journal;
     const dirty = J.mem.size + J.deleted.size + J.claims.size + J.dedupAdd.size + J.dedupDel.size + J.tenants.size +
       this.jIdem.size + this.jJobs.size + this.jEdges.size + this.jTomb.size + this.jBlocked.size +
-      this.jChanges.length + this.jFeedback.length + this.jEdgeDel.size > 0;
+      this.jChanges.length + this.jFeedback.length + this.jFeedbackDel.length + this.jEdgeDel.size > 0;
     const touched = new Set<string>([tenant, ...J.tenants]);
     for (const i of J.mem) { const m = E.mem.get(i); if (m) touched.add(m.tenant); }
     this.clearJournal();
@@ -584,6 +590,46 @@ export class Service {
       if (!feed) this.changeFeed.set(tenant, (feed = []));
       feed.push(c);
     }
+  }
+
+  /** A content hash under this store's own secret. Whoever only sees the hash cannot test a guess against it; whoever
+   * holds the whole store file can, because the secret is in it. */
+  private keyed(hash: string): string {
+    return "k:" + createHmac("sha256", this.engine.secret).update(`blocked|${hash}`).digest("hex").slice(0, 32);
+  }
+  private blockKey(m: Memory): string {
+    return `${m.tenant}\0${this.keyed(contentHash(m))}`;
+  }
+  /** The same, over a form no other thread, actor and content can share. */
+  private purgeMark(m: Memory): string {
+    return this.keyed(pyDumps([m.tenant, m.thread, m.actor, m.content]));
+  }
+
+  /** Purge markers for this content that this caller may know about: it wrote the record or could have read it. */
+  private purgeMarkers(m: Memory, pr: Principal): Json[] {
+    const mark = this.purgeMark(m);
+    return (this.blocked.get(this.blockKey(m)) ?? []).map((id) => this.tombstones.get(id))
+      .filter((x): x is Json => x !== undefined && (x._marks ?? []).includes(mark) && this.mayKnow(x, pr));
+  }
+  private mayKnow(tombstone: Json, pr: Principal): boolean {
+    if (tombstone._creator === pr.id) return true;
+    const { tenant, _readers: readers, _labels: labels } = tombstone;
+    return this.canRead(makeMemory({ content: "", tenant, readers, labels }), pr, ["secret"]);
+  }
+
+  /** The owner put purged content back on purpose, so it is no longer unwanted. */
+  private liftMarkers(m: Memory, pr: Principal) {
+    const mark = this.purgeMark(m), key = this.blockKey(m);
+    for (const x of this.purgeMarkers(m, pr)) {
+      this.tombstones.set(x._iid, { ...x, _marks: x._marks.filter((y: string) => y !== mark) });
+      this.jTomb.add(x._iid);
+      this.unblock(key, x._iid);
+    }
+  }
+  private unblock(key: string, id: string) {
+    const rest = (this.blocked.get(key) ?? []).filter((x) => x !== id);
+    if (rest.length) this.blocked.set(key, rest); else this.blocked.delete(key);
+    this.jBlocked.add(key);
   }
 
   canRead(m: Memory, pr: Principal, labels: readonly string[] = []): boolean {
@@ -792,11 +838,19 @@ export class Service {
       const m = mems[idx]!;
       if (!body.allow_reingest) {
         // blocked only if the writer could read the retracted record: never reveals others' content
-        for (const bid of this.blocked.get(`${t}\0${contentHash(m)}`) ?? []) {
+        for (const bid of this.blocked.get(this.blockKey(m)) ?? []) {
           const bm = E.mem.get(bid);
-          if (bm && bm.thread === m.thread && bm.actor === m.actor && (this.canRead(bm, pr, ["secret"]) || bm.meta._creator === pr.id)) {
+          if (bm && bm.status === "retracted" && bm.thread === m.thread && bm.actor === m.actor && (this.canRead(bm, pr, ["secret"]) || bm.meta._creator === pr.id)) {
             throw new SmartwareError("forbidden", "content was retracted; re-ingest blocked");
           }
+        }
+        // A purge leaves a marker, so a late retry or sync cannot bring the text back. An upsert under the purged
+        // record's own id is how a host restores it on purpose, and stays allowed.
+        const own = mode === "upsert";
+        const purged = this.tombstones.get(m.id);
+        if ((!own && !E.mem.has(m.id) && purged?._marks?.length && this.mayKnow(purged, pr)) ||
+          this.purgeMarkers(m, pr).some((x) => !(own && x._iid === m.id))) {
+          throw new SmartwareError("forbidden", "content was purged; re-ingest blocked (set allow_reingest to restore it)");
         }
       }
       const existing = E.mem.get(m.id);
@@ -844,6 +898,10 @@ export class Service {
         m.meta._creator = existing.meta._creator ?? pr.id;
         for (const k of ["_supersedable_by", "_wseq"]) if (k in existing.meta) m.meta[k] = existing.meta[k];
         E.dropHashes(m.id);
+        const kept = new Set(E.textsFor(m));
+        const replaced = E.textsFor(existing).filter((text) => !kept.has(text));
+        this.enc.forgetTexts?.(replaced);
+        for (const text of replaced) E.journal.forgottenTexts.add(text);
         stale = E.unchain(new Set([m.id])); // the new version may state another claim, or none
         E.mem.delete(m.id);
         E.removeOrder(m.id, existing.tenant);
@@ -863,6 +921,7 @@ export class Service {
         this.trackReviewExpiry(m);
       }
       out.push(...ids);
+      this.liftMarkers(m, pr);
       this.log("remember", ids[0]!, pr);
     }
     if (key !== undefined) {
@@ -1233,7 +1292,7 @@ export class Service {
     const mode = enumValue(body.mode === undefined ? "retract" : body.mode, ["retract", "redact", "purge"], "mode");
     const cascade = body.cascade ?? true;
     const list = strings(body.ids, "ids");
-    return this.verb(pr, !body.dry_run, () => {
+    const result = await this.verb(pr, !body.dry_run, () => {
       const t = pr.tenant;
       const E = this.engine;
       const ids: string[] = [];
@@ -1259,17 +1318,36 @@ export class Service {
         for (const i of affected) {
           const m = E.mem.get(i);
           if (!m) continue;
-          const k = `${m.tenant}\0${contentHash(m)}`;
+          const k = this.blockKey(m);
           let a = this.blocked.get(k);
           if (!a) this.blocked.set(k, (a = []));
-          a.push(i);
+          if (!a.includes(i)) a.push(i);
           this.jBlocked.add(k);
         }
       }
+      const markers = new Map<string, Json>();
+      if (mode === "purge") {
+        for (const i of affected) {
+          const m = E.mem.get(i);
+          if (!m) continue;
+          const marks: string[] = this.tombstones.get(i)?._marks ?? [];
+          const mark = this.purgeMark(m);
+          if (body.allow_reingest) this.unblock(this.blockKey(m), i);
+          // Who may be told about it, but nothing of what it said.
+          markers.set(i, { _creator: m.meta._creator ?? null, _readers: m.readers === null ? null : [...m.readers].sort(pyCmp),
+            _labels: m.labels.filter((label) => label === "secret"),
+            _marks: body.allow_reingest ? marks.filter((x) => x !== mark) : [...marks.filter((x) => x !== mark), mark] });
+        }
+      }
       E.applyForget(affected, mode, pr, body.reason ?? "");
+      if (mode !== "retract") {
+        const gone = new Set(affected);
+        this.jFeedbackDel.push(...affected);
+        this.feedbackLog = this.feedbackLog.filter((f) => !gone.has(f.target));
+      }
       for (const i of affected) {
         if (mode === "purge") {
-          this.tombstones.set(i, { id: this.out(t, i), _iid: i, tenant: t, at: isoformat(nowMicros()) });
+          this.tombstones.set(i, { id: this.out(t, i), _iid: i, tenant: t, at: isoformat(nowMicros()), ...markers.get(i) });
           this.jTomb.add(i);
         }
         this.log(`forget:${mode}`, i, pr, { reason: String(body.reason ?? "") });
@@ -1282,6 +1360,13 @@ export class Service {
       }
       return env({ dry_run: false, affected: visible });
     });
+    if (!body.dry_run && mode !== "retract" && this.store && !(await this.eraseStore())) result.degraded.push("erasure");
+    return result;
+  }
+
+  /** The delete is already committed, so a failure here is reported, never thrown. */
+  private async eraseStore(): Promise<boolean> {
+    try { return await this.store!.erase(); } catch { return false; }
   }
 
   // ------------------------------------------------------------ feedback / approval
@@ -1636,7 +1721,7 @@ export class Service {
           if (!idMap.has(x.id)) idMap.set(x.id, remapId(t, x.id));
           iid = idMap.get(x.id)!;
         }
-        this.tombstones.set(iid, { ...x, _iid: iid, tenant: t });
+        this.tombstones.set(iid, { ...this.tombstones.get(iid), ...x, _iid: iid, tenant: t }); // keeps our own markers
         this.jTomb.add(iid);
       }
       E.touch(t);

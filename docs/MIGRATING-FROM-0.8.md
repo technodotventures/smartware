@@ -3,7 +3,7 @@
 2.0 is a new engine, not an upgrade of 0.8. The API, the data folder and the ideas behind them all changed, and **there is
 no importer yet**. An app that runs 0.8 inside its own process should stay on it until the steps below are done.
 
-`tests/consumers/local.test.js` lists 27 things a local app needs. 2.0 does 18 today. The other 9 are marked as gaps, run on
+`tests/consumers/local.test.js` lists 27 things a local app needs. 2.0 does 20 today. The other 7 are marked as gaps, run on
 every build, and are reported until they pass.
 
 ## What replaces what
@@ -31,9 +31,7 @@ those calls to 0.8's public API first, or drop them.
 | Import a 0.8 store | Nothing reads it | Build it here, as `import-from smartware-0.8` |
 | Extract facts without a model | `reflect` only writes summaries | Decide whether the app or the engine owns this |
 | Return nothing when nothing matches | Works only if the caller sends `min_coverage` | The app sends it; 0.3 is a fair start for English. Notes not written in a-z always score 0, so a threshold hides them |
-| Erase text from disk | `purge` removes the record, but its text stays in the write-ahead log and in freed parts of the file | Turn on `secure_delete`, then checkpoint and truncate the log after a purge |
-| Keep purged content from coming back | `retract` blocks the same content; `purge` leaves no marker, so a retry can save it again | Keep a marker without the text, and still allow a deliberate restore |
-| Find notes not written in a-z | Cyrillic, Arabic, Hindi, Chinese and Japanese match nothing, and accented words are split | Change the shared tokeniser. The loop can't: that file is frozen, because the benchmark uses it |
+| Find notes not written in a-z | Cyrillic, Arabic, Hindi, Chinese and Japanese match nothing, and accented words are split | Change the shared tokeniser: [proposal](../.loopy/proposals/words-in-other-languages.md) |
 | Undo a forget | Save it again with `allow_reingest`, which starts a new history | Add it here, or let the app keep an undo window |
 | Find a record by its source | No filter for it | The app derives the record id from the source |
 | List every open conflict | Read one record at a time | Add a list call here |
@@ -51,7 +49,7 @@ A 0.8 data folder holds `evidence/` (the original record, as JSON lines), `opera
 3. Bring claims over as `fact` or `preference` records with their validity dates, linked to their evidence by `derived_from`.
    Keep superseded ones as history.
 4. Apply forgets, redactions and erasures **last**, then prove that none of that text is anywhere in the new store.
-   Better still, never write it: 2.0 doesn't yet clear purged text from disk.
+   Better still, never write it.
 5. Turn each scope and grant into `readers` and `writers`. If one can't be mapped, make the record readable by the owner only.
 6. Give every record an id made from its old id, so a second run writes nothing new.
 7. Write a report: how many were read, written, skipped and why.

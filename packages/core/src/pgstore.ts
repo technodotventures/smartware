@@ -5,7 +5,7 @@
 import { randomBytes } from "node:crypto";
 import { hostname } from "node:os";
 import { parsePgUrl, PgPool, redactPgUrl, type PgQuery, type PgRow } from "./pg.js";
-import type { Lease, Store, StoreDelta, TenantLeases, TenantRows } from "./store.js";
+import { targetText, type Lease, type Store, type StoreDelta, type TenantLeases, type TenantRows } from "./store.js";
 
 export const PG_SCHEMA = "smartware-pg-1";
 
@@ -174,6 +174,7 @@ export class PgStore implements Store {
     }
     for (const id of d.edgesDel) add(`DELETE FROM ${this.t("edges")} WHERE id = $1`, [id]);
     for (const hash of d.vectorsDel) add(`DELETE FROM ${this.t("vectors")} WHERE text_sha = $1`, [hash]);
+    for (const f of d.feedbackDel) add(`DELETE FROM ${this.t("feedback")} WHERE tenant = $1 AND strpos(body, $2) > 0`, [f.tenant, targetText(f.iid)]);
     for (const i of d.deleted) add(`DELETE FROM ${this.t("memories")} WHERE iid = $1`, [i]);
     for (const m of d.memories) {
       add(`INSERT INTO ${this.t("memories")} VALUES ($1, $2, $3, $4) ON CONFLICT (iid) DO UPDATE SET tenant = EXCLUDED.tenant, ord = EXCLUDED.ord, record = EXCLUDED.record`,
@@ -211,6 +212,35 @@ export class PgStore implements Store {
       else if (!(e as any)?.fields) (e as any).unavailable = true; // the connection failed, not the statement: retryable
       throw e;
     }
+  }
+
+  /** Postgres keeps deleted rows in its table files. A plain VACUUM frees the space but does not clear it, and
+   * rewriting a table locks it, so that is left to the operator: see scrub(). */
+  async erase(): Promise<boolean> {
+    return false;
+  }
+
+  /** Rewrite every table that can hold content, one at a time. Each is locked while it is rewritten, and needs free
+   * space of its own size. The server's write-ahead log, replicas and backups are out of reach from here.
+   * Postgres keeps a deleted row while any older transaction is open, even through a rewrite, and only says so in a
+   * notice. So this reads the notice, tries again for a while, and returns false unless every table came out clean. */
+  async scrub(): Promise<boolean> {
+    await this.init();
+    let all = true;
+    for (const name of ["memories", "claims", "dedup", "blocked", "edges", "jobs", "feedback", "vectors", "tombstones", "changes", "audit"]) {
+      let clean = false;
+      for (let attempt = 0; attempt < 6 && !clean; attempt++) {
+        if (attempt) await new Promise((resolve) => setTimeout(resolve, 1000));
+        clean = await this.pool.with(async (c) => {
+          let detail = "";
+          c.onNotice = (fields) => { detail += `${fields.D ?? ""}\n`; };
+          try { await c.query(`VACUUM (FULL, VERBOSE) ${this.t(name)}`, []); } finally { c.onNotice = null; }
+          return /^0 dead row versions cannot be removed yet/m.test(detail); // anything else, or another language, is not proof
+        });
+      }
+      all &&= clean;
+    }
+    return all;
   }
 
   async changes(t: string, cursor: number, limit: number): Promise<PgRow[]> {

@@ -68,10 +68,12 @@ def connect(path: str) -> sqlite3.Connection:
         os.chmod(path, 0o600)  # every tenant's memories and the snapshot secret: owner-only
     con.execute("PRAGMA journal_mode=WAL")
     con.execute("PRAGMA synchronous=NORMAL")
+    con.execute("PRAGMA secure_delete=ON")  # zero deleted content in the file, not only unlink it
     con.executescript(DDL)
     row = con.execute("SELECT value FROM smartware_meta WHERE key='schema'").fetchone()
     if row is None:
         con.execute("INSERT INTO smartware_meta VALUES ('schema', ?)", (SCHEMA,))
+        con.execute("INSERT INTO smartware_meta VALUES ('erases', '1')")
         con.commit()
     elif row[0] != SCHEMA:
         raise ValueError(f"{path}: store schema {row[0]!r}, this engine reads {SCHEMA!r}")
@@ -127,6 +129,11 @@ def save(svc, path: str):
             ts = set(eng.tmut) | set(eng.tcount)
             con.executemany("INSERT INTO counters VALUES (?, ?, ?)",
                             [(t, int(eng.tmut[t]), int(eng.tcount[t])) for t in sorted(ts)])
+        if con.execute("SELECT 1 FROM smartware_meta WHERE key='erases'").fetchone() is None:
+            con.execute("VACUUM")  # written before deletes were zeroed: its free space can hold old copies
+            con.execute("INSERT INTO smartware_meta VALUES ('erases', '1')")
+            con.commit()
+        con.execute("PRAGMA wal_checkpoint(TRUNCATE)")  # the log still holds what this save replaced
     finally:
         con.close()
 
@@ -166,7 +173,7 @@ def load(svc, path: str):
         svc._keys = {(t, p, k): json.loads(ids) for t, p, k, ids in con.execute("SELECT * FROM idem")}
         svc._blocked = defaultdict(list)
         for t, h, _, i in con.execute("SELECT * FROM blocked ORDER BY tenant, chash, pos"):
-            svc._blocked[(t, h)].append(i)
+            svc._blocked[(t, h if h.startswith("k:") else svc._keyed(h))].append(i)  # older stores kept a plain hash
         svc._edges = {e: json.loads(b) for e, _, b in con.execute("SELECT * FROM edges")}
         svc._tombstones = {i: json.loads(b) for i, _, b in con.execute("SELECT * FROM tombstones")}
         svc._changes = defaultdict(list)

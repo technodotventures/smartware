@@ -126,6 +126,11 @@ test("hosted: a purge removes a memory everywhere at once, survives a restart, a
 
   await save(server, tenant, record("m1", "The alarm code for the Porto studio changed in March"));
   assert.ok((await recall(server, reader, question)).ids.includes("m1"), "a memory restored in the host app comes back");
+  // Pinning a restored memory sends the same text again as an update.
+  await save(server, tenant, record("m1", "The alarm code for the Porto studio changed in March", { load: "always" }), 1);
+  assert.equal((await purge(server, tenant, ["m1"])).status, 200);
+  assert.equal((await upsert(server, tenant, record("m1", "The alarm code for the Porto studio changed in March"), 2)).status, 409,
+    "a late update of a purged memory must not bring it back");
 });
 
 test("hosted: list pages through a tenant and a whole tenant can be erased", async (context) => {

@@ -170,6 +170,23 @@ const meets = {
     await importBundle(home.svc, TENANT, readBundleFiles(copy));
     assert.equal((await home.svc.export(OWNER))["memories.jsonl"], before);
   },
+  "purged text is gone from the files on disk, while the app runs and after it closes": async (home) => {
+    const id = await home.save(note("The safe word is zanzibarquux"));
+    await home.svc.forget({ ids: [id], mode: "purge" }, OWNER);
+    const clean = () => { for (const file of readdirSync(home.dir)) assert.ok(!readFileSync(join(home.dir, file)).includes("zanzibarquux"), file); };
+    clean();
+    await home.reopen();
+    clean();
+  },
+  "a retry or sync cannot bring back what the owner purged, but the owner can": async (home) => {
+    const memory = note("Ada's old address is 4 Elm Row");
+    await home.svc.forget({ ids: [await home.save(memory)], mode: "purge" }, OWNER);
+    await refuses(home.save(memory), "forbidden");
+    await home.reopen();
+    await refuses(home.save(memory), "forbidden");
+    const id = await home.save(memory, OWNER, { allow_reingest: true });
+    assert.ok((await home.ask("Ada's old address")).ids.includes(id));
+  },
 };
 
 const gaps = {
@@ -211,23 +228,6 @@ const gaps = {
       const b = await home.save(note("The deposit is 700", "personal", { kind: "fact" }));
       await home.svc.link({ type: "contradicts", from: b, to: a }, OWNER);
       assert.equal((await home.svc.conflicts({}, OWNER)).conflicts.length, 1);
-    },
-  },
-  "purged text is gone from the files on disk, even after the app closes": {
-    why: "purge removes the row, but SQLite leaves the text in the write-ahead log and in freed pages",
-    run: async (home) => {
-      const id = await home.save(note("The safe word is zanzibarquux"));
-      await home.svc.forget({ ids: [id], mode: "purge" }, OWNER);
-      await home.reopen();
-      for (const file of readdirSync(home.dir)) assert.ok(!readFileSync(join(home.dir, file)).includes("zanzibarquux"), file);
-    },
-  },
-  "a retry or sync cannot bring back what the owner purged": {
-    why: "retract leaves a marker that blocks the same content; purge leaves none",
-    run: async (home) => {
-      const memory = note("Ada's old address is 4 Elm Row");
-      await home.svc.forget({ ids: [await home.save(memory)], mode: "purge" }, OWNER);
-      await refuses(home.save(memory), "forbidden");
     },
   },
   "notes in any writing system can be found": {

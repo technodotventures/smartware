@@ -78,13 +78,18 @@ export async function importMcpMemory(svc: Service, pr: Principal, text: string,
   for (const e of entities) {
     const id = entityId(e.name), thread = `entity:${e.name}`;
     if (!(await svc.get([id], pr)).memories.length) {
-      await svc.remember({ memories: [
-        { id, kind: "entity", content: `${e.name} (${e.entityType})`, readers, thread,
-          meta: { name: e.name, entityType: e.entityType, via: "mcp-memory" } },
-        ...[...new Set<string>(e.observations)].map((content) => ({ kind: "observation", content, readers, thread, meta: { entity: e.name } })),
-      ] }, pr);
-      createdEntities++;
-      continue;
+      try {
+        await svc.remember({ memories: [
+          { id, kind: "entity", content: `${e.name} (${e.entityType})`, readers, thread,
+            meta: { name: e.name, entityType: e.entityType, via: "mcp-memory" } },
+          ...[...new Set<string>(e.observations)].map((content) => ({ kind: "observation", content, readers, thread, meta: { entity: e.name } })),
+        ] }, pr);
+        createdEntities++;
+        continue;
+      } catch (err) {
+        if (!(err instanceof SmartwareError && err.code === "forbidden")) throw err;
+        skipped.push({ entity: e.name, reason: "previously forgotten, or holds something that was" }); // add the rest one by one
+      }
     }
     if (!e.observations.length) continue;
     const have = new Set<string>();

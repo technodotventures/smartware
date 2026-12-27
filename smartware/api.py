@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import hmac
 import json
 import math
 import re
@@ -494,12 +495,20 @@ class Service:
         for raw, m in zip(raws, mems, strict=True):
             if not body.get("allow_reingest"):
                 # blocked only if the writer could read the retracted record: never reveals others' content
-                for bid in self._blocked.get((t, m.content_hash()), []):
+                for bid in self._blocked.get(self._block_key(m), []):
                     bm = self.engine.mem.get(bid)
-                    if bm is not None and bm.thread == m.thread and bm.actor == m.actor and (
+                    if bm is not None and bm.status == "retracted" and bm.thread == m.thread and bm.actor == m.actor and (
                             self._can_read(bm, principal, ("secret",)) or
                             bm.meta.get("_creator") == principal.id):
                         raise SmartwareError("forbidden", "content was retracted; re-ingest blocked")
+                # A purge leaves a marker, so a late retry or sync cannot bring the text back. An upsert under the
+                # purged record's own id is how a host restores it on purpose, and stays allowed.
+                own, purged = mode == "upsert", self._tombstones.get(m.id)
+                if (not own and m.id not in self.engine.mem and purged and purged.get("_marks")
+                        and self._may_know(purged, principal)) or any(
+                            not (own and x["_iid"] == m.id) for x in self._purge_markers(m, principal)):
+                    raise SmartwareError("forbidden",
+                                         "content was purged; re-ingest blocked (set allow_reingest to restore it)")
             existing = self.engine.mem.get(m.id)
             if existing is None and body.get("if_version") is not None:
                 raise SmartwareError("version_conflict", "record does not exist", current=0)
@@ -563,6 +572,7 @@ class Service:
                     self.engine.resolve_chain(k)
                 self.engine.reclose(t, [m.id])
             out += ids
+            self._lift_markers(m, principal)
             self._log("remember", ids[0], principal)
         if key is not None:
             self._keys[kk] = out
@@ -825,6 +835,45 @@ class Service:
         return sorted(out, key=lambda e: (str(e["from"]), str(e["to"]), str(e["type"])))
 
     # ------------------------------------------------------------ forget
+    def _keyed(self, content_hash: str) -> str:
+        """A content hash under this store's own secret. Whoever only sees the hash cannot test a guess against it;
+        whoever holds the whole store file can, because the secret is in it."""
+        return "k:" + hmac.new(self.engine._secret, f"blocked|{content_hash}".encode(), hashlib.sha256).hexdigest()[:32]
+
+    def _block_key(self, m: Memory) -> tuple[str, str]:
+        return m.tenant, self._keyed(m.content_hash())
+
+    def _purge_mark(self, m: Memory) -> str:
+        """The same, over a form no other thread, actor and content can share."""
+        return self._keyed(json.dumps([m.tenant, m.thread, m.actor, m.content]))
+
+    def _may_know(self, tombstone: dict, principal: Principal) -> bool:
+        if tombstone.get("_creator") == principal.id:
+            return True
+        readers = tombstone.get("_readers")
+        return self._can_read(Memory(content="", tenant=tombstone["tenant"], labels=list(tombstone.get("_labels", [])),
+                                     readers=None if readers is None else frozenset(readers)), principal, ("secret",))
+
+    def _purge_markers(self, m: Memory, principal: Principal) -> list[dict]:
+        """Purge markers for this content that this caller may know about: it wrote the record or could have read it."""
+        mark = self._purge_mark(m)
+        found = (self._tombstones.get(i) for i in self._blocked.get(self._block_key(m), []))
+        return [x for x in found if x and mark in x.get("_marks", []) and self._may_know(x, principal)]
+
+    def _lift_markers(self, m: Memory, principal: Principal) -> None:
+        """The owner put purged content back on purpose, so it is no longer unwanted."""
+        mark = self._purge_mark(m)
+        for x in self._purge_markers(m, principal):
+            self._tombstones[x["_iid"]] = {**x, "_marks": [y for y in x["_marks"] if y != mark]}
+            self._unblock(self._block_key(m), x["_iid"])
+
+    def _unblock(self, key: tuple[str, str], mem_id: str) -> None:
+        rest = [i for i in self._blocked.get(key, []) if i != mem_id]
+        if rest:
+            self._blocked[key] = rest
+        else:
+            self._blocked.pop(key, None)
+
     @_enveloped
     def forget(self, body: dict, principal: Principal, *, if_version: int | None = None) -> dict:
         _check_keys(body, _FORGET_KEYS, "forget")
@@ -854,11 +903,29 @@ class Service:
             for i in affected:
                 m = self.engine.mem.get(i)
                 if m is not None:
-                    self._blocked[(m.tenant, m.content_hash())].append(i)
+                    ids_blocked = self._blocked[self._block_key(m)]
+                    if i not in ids_blocked:
+                        ids_blocked.append(i)
+        markers = {}
+        for i in affected if mode == "purge" else ():
+            m = self.engine.mem.get(i)
+            if m is None:
+                continue
+            mark = self._purge_mark(m)
+            marks = [x for x in self._tombstones.get(i, {}).get("_marks", []) if x != mark]
+            if body.get("allow_reingest"):
+                self._unblock(self._block_key(m), i)
+            # Who may be told about it, but nothing of what it said.
+            markers[i] = {"_creator": m.meta.get("_creator"), "_readers": None if m.readers is None else sorted(m.readers),
+                          "_labels": [x for x in m.labels if x == "secret"],
+                          "_marks": marks if body.get("allow_reingest") else [*marks, mark]}
         self.engine.apply_forget(affected, mode, principal, body.get("reason", ""))
+        if mode != "retract":
+            self._feedback = [f for f in self._feedback if f.get("target") not in affected]
         for i in affected:
             if mode == "purge":
-                self._tombstones[i] = {"id": self._out(t, i), "_iid": i, "tenant": t, "at": _clock.now().isoformat()}
+                self._tombstones[i] = {"id": self._out(t, i), "_iid": i, "tenant": t, "at": _clock.now().isoformat(),
+                                       **markers.get(i, {})}
             self._log(f"forget:{mode}", i, principal, reason=str(body.get("reason", "")))
         if mode == "purge":  # a purged record takes its edges with it (a re-used id must not inherit them)
             gone = set(affected)
@@ -1212,7 +1279,7 @@ class Service:
             iid = conv(x["id"])
             if iid in self._tombstones and self._tombstones[iid].get("tenant") != t:
                 iid = id_map.setdefault(x["id"], _remap_id(t, x["id"]))
-            self._tombstones[iid] = dict(x, _iid=iid, tenant=t)
+            self._tombstones[iid] = {**self._tombstones.get(iid, {}), **x, "_iid": iid, "tenant": t}  # keeps our own markers
         self.engine.touch(t)
         return {"imported": n, "id_map": {k: self._out(t, v) for k, v in id_map.items()}}
 

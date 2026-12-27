@@ -45,7 +45,8 @@ The two numbers in step 2 are a proposal. TODO(human): confirm them.
 | Area | Rule |
 | --- | --- |
 | Update | An upsert of an existing id needs `if_version`. A stale one gets 409 `version_conflict`, with the current version in `error.details.current`. |
-| Purge | After a purge returns, the record is gone from get, list and recall, and stays gone after a restart. Purging it again is 404. This doesn't yet cover traces of the text in the database file. |
+| Purge | After a purge returns, the record is gone from get, list and recall, and stays gone after a restart. Purging it again is 404. On SQLite its text is also gone from the store's files, unless `degraded` lists `erasure`. [What a purge clears](OPERATIONS.md#what-a-purge-clears). |
+| Restore | An upsert under the purged id, without `if_version`, brings a record back, and it can then be edited as before. Any other write of the same text is 403 `forbidden` unless it sets `allow_reingest`. |
 | Save | With `wait: "indexed"`, a saved record can be recalled as soon as the call returns. |
 | Access | A caller never gets a record they can't read, and it never changes what they do get. |
 | Sign-in | Expired, unsigned, wrong-issuer and wrong-audience tokens get 401. Another tenant is 403. |
@@ -66,5 +67,9 @@ Results and their order are the same unless a caller sends `min_coverage`.
    Writes made after the backup are lost, so keep the time between upgrading and deciding short.
 5. If a published version is bad, move the npm tag back and publish a fixed version. Don't unpublish.
 
-Stores don't yet carry a format number, so an older version can't tell that a store is too new for it. Until they do, any
-change to the stored format counts as a major version.
+Each store carries a format name (`smartware-store-1` for SQLite, `smartware-pg-1` for Postgres), and an engine refuses to open one
+it doesn't know. Changing that name counts as a major version.
+
+**Changed since 2.0.0:** a purge now leaves a marker that stops the same text from coming back. The marks for retracted and purged
+text are now keyed instead of plain hashes. An earlier 2.0 build still opens the store, but it can't read the keyed marks, so after
+a rollback it no longer blocks that text.
