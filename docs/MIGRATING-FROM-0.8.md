@@ -30,7 +30,7 @@ those calls to 0.8's public API first, or drop them.
 | --- | --- | --- |
 | Import a 0.8 store | Nothing reads it | Build it here, as `import-from smartware-0.8` |
 | Extract facts without a model | `reflect` only writes summaries | Decide whether the app or the engine owns this |
-| Return nothing when nothing matches | Works only if the caller sends `min_coverage` | The app sends it; 0.3 is a fair start |
+| Return nothing when nothing matches | Works only if the caller sends `min_coverage` | The app sends it; 0.3 is a fair start for English. Notes not written in a-z always score 0, so a threshold hides them |
 | Erase text from disk | `purge` removes the record, but its text stays in the write-ahead log and in freed parts of the file | Turn on `secure_delete`, then checkpoint and truncate the log after a purge |
 | Keep purged content from coming back | `retract` blocks the same content; `purge` leaves no marker, so a retry can save it again | Keep a marker without the text, and still allow a deliberate restore |
 | Find notes not written in a-z | Cyrillic, Arabic, Hindi, Chinese and Japanese match nothing, and accented words are split | Change the shared tokeniser. The loop can't: that file is frozen, because the benchmark uses it |

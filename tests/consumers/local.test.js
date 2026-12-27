@@ -235,10 +235,11 @@ const gaps = {
     run: async (home) => {
       const pairs = [["Встреча с Анной в четверг", "Когда встреча с Анной"], ["موعد الطبيب يوم الثلاثاء", "متى موعد الطبيب"],
         ["歯医者の予約は火曜日です", "歯医者の予約はいつ"], ["牙医预约在星期二下午", "牙医预约是什么时候"], ["डॉक्टर की नियुक्ति मंगलवार को है", "डॉक्टर की नियुक्ति कब है"]];
-      for (const [content, question] of pairs) {
-        const id = await home.save(note(content));
-        assert.ok((await home.ask(question)).ids.includes(id), question);
-      }
+      const ids = [];
+      for (const [content] of pairs) ids.push(await home.save(note(content)));
+      // Enough other notes that a match has to be a real one, not whatever was left to return.
+      for (let i = 0; i < 40; i++) await home.save(note(`Shopping list ${i}: bread, milk and item ${i}`));
+      for (const [i, [, question]] of pairs.entries()) assert.equal((await home.ask(question)).ids[0], ids[i], question);
     },
   },
   "a store written by the 0.8 design can be imported": {

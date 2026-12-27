@@ -50,7 +50,7 @@ The two numbers in step 2 are a proposal. TODO(human): confirm them.
 | Access | A caller never gets a record they can't read, and it never changes what they do get. |
 | Sign-in | Expired, unsigned, wrong-issuer and wrong-audience tokens get 401. Another tenant is 403. |
 | Limits | Over the rate limit is 429 with `retry-after`. Wait that long and try again: a 429 is not a failed write. |
-| Coverage | Between 0 and 1, and higher means better evidence. `capabilities` names the method. Choose `min_coverage` by measuring, and measure again when the method changes. |
+| Coverage | Between 0 and 1, and higher means better evidence. `capabilities` names the method. Choose `min_coverage` by measuring, and measure again when the method changes. Questions not written in a-z score 0 today, so don't set a threshold for them. |
 
 **Changed since 2.0.0:** with the default ranker, `coverage` is now the rarity-weighted share of the question's words
 found in one record. Before, unrelated questions scored about as high as real ones, so `min_coverage` could not work.
