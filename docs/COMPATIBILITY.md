@@ -45,7 +45,7 @@ The two numbers in step 2 are a proposal. TODO(human): confirm them.
 | Area | Rule |
 | --- | --- |
 | Update | An upsert of an existing id needs `if_version`. A stale one gets 409 `version_conflict`, with the current version in `error.details.current`. |
-| Purge | After a purge returns, the record is gone from get, list and recall, and stays gone after a restart. Purging it again is 404. |
+| Purge | After a purge returns, the record is gone from get, list and recall, and stays gone after a restart. Purging it again is 404. This doesn't yet cover traces of the text in the database file. |
 | Save | With `wait: "indexed"`, a saved record can be recalled as soon as the call returns. |
 | Access | A caller never gets a record they can't read, and it never changes what they do get. |
 | Sign-in | Expired, unsigned, wrong-issuer and wrong-audience tokens get 401. Another tenant is 403. |

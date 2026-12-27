@@ -7,7 +7,7 @@
 //             hidden; when it starts to pass, the run says so and a person moves it to `meets`.
 // docs/MIGRATING-FROM-0.8.md explains each gap and the order to close them in.
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, statSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -211,6 +211,34 @@ const gaps = {
       const b = await home.save(note("The deposit is 700", "personal", { kind: "fact" }));
       await home.svc.link({ type: "contradicts", from: b, to: a }, OWNER);
       assert.equal((await home.svc.conflicts({}, OWNER)).conflicts.length, 1);
+    },
+  },
+  "purged text is gone from the files on disk, even after the app closes": {
+    why: "purge removes the row, but SQLite leaves the text in the write-ahead log and in freed pages",
+    run: async (home) => {
+      const id = await home.save(note("The safe word is zanzibarquux"));
+      await home.svc.forget({ ids: [id], mode: "purge" }, OWNER);
+      await home.reopen();
+      for (const file of readdirSync(home.dir)) assert.ok(!readFileSync(join(home.dir, file)).includes("zanzibarquux"), file);
+    },
+  },
+  "a retry or sync cannot bring back what the owner purged": {
+    why: "retract leaves a marker that blocks the same content; purge leaves none",
+    run: async (home) => {
+      const memory = note("Ada's old address is 4 Elm Row");
+      await home.svc.forget({ ids: [await home.save(memory)], mode: "purge" }, OWNER);
+      await refuses(home.save(memory), "forbidden");
+    },
+  },
+  "notes in any writing system can be found": {
+    why: "words are only read from a-z and 0-9, so Cyrillic, Arabic, Hindi, Chinese and Japanese notes match nothing",
+    run: async (home) => {
+      const pairs = [["Встреча с Анной в четверг", "Когда встреча с Анной"], ["موعد الطبيب يوم الثلاثاء", "متى موعد الطبيب"],
+        ["歯医者の予約は火曜日です", "歯医者の予約はいつ"], ["牙医预约在星期二下午", "牙医预约是什么时候"], ["डॉक्टर की नियुक्ति मंगलवार को है", "डॉक्टर की नियुक्ति कब है"]];
+      for (const [content, question] of pairs) {
+        const id = await home.save(note(content));
+        assert.ok((await home.ask(question)).ids.includes(id), question);
+      }
     },
   },
   "a store written by the 0.8 design can be imported": {
