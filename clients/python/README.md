@@ -128,7 +128,8 @@ step in the current server: the assertion is presented as the bearer token.
 
 A request is retried only when repeating it cannot write twice: reads, and writes that carry an idempotency key
 (your own, or one derived by `run()`). Retries happen on HTTP 429, 502, 503 and 504 and on network errors, up to
-`retries` times (default 3), with full-jitter exponential backoff that honours `Retry-After`. A write without a key
+`retries` times (default 3), with full-jitter exponential backoff. The client honours the gateway's `Retry-After`
+in seconds up to 30 seconds. For longer delays it raises the original error immediately. A write without a key
 is sent once; if the connection drops mid-write you get a `TransportError` saying it was not retried, and the write
 may or may not have been applied. `forget` carries no key in the protocol, so only a dry run is retried.
 

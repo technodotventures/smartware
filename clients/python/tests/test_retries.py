@@ -18,6 +18,7 @@ class _Stub:
     def __init__(self) -> None:
         self.counts: dict[str, int] = {}
         self.fail: dict[str, int] = {}
+        self.retry_after: str | None = None
         self.redirect = False
         self.invalid = False
         self.bodies: list[dict] = []
@@ -54,6 +55,8 @@ class _Stub:
                                     "request_id": "r"}, 200
                 data = b"[]" if stub.invalid else json.dumps(body).encode()
                 self.send_response(status)
+                if status == 503 and stub.retry_after:
+                    self.send_header("Retry-After", stub.retry_after)
                 self.send_header("content-type", "application/json")
                 self.send_header("content-length", str(len(data)))
                 self.end_headers()
@@ -136,6 +139,19 @@ class StubRetryTests(unittest.TestCase):
         self.assertEqual(self.stub.counts["recall"], 3)
         self.assertEqual(len(c.delays), 2)  # type: ignore[attr-defined]
         self.assertTrue(all(0 <= d <= 5 for d in c.delays))  # type: ignore[attr-defined]
+
+    def test_retry_after_respects_minimum_and_never_retries_early(self) -> None:
+        c = _client(self.stub.url)
+        self.stub.fail["recall"] = 1
+        self.stub.retry_after = "4"
+        c.recall("anything")
+        self.assertEqual(c.delays, [4])
+        self.stub.fail["recall"] = 1
+        self.stub.retry_after = "100"
+        with self.assertRaises(UnavailableError):
+            c.recall("anything")
+        self.assertEqual(c.delays, [4])
+        self.assertEqual(self.stub.counts["recall"], 3)
 
     def test_forget_is_not_retried_but_a_dry_run_is(self) -> None:
         c = _client(self.stub.url)

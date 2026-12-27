@@ -157,6 +157,19 @@ test("retries never repeat a non-idempotent write, and do retry reads and keyed 
   await assert.rejects(c3.recall("unkeyed write"), (e) => e.code === "rate_limited" && e.status === 429);
 });
 
+test("a Retry-After beyond the delay cap returns the original error without retrying early", async () => {
+  let attempts = 0;
+  const client = new SmartwareClient({
+    url: srv.url, token: srv.tokens.alice, tenant: "acme", maxRetryDelayMs: 1,
+    fetch: async () => {
+      attempts++;
+      return Response.json({ error: { code: "rate_limited", message: "wait" } }, { status: 429, headers: { "Retry-After": "100" } });
+    },
+  });
+  await assert.rejects(client.recall("query"), (e) => e.code === "rate_limited" && e.status === 429);
+  assert.equal(attempts, 1);
+});
+
 test("typed errors carry code, status and details", async () => {
   await assert.rejects(alice.remember({ content: "x", bogus: 1 }), (e) => e instanceof SmartwareError && e.code === "unsupported_parameter" && e.status === 400);
   await assert.rejects(alice.recall("x", { budgetTokens: 10 }), (e) => e.code === "budget_too_small");

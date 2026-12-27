@@ -131,14 +131,8 @@ class Transport:
                 u += "?" + urllib.parse.urlencode(q)
         return u
 
-    def _delay(self, attempt: int, retry_after: str | None) -> float:
-        d = self._rng() * min(self.backoff_cap, self.backoff_base * (2 ** attempt))
-        if retry_after:
-            try:
-                d = max(d, min(float(retry_after), 30.0))
-            except ValueError:
-                pass
-        return d
+    def _delay(self, attempt: int) -> float:
+        return self._rng() * min(self.backoff_cap, self.backoff_base * (2 ** attempt))
 
     def request(self, method: str, path: str, *, verb: str, body: Any = None, query: Mapping[str, Any] | None = None,
                 retry: bool = False) -> dict[str, Any]:
@@ -177,7 +171,7 @@ class Transport:
             rid = resp_headers.get("x-request-id")
             if failure is not None:
                 if retry and attempt < self.retries:
-                    d = self._delay(attempt, None)
+                    d = self._delay(attempt)
                     log.info("smartware %s: network error (%s), retry %d in %.2fs", verb, type(failure).__name__,
                              attempt + 1, d)
                     self._sleep(d)
@@ -187,11 +181,14 @@ class Transport:
                 raise TransportError("transport", f"{verb}: {type(failure).__name__}{note}") from None
             assert status is not None
             if status in RETRY_STATUSES and retry and attempt < self.retries:
-                d = self._delay(attempt, resp_headers.get("retry-after"))
-                log.info("smartware %s: HTTP %d, retry %d in %.2fs (request %s)", verb, status, attempt + 1, d, rid)
-                self._sleep(d)
-                attempt += 1
-                continue
+                retry_after = resp_headers.get("retry-after", "")
+                minimum = float(retry_after) if retry_after.isascii() and retry_after.isdigit() else 0.0
+                if minimum <= 30:
+                    d = max(minimum, self._delay(attempt))
+                    log.info("smartware %s: HTTP %d, retry %d in %.2fs (request %s)", verb, status, attempt + 1, d, rid)
+                    self._sleep(d)
+                    attempt += 1
+                    continue
             try:
                 parsed = json.loads(payload.decode("utf-8"))
             except (ValueError, RecursionError):

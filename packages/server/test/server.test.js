@@ -39,7 +39,7 @@ before(async () => {
   svc = new Service(enc, { params, store: new SqliteStore(join(dir, "smartware.db")) });
   const jwtv = new JwtVerifier({ issuer: ISS, audience: "http://127.0.0.1/mcp", jwks: join(dir, "jwks.json"), tenantClaim: "org" });
   gw = new Gateway(svc, new Authenticator(new KeyStore(keysPath), jwtv), {
-    host: "127.0.0.1", port: 0, rate: { rps: 1000, burst: 40 }, allowedOrigins: ["https://app.example.com"], maxBody: 200_000,
+    host: "127.0.0.1", port: 0, allowedOrigins: ["https://app.example.com"], maxBody: 200_000,
     mcp: { toolsets: ["safe"], defaultReaders: "self" },
   }, new Log("silent"));
   await gw.listen();
@@ -55,6 +55,25 @@ const call = async (method, path, token, body, headers = {}) => {
   let json; try { json = JSON.parse(text); } catch { json = text; }
   return { status: r.status, body: json, headers: r.headers };
 };
+
+test("rate limits apply per principal and tell slow clients when a token will be available", async () => {
+  const limited = new Gateway(svc, gw.auth, { ...gw.opt, rate: { rps: 0.01, burst: 1 } }, new Log("silent"));
+  await limited.listen();
+  try {
+    const who = token => fetch(limited.url + "/v1/whoami", { headers: { authorization: `Bearer ${token}` } });
+    const alice = await who(tokA);
+    assert.equal((await alice.json()).id, "alice");
+    const denied = await who(tokA);
+    assert.equal(denied.status, 429);
+    assert.equal((await denied.json()).error.code, "rate_limited");
+    const delay = Number(denied.headers.get("retry-after"));
+    assert.ok(delay > 90 && delay <= 100, `unexpected retry delay of ${delay}s`);
+    const bob = await who(tokB);
+    assert.equal((await bob.json()).id, "bob");
+  } finally {
+    await limited.close();
+  }
+});
 
 test("keys file stores only hashes", async () => {
   const raw = JSON.parse((await import("node:fs")).readFileSync(keysPath, "utf8"));

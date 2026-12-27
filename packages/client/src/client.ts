@@ -36,7 +36,7 @@ export interface ClientOptions {
   retries?: number;
   /** Base delay for jittered exponential backoff, in ms. Default 200. */
   retryDelayMs?: number;
-  /** Upper bound for one backoff delay, in ms. Default 5000. */
+  /** Upper bound for one backoff delay, in ms. Longer Retry-After values stop retries. Default 5000. */
   maxRetryDelayMs?: number;
   /** Per-request timeout in ms. Default 30000. */
   timeoutMs?: number;
@@ -209,9 +209,13 @@ export class SmartwareClient implements MemoryApi {
         const signal = o.signal ? AbortSignal.any([o.signal, timeout]) : timeout;
         res = await S.fetch(url, { method, headers, body: payload, signal, redirect: "manual" });
         if (RETRY_STATUSES.has(res.status) && o.retry && attempt < S.retries) {
-          await res.body?.cancel().catch(() => undefined);
-          await sleep(this.backoff(attempt, res.headers.get("retry-after")), o.signal);
-          continue;
+          const retryAfter = res.headers.get("retry-after");
+          const minimum = retryAfter && /^\d+$/.test(retryAfter) ? Number(retryAfter) * 1000 : 0;
+          if (minimum <= S.maxRetryDelayMs) {
+            await res.body?.cancel().catch(() => undefined);
+            await sleep(Math.max(minimum, this.backoff(attempt)), o.signal);
+            continue;
+          }
         }
         text = await res.text();
       } catch (e) {
@@ -234,12 +238,10 @@ export class SmartwareClient implements MemoryApi {
     }
   }
 
-  private backoff(attempt: number, retryAfter?: string | null): number {
+  private backoff(attempt: number): number {
     const S = this.shared;
     const cap = Math.min(S.maxRetryDelayMs, S.retryDelayMs * 2 ** attempt);
-    const jittered = Math.random() * cap; // full jitter
-    const ra = retryAfter && /^\d+$/.test(retryAfter) ? Math.min(S.maxRetryDelayMs, Number(retryAfter) * 1000) : 0;
-    return Math.max(jittered, ra);
+    return Math.random() * cap; // full jitter
   }
 
   // ------------------------------------------------------------ everyday verbs

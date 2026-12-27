@@ -63,13 +63,14 @@ class Bucket {
   tokens: number;
   at = performance.now();
   constructor(readonly rps: number, readonly burst: number) { this.tokens = burst; }
-  take(): boolean {
+  /** Consume a token and return zero, or the seconds until a token is available. */
+  takeOrRetryAfter(): number {
     const now = performance.now();
     this.tokens = Math.min(this.burst, this.tokens + ((now - this.at) / 1000) * this.rps);
     this.at = now;
-    if (this.tokens < 1) return false;
+    if (this.tokens < 1) return Math.ceil((1 - this.tokens) / this.rps);
     this.tokens -= 1;
-    return true;
+    return 0;
   }
 }
 
@@ -235,9 +236,9 @@ export class Gateway {
       { "www-authenticate": `Bearer resource_metadata="${this.resourceMetadataUrl()}", error="${e.wwwError}"` });
   }
 
-  private rateOk(pr: Principal): boolean {
+  private rateDelay(pr: Principal): number {
     const r = this.opt.rate;
-    if (!r) return true;
+    if (!r) return 0;
     const k = `${pr.tenant}\0${pr.id}`;
     let b = this.buckets.get(k);
     if (!b) {
@@ -251,7 +252,7 @@ export class Gateway {
       }
       this.buckets.set(k, (b = new Bucket(r.rps, r.burst)));
     }
-    return b.take();
+    return b.takeOrRetryAfter();
   }
 
   /** Failed authentication is limited per client address, so a caller without a key cannot hammer token checks. */
@@ -317,16 +318,21 @@ export class Gateway {
         if (e instanceof AuthError) {
           // failures are limited per address; a valid token is never refused because others behind the same
           // address failed
-          if (!this.authFailBucket(req).take()) {
+          const delay = this.authFailBucket(req).takeOrRetryAfter();
+          if (delay) {
             status = 429;
-            return this.send(res, 429, { error: { code: "rate_limited", message: "too many failed authentications", details: {} } }, { "retry-after": "5" });
+            return this.send(res, 429, { error: { code: "rate_limited", message: "too many failed authentications", details: {} } }, { "retry-after": String(Math.max(5, delay)) });
           }
           status = e.status;
           return this.authFail(res, e);
         }
         throw e;
       }
-      if (!this.rateOk(pr)) { status = 429; return this.send(res, 429, { error: { code: "rate_limited", message: "slow down", details: {} } }, { "retry-after": "1" }); }
+      const delay = this.rateDelay(pr);
+      if (delay) {
+        status = 429;
+        return this.send(res, 429, { error: { code: "rate_limited", message: "slow down", details: {} } }, { "retry-after": String(delay) });
+      }
       // several nodes on one shared store: each tenant is served by the node holding its lease
       if (this.svc.store?.leases && (parts[0] === "mcp" || (parts[0] === "v1" && parts.length >= 3))) {
         const r = await this.svc.route(pr.tenant);

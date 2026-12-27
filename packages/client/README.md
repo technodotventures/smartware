@@ -16,7 +16,8 @@ It is built so the safe thing is the easy thing:
 - **Nothing is swallowed.** Every failure is a typed `SmartwareError`. Any `degraded[]` on a response goes to `onDegraded`
   (by default a `console.warn` once per distinct value, never with memory content).
 - **Retries are safe.** 429, 502, 503, 504 and network errors are retried with jittered backoff, but only for reads and for
-  writes that carry an idempotency key. A plain write is never sent twice.
+  writes that carry an idempotency key. A plain write is never sent twice. If the gateway's `Retry-After` in
+  seconds exceeds `maxRetryDelayMs` after conversion (default 5 seconds), the client returns the original error.
 
 ## Setup
 
