@@ -642,7 +642,7 @@ export class Service {
         fitted_on: "public dev splits (LoCoMo-10 conv 0-2; LME-R dev split)",
       },
       score_scale: learned ? "probability-like 0..1 from the learned ranker" : "fused RRF normalised to top=1, times feature multipliers",
-      coverage_method: learned ? "top item's ranker probability" : "top score / feature ceiling",
+      coverage_method: learned ? "top item's ranker probability" : "rarity-weighted share of the question's words in one record, or its cosine",
       recall_parameters: [...RECALL_KEYS].filter((k) => !["queries", "cursor", "time"].includes(k)).sort(pyCmp),
       rejected_parameters: ["queries", "cursor", "time"],
       granularity: ["unit", "span", "thread", "auto"], tokenizer: this.tokenizer,

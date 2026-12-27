@@ -361,7 +361,7 @@ class Service:
                        "fitted_on": "public dev splits (LoCoMo-10 conv 0-2; LME-R dev split)"},
             "score_scale": "probability-like 0..1 from the learned ranker" if learned else
             "fused RRF normalised to top=1, times feature multipliers",
-            "coverage_method": "top item's ranker probability" if learned else "top score / feature ceiling",
+            "coverage_method": "top item's ranker probability" if learned else "rarity-weighted share of the question's words in one record, or its cosine",
             "recall_parameters": sorted(_RECALL_KEYS - {"queries", "cursor", "time"}),
             "rejected_parameters": ["queries", "cursor", "time"],
             "granularity": ["unit", "span", "thread", "auto"], "tokenizer": self.tokenizer,
