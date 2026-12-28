@@ -1,0 +1,2 @@
+Copied from technodotventures/loopy at 8732b6e6b1dea9b642acbd270d08c5b49cbdb641 (27 Dec 2026), unchanged.
+Frozen: only the approvers in loopy.yml change these, by copying a newer Loopy commit.
