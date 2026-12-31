@@ -104,6 +104,30 @@ evaluators:
     metric: lme_recall@2000
     direction: up
     tolerance: 0.5
+  # Guards: recall@B counts a snippeted turn in full. These two stop a packing change from
+  # raising recall while dropping the words a reader needs. E@1000 counts a turn only if the
+  # context carries at least half of its content words (results/METHODOLOGY.md).
+  - id: locomo-e1000
+    run: python3 .loopy/evaluators/recall.py --metric locomo:e_recall@1000
+    metric: locomo_e_recall@1000
+    direction: up
+    tolerance: 0.5
+  - id: lme-e1000
+    run: python3 .loopy/evaluators/recall.py --metric lme:e_recall@1000
+    metric: lme_e_recall@1000
+    direction: up
+    tolerance: 0.5
+  # Guards: answer-word recall, which the methodology treats as co-primary with recall@B.
+  - id: locomo-ans1000
+    run: python3 .loopy/evaluators/recall.py --metric locomo:ans@1000
+    metric: locomo_ans@1000
+    direction: up
+    tolerance: 0.5
+  - id: lme-ans1000
+    run: python3 .loopy/evaluators/recall.py --metric lme:ans@1000
+    metric: lme_ans@1000
+    direction: up
+    tolerance: 0.5
   # Guard: median recall latency on LME-dev, in ms (about 10 today). Generous, as CI timing is noisy.
   - id: latency
     run: python3 .loopy/evaluators/recall.py --metric lme:latency_p50_ms
