@@ -1,0 +1,11 @@
+{
+  "type": "signal",
+  "id": "sig-audit-lme-evidence-text-guard",
+  "source": "audit",
+  "kind": "research",
+  "title": "Snippets cost 6.8 points of evidence text on LME-dev, and no gate measures it",
+  "body": "Dev split only, 2026-12-28, same setup as sig-audit-lme-temporal-role-nomination.\n\nMEASURED: on LME-dev Smartware's recall@1000 is 84.3 but its evidence-text recall (E@1000: a turn counts only if the context carries at least half of its content words) is 77.5. On LoCoMo-dev the two are equal (84.0). The dev-tuned Hindsight baseline, which returns whole turns, scores 88.0 on both. The published test split shows the same shape: R@1000 81.6, E@1000 72.5 (results/RESULTS.md, LME-R). LME turns include long assistant answers, and the engine cuts long units to snippets (long_unit_tokens 150, snippet_sentences 3).\n\nWHY IT MATTERS FOR THE LOOP: the primary metric and every guard in loopy.yml are recall@B, which counts a snippeted turn in full. A packing change can therefore raise the score while dropping the words a reader needs. results/METHODOLOGY.md calls Ans@B co-primary with R@B, and no evaluator in loopy.yml uses it.\n\nFOR HUMANS (loopy.yml is theirs): add guards for lme:e_recall@1000, locomo:e_recall@1000, lme:ans@1000 and locomo:ans@1000. The frozen evaluator already serves them with no change. Today: python3 .loopy/evaluators/recall.py --metric lme:e_recall@1000 returns 77.481; locomo:e_recall@1000 83.969; lme:ans@1000 72.017; locomo:ans@1000 84.646.\n\nEXPERIMENT: test packing for long units (more sentences per snippet, or the whole turn when it fits) for a gain in lme:e_recall@1000, with recall@500 and recall@1000 inside their tolerances. This is the same area as sig-1-2 (recall lost at small budgets); propose them together. Note on prop-1-1 (issue #9): it plans shorter snippets, starting from the engine defaults it read (220 tokens, 4 sentences). The benchmarked configuration already runs at 150 tokens and 3 sentences, loaded from results/smartware_params.json, which is ranker data under gates.human_signoff.\n\nLIMITS: 88 dev questions. E@B was added after the second audit and is stricter on snippeting systems by design; whether a reader answers better with whole turns is not measured here.",
+  "author": "maintainer audit (Claude session, 28 Dec 2026)",
+  "created": "2026-12-28T16:40:00+11:00",
+  "votes": 1
+}
