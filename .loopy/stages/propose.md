@@ -1,7 +1,7 @@
 # Stage 2: Propose
 
 **Reads:** the top-scoring open signals, `.loopy/lessons.md`, recent cycle reports, the code under `targets.editable`.
-**Writes:** Proposals (`schema/records/proposal.schema.json`), as issues labelled `loopy:proposal` or files in `.loopy/proposals/`.
+**Writes:** Proposals (`.loopy/schema/records/proposal.schema.json`), as issues labelled `loopy:proposal` or files in `.loopy/proposals/`.
 
 1. Group related signals. One proposal can answer several signals.
 2. For each, write:

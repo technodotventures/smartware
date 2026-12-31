@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/technodotventures/loopy/schema/feed.schema.json",
+  "title": "Loopy feed",
+  "description": "The public JSON feed one project publishes. Public data only: no private issues, no token or cost detail beyond budget totals.",
+  "type": "object",
+  "required": ["loopy", "project", "generated", "cycle"],
+  "$defs": {
+    "cycle": { "type": "integer", "minimum": 1 },
+    "text": { "type": "string", "pattern": "\\S" },
+    "url": { "type": "string", "minLength": 1, "format": "uri-reference" }
+  },
+  "properties": {
+    "loopy": { "const": "0.1" },
+    "project": { "$ref": "#/$defs/text" },
+    "generated": { "type": "string", "format": "date-time" },
+    "cycle": {
+      "type": "object",
+      "required": ["number", "start", "end", "stage"],
+      "properties": {
+        "number": { "$ref": "#/$defs/cycle" },
+        "start": { "type": "string", "format": "date-time" },
+        "end": { "type": "string", "format": "date-time" },
+        "stage": { "enum": ["listen", "propose", "prove", "decide", "ship", "report", "idle"] },
+        "budget": {
+          "type": "object",
+          "properties": {
+            "used_usd": { "type": "number", "minimum": 0 },
+            "cap_usd": { "type": "number", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "signals": {
+      "type": "object",
+      "properties": {
+        "by_source": { "type": "object", "additionalProperties": { "type": "integer", "minimum": 0 } },
+        "latest": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["title", "source"],
+            "properties": {
+              "title": { "$ref": "#/$defs/text" },
+              "source": { "$ref": "#/$defs/text" },
+              "url": { "$ref": "#/$defs/url" }
+            }
+          }
+        }
+      }
+    },
+    "events": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["at", "text"],
+        "properties": {
+          "at": { "type": "string", "format": "date-time" },
+          "actor": { "enum": ["agent", "maintainer", "community", "gate"] },
+          "text": { "$ref": "#/$defs/text" },
+          "url": { "$ref": "#/$defs/url" }
+        }
+      }
+    },
+    "board": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "title", "stage"],
+        "properties": {
+          "id": { "$ref": "#/$defs/text" },
+          "title": { "$ref": "#/$defs/text" },
+          "stage": { "enum": ["listen", "propose", "prove", "ship"] },
+          "source": { "$ref": "#/$defs/text" },
+          "url": { "$ref": "#/$defs/url" },
+          "progress": { "type": "number", "minimum": 0, "maximum": 1 }
+        }
+      }
+    },
+    "changelog": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["cycle", "title"],
+        "properties": {
+          "cycle": { "$ref": "#/$defs/cycle" },
+          "title": { "$ref": "#/$defs/text" },
+          "source": { "$ref": "#/$defs/text" },
+          "pr": { "$ref": "#/$defs/url" },
+          "proposal": { "$ref": "#/$defs/text" }
+        }
+      }
+    },
+    "metrics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["cycle", "primary"],
+        "properties": {
+          "cycle": { "$ref": "#/$defs/cycle" },
+          "primary": { "type": "number" },
+          "sealed": { "type": "number" }
+        }
+      }
+    },
+    "requests": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["title", "status"],
+        "properties": {
+          "title": { "$ref": "#/$defs/text" },
+          "votes": { "type": "integer", "minimum": 0 },
+          "status": { "enum": ["new", "triaged", "proposed", "in-progress", "shipped", "declined"] },
+          "url": { "$ref": "#/$defs/url" }
+        }
+      }
+    }
+  }
+}

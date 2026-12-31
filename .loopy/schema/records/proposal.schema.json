@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/technodotventures/loopy/schema/records/proposal.schema.json",
+  "title": "Proposal",
+  "description": "A change the loop wants to try, with its reasons. Written by the propose agent.",
+  "type": "object",
+  "required": ["type", "id", "cycle", "signals", "hypothesis", "change_plan", "touches"],
+  "properties": {
+    "type": { "const": "proposal" },
+    "id": { "type": "string", "pattern": "^prop-[A-Za-z0-9._-]+(?![\\s\\S])" },
+    "cycle": { "type": "integer", "minimum": 1 },
+    "signals": { "type": "array", "items": { "type": "string", "pattern": "\\S" }, "minItems": 1, "uniqueItems": true },
+    "hypothesis": { "type": "string", "pattern": "\\S", "description": "What should improve, on which metric, and why" },
+    "change_plan": { "type": "string", "pattern": "\\S" },
+    "touches": { "type": "array", "items": { "type": "string", "pattern": "\\S" }, "minItems": 1, "uniqueItems": true, "description": "Paths the change will edit" },
+    "needs_signoff": { "type": "boolean", "default": false },
+    "est_tokens": { "type": "integer", "minimum": 0 },
+    "issue": { "type": "string", "format": "uri" },
+    "status": { "enum": ["open", "picked", "tried", "shipped", "dropped", "carried"] }
+  }
+}

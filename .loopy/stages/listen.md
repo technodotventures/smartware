@@ -1,7 +1,7 @@
 # Stage 1: Listen and triage
 
 **Reads:** new items from every source in `loopy.yml` since the last cursor, open `loopy:signal` issues, `.loopy/lessons.md`.
-**Writes:** Signals (`schema/records/signal.schema.json`), as labelled issues or files in `.loopy/signals/`.
+**Writes:** Signals (`.loopy/schema/records/signal.schema.json`), as labelled issues or files in `.loopy/signals/`.
 
 1. Pull new items from each source. Each becomes one Signal with `source`, `kind`, `title`, `url`, `author` and `created`.
 2. Merge duplicates: if a new item says the same thing as an open signal, set `dup_of`, add its votes to the original and reply on the duplicate with a link.
